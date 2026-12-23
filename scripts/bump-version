@@ -10,8 +10,11 @@
 
 The Testcontainers modules are released in lockstep with understudy, and each
 module's default image is the release's (testcontainers.md 8.8), so one
-version lives in every file of PINS. A release candidate needs no bump: its
-tag publishes no modules, so only X.Y.Z is taken.
+version lives in every file of PINS. The Claude Code plugin carries it too:
+its skill ships the guide pages, and Claude Code offers an update only when
+the plugin's version changes, so an installed plugin describes a release. A
+release candidate needs no bump: its tag publishes no modules, so only X.Y.Z
+is taken.
 """
 
 import argparse
@@ -59,6 +62,7 @@ PINS = (
     Pin("testcontainers/go/go.mod", re.compile(r"^\tgithub\.com/sustinbebustin/understudy v(\S+)$", re.M)),
     # The example workflow pins the release a copy of it installs.
     Pin("examples/github-actions/understudy-tests.yml", re.compile(r"^      UNDERSTUDY_VERSION: v(\S+)$", re.M)),
+    Pin(".agents/.claude-plugin/plugin.json", re.compile(r'^  "version": "([^"]+)",$', re.M)),
 )
 
 Run = Callable[[list[str], Path], object]

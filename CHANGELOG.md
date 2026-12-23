@@ -4,6 +4,10 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Added
+
+- A Claude Code plugin, `understudy`, installed with `/plugin install understudy --marketplace sustinbebustin/understudy`. Its skill, `understudy:local-aws`, teaches Claude Code to start a server, advance the clock instead of sleeping, settle before asserting, trace a missing delivery in the journal, inject faults and read a 501 as an emulator limit, with the guide pages as its reference. It does not install the binary, and it updates with each understudy release.
+
 ## [0.2.0] - 2026-11-13
 
 ### Added

@@ -1,0 +1,16 @@
+{
+  "name": "understudy",
+  "owner": {
+    "name": "sustinbebustin",
+    "url": "https://github.com/sustinbebustin"
+  },
+  "description": "The Claude Code plugin for understudy, the local AWS emulator",
+  "plugins": [
+    {
+      "name": "understudy",
+      "source": "./.agents",
+      "description": "Run and test AWS code against understudy: start the emulator, move its clock, trace deliveries in the journal and inject AWS failures",
+      "category": "testing"
+    }
+  ]
+}
