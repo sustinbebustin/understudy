@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "understudy",
+  "version": "0.2.0",
+  "description": "Run and test AWS code against understudy: start the emulator, move its clock, trace deliveries in the journal and inject AWS failures",
+  "author": {
+    "name": "sustinbebustin",
+    "url": "https://github.com/sustinbebustin"
+  },
+  "homepage": "https://github.com/sustinbebustin/understudy",
+  "repository": "https://github.com/sustinbebustin/understudy",
+  "license": "Apache-2.0",
+  "keywords": ["aws", "emulator", "testing", "sqs", "lambda", "event-driven"]
+}

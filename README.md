@@ -82,6 +82,16 @@ On Docker Desktop the socket is owned by `root:root`, so use `--group-add 0`. Mo
 
 Go, Python and Node suites can start the image themselves with the [Testcontainers modules](docs/guide/testcontainers-modules.md) in [testcontainers/](testcontainers/). Go tests can also run understudy in process, without a container, with [`understudytest`](docs/guide/sdks.md#go-tests-with-understudytest).
 
+### Claude Code
+
+The plugin in [.agents/](.agents/) teaches Claude Code to work with understudy: starting a server, advancing the clock instead of sleeping, settling before asserting, tracing a missing delivery in the journal and injecting faults. It ships the [guide](docs/guide/README.md) as the skill's reference and does not install the binary. In Claude Code 2.1.275 or later:
+
+```
+/plugin install understudy --marketplace sustinbebustin/understudy
+```
+
+The plugin's version is understudy's, so it updates with each release.
+
 ## Quick start
 
 1. Start the emulator. State is kept in memory until it stops.
