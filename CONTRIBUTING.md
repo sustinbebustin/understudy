@@ -115,6 +115,7 @@ A new wire protocol needs an ADR; the protocol compliance corpus already carries
 | Docker integration | `just test-docker` | Lambda execution, DynamoDB Local, container networking, the image |
 | Smoke | `just smoke` | The built binary serves one request per service, over HTTP and TLS |
 | Budgets | `just budgets` | Binary size, startup time, idle memory, cold build time, lint time and the journal ring's defaults stay under their ceilings |
+| Benchmarks | `go test -run '^$' -bench '^BenchmarkSQSCycle$' ./internal/server` | Nothing on its own: `internal/server/bench_*_test.go` drives signed requests through the real handler in process, so a change to a hot path is compared before and after with `-count` and benchstat, and `-cpuprofile`, `-memprofile` and `-mutexprofile` name what it costs |
 | Generated code | `go run ./internal/cmd/gen -all -check` | Regenerating from the vendored inputs reproduces what is committed; CI runs `just generate-check`, which also fails on any uncommitted change |
 | Coverage page | `just coverage-check` | `docs/coverage.md` matches the binary |
 | Web UI | `just ui-check` | The UI's `bun test` passes, and `ui/src/labels.gen.ts` and the embedded build in `internal/server/ui/dist` are what `just ui` produces from the Go enumerations and `ui/`; after changing either, run `just ui` and commit both |
