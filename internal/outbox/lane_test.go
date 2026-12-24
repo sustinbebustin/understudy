@@ -71,6 +71,78 @@ func TestLaneHeadIsTheFirstTaken(t *testing.T) {
 	}
 }
 
+// lastFirst is n entries of one lane, the last to be attempted first: the
+// order in which entries that joined the lane one by one would each move
+// all the ones before them.
+func lastFirst(n int) []Entry {
+	t0 := clock.FromWire(time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC))
+	entries := make([]Entry, n)
+	seq := uint64(0)
+	for i := range slices.Backward(entries) {
+		seq++
+		entries[i] = groupEntry("d-"+strconv.Itoa(i), "orders.fifo", seq, t0)
+	}
+	return entries
+}
+
+// nsPer is the mean time one fn takes, in nanoseconds.
+func nsPer(fn func()) float64 {
+	res := testing.Benchmark(func(b *testing.B) {
+		b.Helper()
+		for b.Loop() {
+			fn()
+		}
+	})
+	return float64(res.T) / float64(res.N)
+}
+
+// The time a lane takes per delivery, to join, be found as the head and
+// leave, and to load from a snapshot, does not grow with the entries
+// pending. TestFIFODeliveryCostDoesNotGrowWithTheBacklog measures bytes
+// allocated, which a scan of the backlog in place does not show. A scan, or
+// a load that moves the lane for each entry, takes hundreds of times longer
+// at this size; the margin and the retries absorb a busy machine.
+func TestLaneTimeDoesNotGrowWithTheBacklog(t *testing.T) {
+	const few, many, margin, tries = 100, 160_000, 20, 3
+	for _, tt := range []struct {
+		name string
+		// each is the time per delivery with n entries pending.
+		each func(n int) float64
+	}{
+		{"delivery", func(n int) float64 {
+			st := newState(aws.Scope{})
+			st.load(lastFirst(n))
+			e := groupEntry("new", "other.fifo", 1, clock.Instant{})
+			l, _ := laneOf(&e)
+			return nsPer(func() {
+				st.put(e)
+				if head, ok := st.nextInLane(l); !ok || head.ID != e.ID {
+					t.Errorf("nextInLane = %q, %v; want %q", head.ID, ok, e.ID)
+				}
+				st.remove(e.ID)
+			})
+		}},
+		{"load", func(n int) float64 {
+			entries := lastFirst(n)
+			return nsPer(func() {
+				st := newState(aws.Scope{})
+				st.load(entries)
+			}) / float64(n)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for range tries {
+				small, large := tt.each(few), tt.each(many)
+				t.Logf("a delivery takes %.0f ns with %d entries pending and %.0f ns with %d", small, few, large, many)
+				if large <= margin*small {
+					return
+				}
+			}
+			t.Errorf("a delivery took over %d times as long with %d entries pending as with %d, %d times in a row: the lane reads or moves the backlog", margin, many, few, tries)
+		})
+	}
+}
+
 // Whatever order deliveries are taken, retried and ended in, and across a
 // snapshot load, each lane's head is the pending delivery of its group with
 // the least Order, then Seq, as sorting every pending entry finds it, and

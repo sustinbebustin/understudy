@@ -47,9 +47,11 @@ func (p place) compare(q place) int {
 	return cmp.Or(cmp.Compare(p.order, q.order), cmp.Compare(p.seq, q.seq), cmp.Compare(p.id, q.id))
 }
 
-// put makes e pending, in place of any entry of its id. An entry joins its
-// lane at the back, or near it when a delivery committed later reached the
-// outbox first, so the cost does not grow with the backlog.
+// put makes e pending, in place of any entry of its id. It moves the places
+// behind e's in the lane. The outbox puts a delivery as it takes it, at the
+// back of its lane, or near it when a delivery committed later arrived
+// first, so the cost does not grow with the backlog; load is for entries in
+// any other order.
 func (s *State) put(e Entry) {
 	s.remove(e.ID)
 	s.entries[e.ID] = e
@@ -57,6 +59,15 @@ func (s *State) put(e Entry) {
 		p := placeOf(&e)
 		at, _ := slices.BinarySearchFunc(s.lanes[l], p, place.compare)
 		s.lanes[l] = slices.Insert(s.lanes[l], at, p)
+	}
+}
+
+// load makes entries, given in any order, pending. It sorts them by place
+// first, in place, so each joins its lane at the back.
+func (s *State) load(entries []Entry) {
+	slices.SortFunc(entries, func(a, b Entry) int { return placeOf(&a).compare(placeOf(&b)) })
+	for i := range entries {
+		s.put(entries[i])
 	}
 }
 

@@ -831,14 +831,16 @@ func codec() store.Codec {
 			}
 			// Sorted, so a snapshot with several bad entries always names
 			// the same one.
+			entries := make([]Entry, 0, len(in.Entries))
 			for _, id := range slices.Sorted(maps.Keys(in.Entries)) {
 				r := in.Entries[id]
 				e, err := entryOf(id, &r)
 				if err != nil {
 					return err
 				}
-				st.put(e)
+				entries = append(entries, e)
 			}
+			st.load(entries)
 			return nil
 		},
 	}
