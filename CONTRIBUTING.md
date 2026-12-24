@@ -110,6 +110,7 @@ A new wire protocol needs an ADR; the protocol compliance corpus already carries
 | Layer | Command | What it proves |
 |---|---|---|
 | Unit and service tests | `just test` | Service semantics on the emulator clock through `kernel.Invoke`; property tests for engines and codecs; generator golden tests; the examples in AWS's models |
+| Stress | `go test -race -run TestStress -count=20 ./internal/journal ./internal/server ./internal/service/kinesis ./internal/service/lambda ./internal/service/sns ./internal/service/sqs` | Under concurrent clients and the race detector, queues, FIFO groups, SNS fan-out, shards, event source mappings and journal streams lose, repeat and reorder nothing, long polls wake when they should, and reset and shutdown under traffic stay clean. `just test` runs each once; `-count` repeats them to look for rare schedules, one package at a time when hunting one |
 | Protocol compliance | `go test -race -run TestCorpus ./internal/protocoltest` | Codecs and error writers against Smithy's official compliance corpus, as a ratchet over `internal/protocoltest/baseline.json` |
 | Parity replay | `go test -race ./internal/parity` | Real AWS exchanges under `testdata/parity` replayed against an in-process server, as a ratchet over `internal/parity/baseline.json` ([testdata/README.md](testdata/README.md#replay-scenarios)) |
 | Docker integration | `just test-docker` | Lambda execution, DynamoDB Local, container networking, the image |
