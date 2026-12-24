@@ -4,6 +4,10 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Fixed
+
+- Step Functions accepts `ProcessorConfig` `{"Mode": "INLINE"}` in a Map state's deprecated `Iterator` and runs it as it does under `ItemProcessor`, as AWS does, where it refused the definition with `SCHEMA_VALIDATION_FAILED`. `Mode` `DISTRIBUTED` and `ExecutionType` there are refused as `UNSUPPORTED_BY_UNDERSTUDY`, as under `ItemProcessor`.
+
 ## [0.2.1] - 2026-12-24
 
 ### Added

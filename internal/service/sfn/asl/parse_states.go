@@ -170,7 +170,7 @@ func (p *parser) flowField(f *draft, e document.Entry, at string) {
 	case "Branches":
 		f.branches = p.branches(e.Value, at)
 	case "ItemProcessor", "Iterator":
-		f.processor = p.processor(e.Value, e.Key, at)
+		f.processor = p.processor(e.Value, at)
 	case "ItemsPath":
 		if path, ok := p.refPath(e.Value, e.Key, at, refOptions{}); ok {
 			f.itemsPath = path
@@ -390,19 +390,15 @@ func (p *parser) branches(v document.Value, at string) []string {
 	return out
 }
 
-// processor reads a Map's ItemProcessor or Iterator.
-func (p *parser) processor(v document.Value, field, at string) string {
-	var extra []string
-	if field == "ItemProcessor" {
-		extra = []string{"ProcessorConfig"}
-	}
-	obj, ok := v.(document.Map)
-	if ok && field == "ItemProcessor" {
+// processor reads a Map's ItemProcessor or the deprecated Iterator; either
+// may carry ProcessorConfig (stepfunctions-asl.md 9.2).
+func (p *parser) processor(v document.Value, at string) string {
+	if obj, ok := v.(document.Map); ok {
 		if cfg, has := member(obj, "ProcessorConfig"); has {
 			p.processorConfig(cfg, at+"/ProcessorConfig")
 		}
 	}
-	start, _ := p.subScope(v, at, extra)
+	start, _ := p.subScope(v, at, []string{"ProcessorConfig"})
 	return start
 }
 
