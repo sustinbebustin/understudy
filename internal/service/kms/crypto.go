@@ -13,16 +13,16 @@ import (
 // with the encryption context as additional authenticated data.
 func (s *Service) bindCrypto(b kmsapi.Binder) {
 	noRecipient := "Recipient (Nitro Enclaves attestation) answers UnsupportedOperationException"
-	b.Encrypt(s.encrypt, registry.Partial{Note: resolvedFirst + "; " + mintedOnAnyResource})
+	b.Encrypt(s.encrypt, registry.Partial{Note: resolvedFirst + "; " + createdOnFirstUse})
 	b.Decrypt(s.decrypt, registry.Partial{Note: noRecipient + ", as do DryRunModifiers; " + resolvedFirst},
 		kernel.WithValidator(func(in *kmsapi.DecryptInput) []awserr.Violation { return requireBlob(in.CiphertextBlob) }))
-	b.ReEncrypt(s.reEncrypt, registry.Partial{Note: "DryRunModifiers answer UnsupportedOperationException; " + resolvedFirst + "; for kms:ReEncryptTo on the destination key, " + mintedOnAnyResource},
+	b.ReEncrypt(s.reEncrypt, registry.Partial{Note: "DryRunModifiers answer UnsupportedOperationException; " + resolvedFirst + "; for kms:ReEncryptTo on the destination key, " + createdOnFirstUse},
 		kernel.WithValidator(func(in *kmsapi.ReEncryptInput) []awserr.Violation { return requireBlob(in.CiphertextBlob) }))
-	b.GenerateDataKey(s.generateDataKey, registry.Partial{Note: noRecipient + "; " + resolvedFirst + "; " + mintedOnAnyResource},
+	b.GenerateDataKey(s.generateDataKey, registry.Partial{Note: noRecipient + "; " + resolvedFirst + "; " + createdOnFirstUse},
 		kernel.WithCheck(func(in *kmsapi.GenerateDataKeyInput) *awserr.Error {
 			return checkDataKeySize(in.KeySpec, in.NumberOfBytes)
 		}))
-	b.GenerateDataKeyWithoutPlaintext(s.generateDataKeyWithoutPlaintext, registry.Partial{Note: resolvedFirst + "; " + mintedOnAnyResource},
+	b.GenerateDataKeyWithoutPlaintext(s.generateDataKeyWithoutPlaintext, registry.Partial{Note: resolvedFirst + "; " + createdOnFirstUse},
 		kernel.WithCheck(func(in *kmsapi.GenerateDataKeyWithoutPlaintextInput) *awserr.Error {
 			return checkDataKeySize(in.KeySpec, in.NumberOfBytes)
 		}))

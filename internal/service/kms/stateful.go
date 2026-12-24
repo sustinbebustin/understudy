@@ -27,11 +27,13 @@ func (s *Service) Export() ([]store.Section, error) {
 
 // Import loads sections written by Export of this schema version.
 func (s *Service) Import(ss []store.Section) error {
+	s.managed.forget(func(aws.Scope) bool { return true })
 	return s.cells.Import(store.ScopeKeys(), stateVersion, ss)
 }
 
 // Reset drops the scopes rs covers.
 func (s *Service) Reset(rs kernel.ResetScope) {
+	s.managed.forget(rs.Covers)
 	s.cells.Reset(func(k aws.Scope) bool { return !rs.Covers(k) })
 }
 

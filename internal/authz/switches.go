@@ -48,6 +48,13 @@ func Switches() []fidelity.Entry {
 		// Decide
 		recordedSwitch("iam.wildcard-principal.role-session", "direct", evaluationNote, "2.3", "IAM-EVAL-19", SessionUnreplayed),
 		recordedSwitch("kms.key-policy.role-boundary", "limited", evaluationNote, "4.3", "IAM-EVAL-27", SessionUnreplayed),
+		fidelity.Switch[string]{
+			Name: "kms.key-policy.wildcard-boundary", Value: "not-limited", Label: inferred,
+			Ref: "docs/research/" + evaluationNote + "#4.3", Record: "IAM-EVAL-37",
+			Settles: fidelity.NoScenario{Reason: "unrecorded: SSM-22 recorded that a key policy statement naming \"*\" allows a role session of the key's account " +
+				"directly, for a role without a permissions boundary; that a boundary or a session policy does not limit it follows the queue policy IAM-EVAL-19 " +
+				"recorded (" + evaluationNote + " 4.3)"},
+		}.Entry(),
 		// Get and Put are inferred; Delete is aws-doc (iam-enforcement-surfaces.md 6.3).
 		fidelity.Switch[string]{
 			Name: "s3.root.bucket-policy-lockout", Value: "get-put-delete", Label: inferred,

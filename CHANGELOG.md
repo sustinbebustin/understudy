@@ -4,6 +4,11 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Fixed
+
+- Under `--iam-enforce enforce` and `advise`, a KMS key policy statement with `"Principal": {"AWS": "*"}` allows a principal of the key's own account directly, as AWS documents and recorded; understudy also asked the caller's identity policies. Callers of Secrets Manager, S3 and SQS therefore no longer need `kms:GenerateDataKey` or `kms:Decrypt` for `alias/aws/secretsmanager`, `alias/aws/s3` and `alias/aws/sqs`. An explicit `Deny` still refuses, and another account's principals still need both policies. That a permissions boundary or session policy does not limit the grant is inferred (switch `kms.key-policy.wildcard-boundary`).
+- Under `--iam-enforce enforce` and `advise`, the first use of an AWS managed key is authorized on the key it creates, against that key's policy, where it was authorized on `*` before the key existed. A direct first use, such as `kms:Encrypt` on `alias/aws/s3`, is refused as every later one was, and creates no key. `understudy iam usage` and `iam policy` name the key instead of `*`, whatever `--iam-enforce` says.
+
 ## [0.2.1] - 2026-12-24
 
 ### Added

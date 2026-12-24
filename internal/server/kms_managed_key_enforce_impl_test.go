@@ -1,0 +1,212 @@
+package server_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/sustinbebustin/understudy/admin"
+	"github.com/sustinbebustin/understudy/internal/server"
+)
+
+// Under iam.enforce=enforce an AWS managed key serves every principal of
+// its account that calls through its service, with no kms permission of its
+// own. Recorded for alias/aws/ssm with a role allowed only
+// ssm:PutParameter and ssm:GetParameter (testdata/parity/ssm/SSM-22/
+// 08a-default-key-put.json, 08b-default-key-get.json, 2026-11-03);
+// documented for Secrets Manager ("Allow users in the account to use the
+// KMS key for cryptographic operations only when the request comes from
+// Secrets Manager on their behalf") and SQS ("permissions for all
+// principals in the account (that are authorized to use Amazon SQS)"), and
+// inferred for S3, whose managed key AWS documents no policy for
+// (iam-evaluation.md 4.3, iam-sts-kms.md 5.4).
+
+// allowOnly is an identity policy allowing action on every resource, with
+// extra statements appended.
+func allowOnly(action, extra string) string {
+	return `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"` + action + `","Resource":"*"}` + extra + `]}`
+}
+
+// createDB is a CreateSecret body for the secret db under the managed key.
+const createDB = `{"Name":"db","SecretString":"s3cr3t","ClientRequestToken":"00000000-0000-0000-0000-000000000001"}`
+
+func secretsCall(t *testing.T, s signer, endpoint, op, body string) wire {
+	t.Helper()
+	return jsonCall(t, s, endpoint, "secretsmanager", "1.1", "secretsmanager."+op, body)
+}
+
+func putKMSObject(t *testing.T, s signer, endpoint, key string) wire {
+	t.Helper()
+	return s3Put(t, s, endpoint+"/managed-b/"+key, "hello", map[string]string{"X-Amz-Server-Side-Encryption": "aws:kms"})
+}
+
+func TestEnforceManagedKeyServesCallersOfItsService(t *testing.T) {
+	type step struct {
+		name string
+		call func(t *testing.T, u signer, endpoint string) wire
+	}
+	send := func(t *testing.T, u signer, endpoint string) wire {
+		t.Helper()
+		return jsonCall(t, u, endpoint, "sqs", "1.0", "AmazonSQS.SendMessage", `{"QueueUrl":"`+endpoint+`/000000000000/managed-q","MessageBody":"x"}`)
+	}
+	for _, tc := range []struct {
+		name, allow string
+		setup       func(t *testing.T, endpoint string)
+		steps       []step
+	}{
+		{"Secrets Manager", "secretsmanager:*", func(*testing.T, string) {}, []step{
+			{"CreateSecret, the key's first use", func(t *testing.T, u signer, endpoint string) wire {
+				t.Helper()
+				return secretsCall(t, u, endpoint, "CreateSecret", createDB)
+			}},
+			{"GetSecretValue", func(t *testing.T, u signer, endpoint string) wire {
+				t.Helper()
+				return secretsCall(t, u, endpoint, "GetSecretValue", `{"SecretId":"db"}`)
+			}},
+		}},
+		{"S3", "s3:*", func(t *testing.T, endpoint string) {
+			t.Helper()
+			if got := s3Call(t, dummy, http.MethodPut, endpoint+"/managed-b", ""); got.status != http.StatusOK {
+				t.Fatalf("CreateBucket = %d %s", got.status, got.body)
+			}
+		}, []step{
+			{"PutObject, the key's first use", func(t *testing.T, u signer, endpoint string) wire {
+				t.Helper()
+				return putKMSObject(t, u, endpoint, "a")
+			}},
+			{"PutObject", func(t *testing.T, u signer, endpoint string) wire {
+				t.Helper()
+				return putKMSObject(t, u, endpoint, "b")
+			}},
+			{"GetObject", func(t *testing.T, u signer, endpoint string) wire {
+				t.Helper()
+				return restGet(t, u, "s3", endpoint+"/managed-b/a")
+			}},
+		}},
+		{"SQS", "sqs:*", func(t *testing.T, endpoint string) {
+			t.Helper()
+			mustSQS(t, endpoint, "CreateQueue", `{"QueueName":"managed-q","Attributes":{"KmsMasterKeyId":"alias/aws/sqs"}}`)
+		}, []step{{"SendMessage, the key's first use", send}, {"SendMessage", send}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, endpoint, u := enforced(t, server.IAMEnforceEnforce)
+			tc.setup(t, endpoint)
+			putUserPolicy(t, endpoint, allowOnly(tc.allow, ""))
+			for _, s := range tc.steps {
+				if w := s.call(t, u, endpoint); w.status != http.StatusOK {
+					t.Errorf("%s = %d %s; want 200", s.name, w.status, w.body)
+				}
+			}
+			if denied := enforcementAdvisories(t, c, "access-denied"); len(denied) != 0 {
+				t.Errorf("access-denied advisories = %q, want none", denied)
+			}
+			// Each kms use is on the key, the first one too.
+			uses, err := c.IAMUsage(t.Context(), admin.UsageQuery{Principal: "arn:aws:iam::000000000000:user/u", Service: "kms"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(uses) == 0 {
+				t.Error("no kms use recorded, want the key's uses")
+			}
+			for _, use := range uses {
+				if !strings.HasPrefix(use.Resource, "arn:aws:kms:us-east-1:000000000000:key/") {
+					t.Errorf("%s is recorded on %s, want the managed key", use.Action, use.Resource)
+				}
+			}
+		})
+	}
+}
+
+// A Deny in the caller's identity policy still refuses the managed key,
+// on its first use too: "unless another policy statement explicitly denies
+// it" (iam-evaluation.md 4.3).
+func TestEnforceManagedKeyKeepsAnExplicitDeny(t *testing.T) {
+	_, endpoint, u := enforced(t, server.IAMEnforceEnforce)
+	putUserPolicy(t, endpoint, allowOnly("secretsmanager:*", `,{"Effect":"Deny","Action":"kms:GenerateDataKey","Resource":"arn:aws:kms:us-east-1:000000000000:key/*"}`))
+	w := secretsCall(t, u, endpoint, "CreateSecret", createDB)
+	if w.status != http.StatusBadRequest || jsonType(w) != "EncryptionFailure" || !strings.Contains(w.body, "with an explicit deny in an identity-based policy") {
+		t.Errorf("CreateSecret with kms:GenerateDataKey denied = %d %s; want 400 EncryptionFailure naming the explicit deny", w.status, w.body)
+	}
+}
+
+// Outside its service an AWS managed key refuses even an administrator, in
+// the text SSM-22 recorded for a direct kms:Decrypt on alias/aws/ssm
+// (testdata/parity/kms/SSM-22/03-kms-decrypt.json), and it does so before
+// the key's first use as after it. The refused call creates no key
+// (inferred, iam-sts-kms.md 5.4).
+func TestEnforceManagedKeyRefusesADirectUse(t *testing.T) {
+	_, endpoint, u := enforced(t, server.IAMEnforceEnforce)
+	if got := s3Call(t, dummy, http.MethodPut, endpoint+"/managed-b", ""); got.status != http.StatusOK {
+		t.Fatalf("CreateBucket = %d %s", got.status, got.body)
+	}
+	putUserPolicy(t, endpoint, allowOnly("*", ""))
+	encrypt := func() wire {
+		t.Helper()
+		return jsonCall(t, u, endpoint, "kms", "1.1", "TrentService.Encrypt", `{"KeyId":"alias/aws/s3","Plaintext":"aGk="}`)
+	}
+	text := regexp.MustCompile(`^User: arn:aws:iam::000000000000:user/u is not authorized to perform: kms:Encrypt on resource: ` +
+		`(arn:aws:kms:us-east-1:000000000000:key/[0-9a-f-]{36}) because no resource-based policy allows the kms:Encrypt action$`)
+	named := func(when string, w wire) string {
+		t.Helper()
+		m := text.FindStringSubmatch(bodyMembers(t, w)["Message"])
+		if w.status != http.StatusBadRequest || jsonType(w) != "AccessDeniedException" || m == nil {
+			t.Fatalf("Encrypt under alias/aws/s3 %s = %d %s; want the recorded 400 AccessDeniedException naming the key", when, w.status, w.body)
+		}
+		return m[1]
+	}
+	before := named("before its first use", encrypt())
+
+	var listed struct {
+		Aliases []struct {
+			AliasName   string
+			TargetKeyID string `json:"TargetKeyId"`
+		}
+	}
+	list := jsonCall(t, dummy, endpoint, "kms", "1.1", "TrentService.ListAliases", "{}")
+	if err := json.Unmarshal([]byte(list.body), &listed); err != nil || list.status != http.StatusOK {
+		t.Fatalf("ListAliases = %d %s (%v)", list.status, list.body, err)
+	}
+	for _, a := range listed.Aliases {
+		if a.AliasName == "alias/aws/s3" && a.TargetKeyID != "" {
+			t.Errorf("the refused Encrypt created the key %s", a.TargetKeyID)
+		}
+	}
+
+	if w := putKMSObject(t, u, endpoint, "a"); w.status != http.StatusOK {
+		t.Fatalf("PutObject = %d %s", w.status, w.body)
+	}
+	if after := named("after its first use", encrypt()); after != before {
+		t.Errorf("the denials name %s before the first use and %s after it, want one key", before, after)
+	}
+}
+
+// A customer managed key whose policy carries the managed keys' statement
+// serves the account the same way (iam-evaluation.md 4.3), and only
+// through the service the statement names.
+func TestEnforceCustomerKeyStarStatement(t *testing.T) {
+	_, endpoint, u := enforced(t, server.IAMEnforceEnforce)
+	policy := `{"Version":"2012-10-17","Statement":[` +
+		`{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::000000000000:role/key-admin"},"Action":"kms:*","Resource":"*"},` +
+		`{"Effect":"Allow","Principal":{"AWS":"*"},"Action":["kms:GenerateDataKey*","kms:Decrypt"],"Resource":"*",` +
+		`"Condition":{"StringEquals":{"kms:CallerAccount":"000000000000","kms:ViaService":"sqs.us-east-1.amazonaws.com"}}}]}`
+	body, err := json.Marshal(map[string]any{"Policy": policy, "BypassPolicyLockoutSafetyCheck": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created struct{ KeyMetadata struct{ Arn string } }
+	if w := jsonCall(t, dummy, endpoint, "kms", "1.1", "TrentService.CreateKey", string(body)); w.status != http.StatusOK || json.Unmarshal([]byte(w.body), &created) != nil {
+		t.Fatalf("CreateKey = %d %s", w.status, w.body)
+	}
+	key := created.KeyMetadata.Arn
+	mustSQS(t, endpoint, "CreateQueue", `{"QueueName":"star-q","Attributes":{"KmsMasterKeyId":"`+key+`"}}`)
+
+	putUserPolicy(t, endpoint, allowOnly("sqs:*", ""))
+	if w := jsonCall(t, u, endpoint, "sqs", "1.0", "AmazonSQS.SendMessage", `{"QueueUrl":"`+endpoint+`/000000000000/star-q","MessageBody":"x"}`); w.status != http.StatusOK {
+		t.Errorf("SendMessage = %d %s; want 200", w.status, w.body)
+	}
+	if w := jsonCall(t, u, endpoint, "kms", "1.1", "TrentService.GenerateDataKey", `{"KeyId":"`+key+`","KeySpec":"AES_256"}`); w.status != http.StatusBadRequest || jsonType(w) != "AccessDeniedException" {
+		t.Errorf("a direct GenerateDataKey = %d %s; want 400 AccessDeniedException", w.status, w.body)
+	}
+}

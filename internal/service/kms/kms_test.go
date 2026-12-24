@@ -32,12 +32,12 @@ type harness struct {
 	svc *kms.Service
 }
 
-func run(t *testing.T, fn func(h *harness)) {
+func run(t *testing.T, fn func(h *harness), opts ...kerneltest.Option) {
 	t.Helper()
 	kerneltest.Run(t, func(k *kerneltest.K) {
 		svc := kms.New(k.Deps(kmsapi.Service()), kms.Options{})
 		fn(&harness{K: k, svc: svc})
-	}, kerneltest.Services(kmsapi.Service()))
+	}, append([]kerneltest.Option{kerneltest.Services(kmsapi.Service())}, opts...)...)
 }
 
 func call[In, Out any](h *harness, op kernel.Op[In, Out], in *In) (*Out, *awserr.Error) {
