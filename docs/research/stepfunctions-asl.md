@@ -387,6 +387,7 @@ A catcher has `ErrorEquals` and `Next` (required), `ResultPath` (JSONPath, defau
 - `MaxConcurrency` 0 = unbounded, 1 = sequential in order ([Spec] [spec#map-state-concurrency](https://states-language.net/spec.html#map-state-concurrency)); Inline mode "supports up to 40 concurrent iterations" ([D]). `MaxConcurrencyPath` `0` and `1` succeed (localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L15714-L16026 [R 2024-06-19]).
 - Any iteration failure fails the Map and stops the others ([D]); `Retry` on the Map re-runs every iteration ([D]).
 - `Iterator` and `ItemProcessor` produce the same history (`test_map_state_legacy` and `test_map_state` in the same file, L4021 and L735 [R 2023-07]). `Iterator` takes `ProcessorConfig` too: with `{"Mode": "INLINE"}` it is accepted and runs inline, alone and with either `Parameters` or `ItemSelector` (`test_map_state_legacy_config_inline`, `_inline_parameters` and `_inline_item_selector` in the same file, L12066, L12623 and L12848 [R 2024-02-08]).
+- `ProcessorConfig` under `ItemProcessor` is optional and its `Mode` defaults to `INLINE` ([D] [dg/state-map-inline](https://docs.aws.amazon.com/step-functions/latest/dg/state-map-inline.html)). UNVERIFIED: the same default under `Iterator`, whose recordings all state `Mode` (ASL-23). UNVERIFIED: the message and location for a `Mode` that is neither `INLINE` nor `DISTRIBUTED`, under either field (ASL-23). understudy locates it at `.../ProcessorConfig/Mode`; the one recorded `Mode` diagnostic, Distributed Map in Express, leaves `ProcessorConfig` out (3.4).
 
 ### 9.3 Distributed Map
 
@@ -933,6 +934,19 @@ aws iam delete-role --role-name "$P-asl20-fn"
 ```
 
 Expected, read from `01-history.http` per iteration index: the events each sibling gets after item 0's `FailStateEntered` (for item 1 a `TaskStateAborted` or nothing after `TaskStarted`, for item 2 the same after `ActivityScheduled`, for item 3 `ParallelStateAborted` and the inner `WaitStateAborted`, for item 4 `MapStateAborted` and its iterations' `MapIterationAborted` and `WaitStateAborted`), in what order, and which event each points at; and from `02-function-log`, whether the Lambda call still ran to `end` (9.1: running Lambda functions are not stopped). The answers mark the Map sibling line of 9.1 recorded for Task and nested siblings; until then understudy's abort of those siblings is inferred from the Wait case.
+
+**ASL-23. ProcessorConfig edges** (settles 9.2: an omitted `Mode` under `Iterator`, an unknown `Mode`). USD 0.00, 5 minutes.
+
+```sh
+pc() { jq -nc --arg f "$1" --argjson c "$2" '{StartAt:"M",States:{M:{Type:"Map",MaxConcurrency:1,($f):{ProcessorConfig:$c,StartAt:"I",States:{I:{Type:"Pass",End:true}}},End:true}}}'; }
+asl_validate ASL-23/01-iterator-bad-mode "$(pc Iterator '{"Mode":"BOGUS"}')"
+asl_validate ASL-23/02-item-processor-bad-mode "$(pc ItemProcessor '{"Mode":"BOGUS"}')"
+asl_create ASL-23/03-create-iterator-no-mode pcfg "$(pc Iterator '{}')"
+asl_run ASL-23/04 pcfg '["Hello","World"]'
+asl_rm pcfg
+```
+
+Expected: the message and location of 01 and 02, and whether the location names `ProcessorConfig`; whether 03 is accepted, and if so an inline history in 04 (`MapIterationStarted`, no `MapRunStarted`) with output `["Hello","World"]`.
 
 ### 16.3 Teardown for the session
 

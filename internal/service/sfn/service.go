@@ -61,6 +61,7 @@ const (
 		"multi-clause filters and filter scripts, which AWS accepts (ASL-19). " +
 		"A JSONPath function such as length() is accepted and fails at run time, as AWS fails length() (ASL-19). " +
 		"ToleratedFailurePercentage, which AWS accepts on an inline Map, is refused with Distributed Map's fields (ASL-01). " +
+		"A Map's ProcessorConfig without Mode runs inline, as AWS documents for ItemProcessor; under Iterator AWS's answer is unrecorded (ASL-23). " +
 		"A dynamodb resource outside getItem, putItem, updateItem and deleteItem answers AWS's SCHEMA_VALIDATION_FAILED text. " +
 		"Every problem in a definition is reported in one message, as AWS joins them; wording for problems no recording covers is understudy's (ASL-01). " +
 		"loggingConfiguration and tracingConfiguration are validated, stored and echoed; no log events or traces are emitted. " +

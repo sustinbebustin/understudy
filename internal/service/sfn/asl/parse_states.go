@@ -402,8 +402,10 @@ func (p *parser) processor(v document.Value, at string) string {
 	return start
 }
 
-// processorConfig accepts Mode INLINE only; DISTRIBUTED and ExecutionType
-// are Distributed Map (stepfunctions-asl.md 9.3).
+// processorConfig accepts Mode INLINE, the default when Mode is absent
+// (documented for ItemProcessor, inferred for Iterator; ASL-23).
+// DISTRIBUTED and ExecutionType are Distributed Map (stepfunctions-asl.md
+// 9.3).
 func (p *parser) processorConfig(v document.Value, at string) {
 	obj, ok := v.(document.Map)
 	if !ok {

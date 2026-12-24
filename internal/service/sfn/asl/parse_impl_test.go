@@ -77,6 +77,7 @@ func TestParseRefusesStructuralProblems(t *testing.T) {
 		{"top-level TimeoutSeconds zero", `{"StartAt":"P","TimeoutSeconds":0,"States":{` + terminalP + `}}`, "SCHEMA_VALIDATION_FAILED", "stepfunctions-asl.md 3.1: positive integer"},
 		{"Map without a processor", `{"StartAt":"M","States":{"M":{"Type":"Map","End":true}}}`, "SCHEMA_VALIDATION_FAILED", "stepfunctions-asl.md 3.3"},
 		{"Map with ItemSelector and Parameters", `{"StartAt":"M","States":{"M":{"Type":"Map","ItemSelector":{},"Parameters":{},"Iterator":{"StartAt":"I","States":{"I":{"Type":"Pass","End":true}}},"End":true}}}`, "SCHEMA_VALIDATION_FAILED", "stepfunctions-asl.md 3.3"},
+		{"Iterator with an unknown Mode", `{"StartAt":"M","States":{"M":{"Type":"Map","Iterator":{"ProcessorConfig":{"Mode":"BOGUS"},"StartAt":"I","States":{"I":{"Type":"Pass","End":true}}},"End":true}}}`, "SCHEMA_VALIDATION_FAILED", "stepfunctions-asl.md 9.2: the modes are INLINE and DISTRIBUTED; AWS's diagnostic is unrecorded (ASL-23)"},
 		{"Succeed with Next", `{"StartAt":"S","States":{"S":{"Type":"Succeed","Next":"S"}}}`, "SCHEMA_VALIDATION_FAILED", "stepfunctions-asl.md 3.3"},
 	}
 	for _, tt := range tests {
