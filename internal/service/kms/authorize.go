@@ -2,6 +2,7 @@ package kms
 
 import (
 	"context"
+	"strings"
 
 	"github.com/sustinbebustin/understudy/internal/api/kmsapi"
 	"github.com/sustinbebustin/understudy/internal/aws"
@@ -43,10 +44,10 @@ func keyIDPartial() registry.Partial { return registry.Partial{Note: keyIDResolv
 // from the first use on (usedKeysOf). It runs after the bind sites, whose
 // bindings it extends.
 func (s *Service) declareAuthorization(b *kernel.Binder) {
-	kernel.Declare(b, kmsapi.OpDescribeKey, keyResolved(s.usedKeysOf, func(in *kmsapi.DescribeKeyInput) *string { return &in.KeyId })...)
-	kernel.Declare(b, kmsapi.OpEncrypt, keyResolved(s.usedKeysOf, func(in *kmsapi.EncryptInput) *string { return &in.KeyId })...)
-	kernel.Declare(b, kmsapi.OpDecrypt, keyResolved(s.keysOf, func(in *kmsapi.DecryptInput) *string { return in.KeyId })...)
-	kernel.Declare(b, kmsapi.OpReEncrypt, keyResolved(s.usedKeysOf, func(in *kmsapi.ReEncryptInput) *string { return &in.DestinationKeyId })...)
+	kernel.Declare(b, kmsapi.OpDescribeKey, keyResolved(s, s.usedKeysOf, func(in *kmsapi.DescribeKeyInput) *string { return &in.KeyId })...)
+	kernel.Declare(b, kmsapi.OpEncrypt, keyResolved(s, s.usedKeysOf, func(in *kmsapi.EncryptInput) *string { return &in.KeyId })...)
+	kernel.Declare(b, kmsapi.OpDecrypt, keyResolved(s, s.keysOf, func(in *kmsapi.DecryptInput) *string { return in.KeyId })...)
+	kernel.Declare(b, kmsapi.OpReEncrypt, keyResolved(s, s.usedKeysOf, func(in *kmsapi.ReEncryptInput) *string { return &in.DestinationKeyId })...)
 	// ReEncrypt needs kms:ReEncryptFrom on the key that sealed the
 	// ciphertext and kms:ReEncryptTo on the destination key, each on its
 	// own key, never crossed (iam-enforcement-surfaces.md 10.2, 12.6; the
@@ -61,8 +62,8 @@ func (s *Service) declareAuthorization(b *kernel.Binder) {
 		kernel.WithResourcesFor([]registry.IAMAction{{Prefix: "kms", Name: "ReEncryptTo"}}, func(c *kernel.Call, in *kmsapi.ReEncryptInput) []aws.ARN {
 			return s.usedKeysOf(c, in.DestinationKeyId)
 		}))
-	kernel.Declare(b, kmsapi.OpGenerateDataKey, keyResolved(s.usedKeysOf, func(in *kmsapi.GenerateDataKeyInput) *string { return &in.KeyId })...)
-	kernel.Declare(b, kmsapi.OpGenerateDataKeyWithoutPlaintext, keyResolved(s.usedKeysOf, func(in *kmsapi.GenerateDataKeyWithoutPlaintextInput) *string { return &in.KeyId })...)
+	kernel.Declare(b, kmsapi.OpGenerateDataKey, keyResolved(s, s.usedKeysOf, func(in *kmsapi.GenerateDataKeyInput) *string { return &in.KeyId })...)
+	kernel.Declare(b, kmsapi.OpGenerateDataKeyWithoutPlaintext, keyResolved(s, s.usedKeysOf, func(in *kmsapi.GenerateDataKeyWithoutPlaintextInput) *string { return &in.KeyId })...)
 
 	kernel.Declare(b, kmsapi.OpUpdateKeyDescription, keyNamed(s, func(in *kmsapi.UpdateKeyDescriptionInput) string { return in.KeyId }))
 	kernel.Declare(b, kmsapi.OpEnableKey, keyNamed(s, func(in *kmsapi.EnableKeyInput) string { return in.KeyId }))
@@ -127,8 +128,10 @@ func keyNamed[In any](s *Service, id func(*In) string) kernel.BindOption {
 // name or alias ARN names once KMS resolved it, as resolve (keysOf or
 // usedKeysOf) reads it; the key an alias names is read before the handler,
 // and a reference to nothing names no key, so the handler answers it before
-// anything is asked.
-func keyResolved[In any](resolve func(*kernel.Call, string) []aws.ARN, id func(*In) *string) []kernel.BindOption {
+// anything is asked. These are the operations a service calls for its
+// caller, whose use of the service's AWS managed key that key's policy
+// grants (managedKeyGrants).
+func keyResolved[In any](s *Service, resolve func(*kernel.Call, string) []aws.ARN, id func(*In) *string) []kernel.BindOption {
 	return []kernel.BindOption{
 		kernel.WithResources(func(c *kernel.Call, in *In) []aws.ARN {
 			if ref := id(in); ref != nil {
@@ -137,7 +140,30 @@ func keyResolved[In any](resolve func(*kernel.Call, string) []aws.ARN, id func(*
 			return nil
 		}),
 		kernel.AuthorizedAfterResolve(),
+		kernel.GrantedByResource(s.managedKeyGrants),
 	}
+}
+
+// managedKeyGrants reports a call a service forwards for its caller on an
+// AWS managed key, whose policy grants the account's principals through the
+// service (managedKey.policy), so an identity policy need not
+// (iam-evaluation.md 4.3).
+func (s *Service) managedKeyGrants(c *kernel.Call, key aws.ARN) bool {
+	if _, forwarded := c.Mode().(kernel.AsCaller); !forwarded {
+		return false
+	}
+	id, isKey := strings.CutPrefix(key.Resource, "key/")
+	scope, serr := aws.ScopeOf(key)
+	if !isKey || serr != nil {
+		return false
+	}
+	k, err := lookup(s, keyByID{in: scope, id: id})
+	if err != nil {
+		// A refused first use named the key but created none.
+		_, drawn := s.managed.policy(scope, id)
+		return drawn
+	}
+	return k.Manager == kmsapi.KeyManagerTypeAws
 }
 
 // sealedBy is the key a ciphertext blob names as its sealer; none for

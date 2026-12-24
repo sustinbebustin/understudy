@@ -77,8 +77,9 @@ type bindConfig struct {
 }
 
 // erasedConfig is what WithResourcesFor, WithConditionKeys,
-// WithConditionKeysFor, WithDenialResource and WithPrimaryAction add: what
-// the binding hands on to step 8 and the access record as is.
+// WithConditionKeysFor, WithDenialResource, WithPrimaryAction and
+// GrantedByResource add: what the binding hands on to step 8 and the access
+// record as is.
 type erasedConfig struct {
 	scoped     []scopedResources
 	keys       []func(*Call, any) ConditionKeys
@@ -87,12 +88,14 @@ type erasedConfig struct {
 	denialResource func(*Call, any) string
 	// primary is the last WithPrimaryAction; nil without one.
 	primary func(*Call, any) registry.IAMAction
+	// granted is the last GrantedByResource; nil without one.
+	granted func(*Call, aws.ARN) bool
 }
 
 func (e erasedConfig) clone() erasedConfig {
 	return erasedConfig{
 		scoped: slices.Clone(e.scoped), keys: slices.Clone(e.keys), actionKeys: slices.Clone(e.actionKeys),
-		denialResource: e.denialResource, primary: e.primary,
+		denialResource: e.denialResource, primary: e.primary, granted: e.granted,
 	}
 }
 
@@ -524,6 +527,7 @@ func configured(b *Binder, id ref.OperationID, base bindConfig, opts []BindOptio
 		scoped:         cfg.erased.scoped,
 		denialResource: cfg.erased.denialResource,
 		primary:        cfg.erased.primary,
+		granted:        cfg.erased.granted,
 		redact:         t.redact,
 		run:            t.run,
 		extend:         func(more []BindOption) *binding { return configured(b, id, cfg, more, t) },
@@ -623,6 +627,9 @@ type binding struct {
 	// (WithPrimaryAction); nil without the option and for raw HTTP
 	// bindings.
 	primary func(c *Call, in any) registry.IAMAction
+	// granted reports a resource whose own policy grants the call's actions
+	// (GrantedByResource); nil without the option and for raw HTTP bindings.
+	granted func(c *Call, resource aws.ARN) bool
 	// exists are the binding's ResolveFirst checks, run before step 8;
 	// nil without the option and for raw HTTP bindings.
 	exists []func(ctx context.Context, c *Call, in any) *awserr.Error
