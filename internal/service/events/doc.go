@@ -126,10 +126,12 @@
 //     its input is the target's payload, by default the whole event (SFN-09;
 //     stepfunctions-api.md 10.1). A target without a RoleArn refuses the
 //     whole call, as AWS does (SFN-09). Inferred, since no recording shows
-//     them: a retry names the same execution, a put without a RoleArn on a
-//     target with the same Id and Arn keeps its stored role, PutTargets does
-//     not look the state machine up, and an event for a missing one is
-//     dead-lettered with ERROR_CODE NO_RESOURCE.
+//     them: a retry names the same execution, and dead-letters the event
+//     when that execution has ended; a put without a RoleArn is refused on
+//     a target that has one too; PutTargets does not look the state machine
+//     up; and an event for a missing one, or for a version or alias, which
+//     understudy does not publish, is dead-lettered with ERROR_CODE
+//     NO_RESOURCE.
 //   - An event that arrived through an event bus target matches the
 //     receiving bus's rules as usual and reaches their other targets, but
 //     no bus target: each is journaled as a dropped delivery and not

@@ -18,8 +18,9 @@ type Request struct {
 	// SourceAccount is the aws:SourceAccount the delivering service sends
 	// with each call of the delivery, zero when it sends none. The producer
 	// decides: S3 sends the bucket owner's account, which a bucket ARN does
-	// not name, and EventBridge sends none to Lambda
-	// (iam-enforcement-surfaces.md 8.1).
+	// not name, and EventBridge the rule's to a function, queue or topic
+	// (iam-enforcement-surfaces.md 8.1) and none to an event bus or state
+	// machine, whose dead letter carries the rule's account all the same.
 	SourceAccount aws.AccountID
 	Mechanism     Mechanism
 	Target        Target

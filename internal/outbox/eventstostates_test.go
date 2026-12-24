@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sustinbebustin/understudy/internal/api/eventbridgeapi"
 	"github.com/sustinbebustin/understudy/internal/api/sfnapi"
 	"github.com/sustinbebustin/understudy/internal/api/sqsapi"
 	"github.com/sustinbebustin/understudy/internal/aws"
@@ -12,6 +13,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/delivery"
 	"github.com/sustinbebustin/understudy/internal/identity"
 	"github.com/sustinbebustin/understudy/internal/journal"
+	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
 	"github.com/sustinbebustin/understudy/internal/outbox"
 	"github.com/sustinbebustin/understudy/internal/ref"
@@ -115,6 +117,39 @@ func TestEventsToStatesDeadLetter(t *testing.T) {
 					}
 				}
 			}, kerneltest.Services(sfnapi.Service()))
+		})
+	}
+}
+
+// The dead letter of a target EventBridge delivers to as its RoleArn, a
+// state machine or an event bus, is sent as events.amazonaws.com with the
+// rule's account as aws:SourceAccount, which EventBridge sends to a queue
+// it delivers to (events.delivery.source-account-sqs, aws-recorded,
+// IAM-ENF-22). That its dead letters carry it too is inferred: the
+// dead-letter queue page names only aws:SourceArn
+// (iam-enforcement-surfaces.md 8.1).
+func TestADeadLetterOfARoleTargetCarriesTheRulesAccount(t *testing.T) {
+	account, err := aws.ParseAccountID(busRule().Account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dlq := arn("sqs", "events-dlq")
+	bus := toBus(theirBus(), delivery.EventBridgeTarget{MaxAge: 24 * time.Hour, MaxAttempts: 0})
+	bus.As, bus.DLQ = toMachine(0).As, &dlq
+	for name, req := range map[string]delivery.Request{"a state machine": toMachine(0), "an event bus": bus} {
+		t.Run(name, func(t *testing.T) {
+			run(t, func(k *kerneltest.K, o *outbox.Outbox) {
+				letters := stubModes(k, func(string) *awserr.Error { return nil })
+				stubStarts(k, func(int) *awserr.Error { return throttled("") })
+				stubBus(k, func(int) string { return "InternalFailure" })
+				enqueue(k, o, req, source(k))
+				settled(k)
+				advance(k, time.Hour)
+				want := kernel.AsService{Name: "events.amazonaws.com", Source: busRule(), SourceAccount: account}
+				if got := letters.all(); len(got) != 1 || got[0].queue != "events-dlq" || got[0].mode != want {
+					k.Errorf("dead letters = %+v, want one to events-dlq sent as %#v", got, want)
+				}
+			}, kerneltest.Services(sfnapi.Service(), eventbridgeapi.Service()))
 		})
 	}
 }

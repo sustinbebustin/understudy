@@ -153,9 +153,10 @@ func TestStateMachineTargetInputForms(t *testing.T) {
 // call, naming the target's Arn: 400 ValidationException "RoleArn is
 // required for target <state machine ARN>." (recorded,
 // testdata/parity/events/SFN-09/01-target-without-role.json;
-// stepfunctions-api.md 10.1). A put without a role on a target with the
-// same Id and Arn keeps the stored role, inferred from what
-// API_PutTargets says of a bus target (eventbridge-buses.md 6.3).
+// stepfunctions-api.md 10.1). A put on a target that has a role is refused
+// the same way and changes nothing: inferred, since API_PutTargets says
+// only of an event bus target that a put without a role keeps the stored
+// one (eventbridge-buses.md 6.3).
 func TestPutTargetsRequiresARoleForAStateMachine(t *testing.T) {
 	run(t, func(h *harness) {
 		h.patternRule("start", `{"source": ["shop"]}`)
@@ -171,14 +172,15 @@ func TestPutTargetsRequiresARoleForAStateMachine(t *testing.T) {
 			t.Errorf("%d targets stored after the refused call, want none", n)
 		}
 
-		h.target("start", eventbridgeapi.Target{Id: "sfn", Arn: machineARN, RoleArn: new(invokerRole)})
-		h.target("start", eventbridgeapi.Target{Id: "sfn", Arn: machineARN, InputPath: new("$.detail")})
-		want := []eventbridgeapi.Target{{Id: "sfn", Arn: machineARN, RoleArn: new(invokerRole), InputPath: new("$.detail")}}
-		if listed := list(); !reflect.DeepEqual(listed, want) {
-			t.Errorf("ListTargetsByRule after a put without RoleArn = %+v\nwant %+v", listed, want)
+		stored := eventbridgeapi.Target{Id: "sfn", Arn: machineARN, RoleArn: new(invokerRole)}
+		h.target("start", stored)
+		for _, arn := range []string{machineARN, machineARN + ":live"} {
+			_, err = call(h, eventbridgeapi.OpPutTargets, &eventbridgeapi.PutTargetsInput{Rule: "start", Targets: []eventbridgeapi.Target{{Id: "sfn", Arn: arn, InputPath: new("$.detail")}}})
+			wantError(t, err, "ValidationException", "RoleArn is required for target "+arn+".")
 		}
-		_, err = call(h, eventbridgeapi.OpPutTargets, &eventbridgeapi.PutTargetsInput{Rule: "start", Targets: []eventbridgeapi.Target{{Id: "sfn", Arn: machineARN + ":live"}}})
-		wantError(t, err, "ValidationException", "RoleArn is required for target "+machineARN+":live.")
+		if listed := list(); !reflect.DeepEqual(listed, []eventbridgeapi.Target{stored}) {
+			t.Errorf("ListTargetsByRule after the refused puts = %+v\nwant %+v", listed, stored)
+		}
 	})
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,11 +20,11 @@ const (
 	eventsDLQ     = "arn:aws:sqs:us-east-1:000000000000:dlq"
 )
 
-// putEventAtMachine targets a pattern rule at eventsMachine as the role
-// starter, with the dead-letter queue dlq, which admits
-// events.amazonaws.com, puts one matching event and settles. It returns
-// the EventId.
-func putEventAtMachine(t *testing.T, c *admin.Client, endpoint string) string {
+// putEventAtMachine targets a pattern rule at machine, a state machine's
+// ARN, as the role starter, with the dead-letter queue dlq, which admits
+// events.amazonaws.com for the rule's account, puts one matching event and
+// settles. It returns the EventId.
+func putEventAtMachine(t *testing.T, c *admin.Client, endpoint, machine string) string {
 	t.Helper()
 	events := func(target, body string) string {
 		t.Helper()
@@ -34,9 +35,9 @@ func putEventAtMachine(t *testing.T, c *admin.Client, endpoint string) string {
 		return w.body
 	}
 	mustSQS(t, endpoint, "CreateQueue", `{"QueueName":"dlq"}`)
-	setQueuePolicy(t, endpoint, "dlq", `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"events.amazonaws.com"},"Action":"sqs:SendMessage","Resource":"`+eventsDLQ+`"}]}`)
+	setQueuePolicy(t, endpoint, "dlq", accountPolicy("events.amazonaws.com", "dlq", "000000000000"))
 	events("PutRule", `{"Name":"start","EventPattern":"{\"source\":[\"app\"]}"}`)
-	events("PutTargets", `{"Rule":"start","Targets":[{"Id":"sfn","Arn":"`+eventsMachine+`","RoleArn":"arn:aws:iam::000000000000:role/starter","DeadLetterConfig":{"Arn":"`+eventsDLQ+`"}}]}`)
+	events("PutTargets", `{"Rule":"start","Targets":[{"Id":"sfn","Arn":"`+machine+`","RoleArn":"arn:aws:iam::000000000000:role/starter","DeadLetterConfig":{"Arn":"`+eventsDLQ+`"}}]}`)
 	var put struct {
 		Entries []struct {
 			EventID string `json:"EventId"`
@@ -107,7 +108,7 @@ func TestEnforceStartsAStateMachineTargetAsItsRole(t *testing.T) {
 					"PolicyDocument": {`{"Version":"2012-10-17","Statement":[` + c.policy + `]}`},
 				})
 			}
-			id := putEventAtMachine(t, client, endpoint)
+			id := putEventAtMachine(t, client, endpoint, eventsMachine)
 			started, letters := executionsOf(t, endpoint), deadLetters(t, endpoint)
 			switch {
 			case c.code == "" && (len(started) != 1 || !strings.HasPrefix(started[0], id+"_") || len(letters) != 0):
@@ -128,12 +129,70 @@ func TestEnforceStartsAStateMachineTargetAsItsRole(t *testing.T) {
 // code list; no recording shows a state machine's dead letter.
 func TestStateMachineTargetThatDoesNotExistIsDeadLettered(t *testing.T) {
 	client, endpoint := adminServer(t, server.Config{})
-	putEventAtMachine(t, client, endpoint)
+	putEventAtMachine(t, client, endpoint, eventsMachine)
 	want := "NO_RESOURCE: State Machine Does Not Exist: '" + eventsMachine + "'"
 	if letters := deadLetters(t, endpoint); len(letters) != 1 || letters[0] != want {
 		t.Errorf("dead letters = %q, want %q", letters, want)
 	}
 	if got := outcomesTo(t, client, eventsMachine); len(got) != 1 || got[0] != "dead-lettered" {
 		t.Errorf("delivery outcomes = %q, want one dead-lettered attempt", got)
+	}
+}
+
+// A retry names the execution the first attempt named, so an attempt whose
+// StartExecution took effect before it failed never starts a second one.
+// Step Functions answers the retry ExecutionAlreadyExists once that
+// execution has ended (stepfunctions-api.md 6.1), a client-side error, so
+// the event is dead-lettered although its execution ran. Both halves are
+// inferred: SFN-09 recorded no retry (10.1).
+func TestStateMachineTargetRetriedAfterItsExecutionRan(t *testing.T) {
+	client, endpoint := adminServer(t, server.Config{})
+	if w := createMachine(t, dummy, endpoint, "flow", sfnDefinition, ""); w.status != http.StatusOK {
+		t.Fatalf("CreateStateMachine = %d %s", w.status, w.body)
+	}
+	if _, err := client.PutFault(t.Context(), admin.FaultRule{
+		ID: "started-then-failed", Phase: admin.RequestPhase,
+		Match:   admin.FaultMatch{Operations: []string{"sfn.StartExecution"}, Origin: admin.InternalOrigin},
+		Action:  admin.AfterCommit{Shape: "InternalFailure"},
+		Trigger: admin.NextN{N: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id := putEventAtMachine(t, client, endpoint, eventsMachine)
+	if _, err := client.ChangeClock(t.Context(), admin.Advance{By: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Settle(t.Context(), 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	started := executionsOf(t, endpoint)
+	if len(started) != 1 || !strings.HasPrefix(started[0], id+"_") {
+		t.Fatalf("executions = %q, want the one named after event %s", started, id)
+	}
+	want := "ERROR_FROM_TARGET: Execution Already Exists: 'arn:aws:states:us-east-1:000000000000:execution:flow:" + started[0] + "'"
+	if letters := deadLetters(t, endpoint); len(letters) != 1 || letters[0] != want {
+		t.Errorf("dead letters = %q, want %q", letters, want)
+	}
+	if got := outcomesTo(t, client, eventsMachine); !slices.Equal(got, []string{"retrying", "dead-lettered"}) {
+		t.Errorf("delivery outcomes = %q, want a retry, then a dead letter", got)
+	}
+}
+
+// PutTargets takes a version or alias ARN of a state machine, but no
+// operation of understudy's makes a version or an alias
+// (stepfunctions-api.md 5.7), so an event for one finds no state machine
+// and is dead-lettered. It never starts the unqualified state machine.
+func TestStateMachineTargetAliasIsDeadLettered(t *testing.T) {
+	client, endpoint := adminServer(t, server.Config{})
+	if w := createMachine(t, dummy, endpoint, "flow", sfnDefinition, ""); w.status != http.StatusOK {
+		t.Fatalf("CreateStateMachine = %d %s", w.status, w.body)
+	}
+	putEventAtMachine(t, client, endpoint, eventsMachine+":live")
+	want := "NO_RESOURCE: State Machine Does Not Exist: '" + eventsMachine + ":live'"
+	if letters := deadLetters(t, endpoint); len(letters) != 1 || letters[0] != want {
+		t.Errorf("dead letters = %q, want %q", letters, want)
+	}
+	if started := executionsOf(t, endpoint); len(started) != 0 {
+		t.Errorf("executions = %q, want none", started)
 	}
 }

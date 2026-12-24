@@ -582,11 +582,9 @@ func (a *attempt) advise(ctx context.Context) {
 // Request.As names, a schedule's execution role (scheduler.md 14.4.4) or an
 // EventBridge target's RoleArn (asTargetRole), admitted at the due instant
 // and caused by the source call, like the attempt's Delivery event. A dead
-// letter is sent the same way: AWS documents only aws:SourceArn for an
-// EventBridge dead letter (iam-enforcement-surfaces.md 8.1), so its
-// aws:SourceAccount following the delivery's is inferred. A request-phase
-// latency on any of these calls, the dead letter's included, hands the
-// sequencer on (sequencer).
+// letter is sent as deadLetterAs says. A request-phase latency on any of
+// these calls, the dead letter's included, hands the sequencer on
+// (sequencer).
 func (a *attempt) as(scope aws.Scope) kernel.Target {
 	req := a.entry.Request
 	var as kernel.PrincipalMode = kernel.AsService{Name: servicePrincipal(req.Mechanism), Source: req.Source, SourceAccount: req.SourceAccount}
@@ -612,12 +610,17 @@ func (a *attempt) as(scope aws.Scope) kernel.Target {
 // the attempt (as), except that an EventBridge target's dead letter is sent
 // as events.amazonaws.com even when the delivery runs as its RoleArn: the
 // queue's policy grants EventBridge, not the role (eb-rule-dlq.html;
-// iam-enforcement-surfaces.md 8.1). A Scheduler dead letter is sent as the
-// execution role (scheduler.md 14.4.4).
+// iam-enforcement-surfaces.md 8.1). It then carries the rule's account as
+// aws:SourceAccount, which the delivery to the target does not, so one queue
+// policy admits the dead letters of all of a rule's targets. That an
+// EventBridge dead letter carries the key is inferred from its deliveries to
+// queues (events.delivery.source-account-sqs): the page names only
+// aws:SourceArn. A Scheduler dead letter is sent as the execution role
+// (scheduler.md 14.4.4).
 func (a *attempt) deadLetterAs(scope aws.Scope) kernel.Target {
 	t := a.as(scope)
 	if req := a.entry.Request; asTargetRole(req.Mechanism) {
-		t.As = kernel.AsService{Name: servicePrincipal(req.Mechanism), Source: req.Source, SourceAccount: req.SourceAccount}
+		t.As = kernel.AsService{Name: servicePrincipal(req.Mechanism), Source: req.Source, SourceAccount: accountOf(req.Source)}
 	}
 	return t
 }

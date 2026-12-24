@@ -132,8 +132,11 @@ func (t topicTarget) receiver(body []byte, _ *Target, _ envelope.Event, _ mintID
 
 // receiver starts an execution named executionNameForm, body its input
 // (aws-recorded, SFN-09; stepfunctions-api.md 10.1). The name is drawn with
-// the delivery, so a retry names the same execution and StartExecution
-// starts it once. That is inferred: SFN-09 recorded no retry.
+// the delivery, so a retry names the same execution and never starts a
+// second one. A retry that finds the first attempt's execution running
+// delivers; one that finds it ended is answered ExecutionAlreadyExists
+// (6.1) and dead-letters an event whose execution ran. Both are inferred:
+// SFN-09 recorded no retry.
 func (m stateMachineTarget) receiver(body []byte, _ *Target, ev envelope.Event, mint mintID) (delivery.Target, error) {
 	return delivery.StateMachine{ARN: m.machine, Input: string(body), Name: ev.ID + "_" + mint(ids.KindSFNExecutionName)}, nil
 }
