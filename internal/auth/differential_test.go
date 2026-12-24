@@ -18,6 +18,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/auth"
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/clock"
+	"github.com/sustinbebustin/understudy/internal/fuzzseed"
 )
 
 const specStamp = "20060102T150405Z"
@@ -80,9 +81,11 @@ func drawSignedWire(t *rapid.T) signedWire {
 	stamp := now.Format(specStamp)
 	c.date = stamp[:8]
 	path := drawPath(t)
+	// Two fixed names make repeats common, which sort by value.
+	names := rapid.OneOf(rapid.SampledFrom([]string{"a", "tag"}), rapid.StringN(1, 6, 12))
 	params := rapid.SliceOfN(rapid.Custom(func(t *rapid.T) specParam {
-		return specParam{rapid.StringN(1, 6, 12).Draw(t, "name"), rapid.StringN(0, 6, 12).Draw(t, "value")}
-	}), 0, 4).Draw(t, "query")
+		return specParam{names.Draw(t, "name"), rapid.StringN(0, 6, 12).Draw(t, "value")}
+	}), 0, 5).Draw(t, "query")
 	body := rapid.SliceOfN(rapid.Byte(), 0, 32).Draw(t, "body")
 	method := rapid.SampledFrom([]string{http.MethodGet, http.MethodPut, http.MethodPost, http.MethodDelete}).Draw(t, "method")
 	headers := append([]specParam{{"Host", rapid.SampledFrom([]string{"localhost:4566", "bucket.localhost:4566"}).Draw(t, "host")}}, drawHeaders(t)...)
@@ -105,10 +108,11 @@ func drawSignedWire(t *rapid.T) signedWire {
 	}
 	headers = append(headers, specParam{"X-Amz-Date", stamp})
 	payload := specHash(body)
-	if c.service == "s3" {
-		if rapid.Bool().Draw(t, "unsigned payload") {
-			payload = "UNSIGNED-PAYLOAD"
-		}
+	if c.service == "s3" && rapid.Bool().Draw(t, "unsigned payload") {
+		payload = "UNSIGNED-PAYLOAD"
+	}
+	// S3 requires the header; the other services take it.
+	if c.service == "s3" || rapid.Bool().Draw(t, "declares payload") {
 		headers = append(headers, specParam{"x-amz-content-sha256", payload})
 	}
 	signed := signedNames(headers)
@@ -189,11 +193,30 @@ func accepts(t *testing.T, raw []byte, key, secret string, now time.Time) (ok bo
 	return true, ""
 }
 
-// checkMutation signs a request by the specification, requires auth to
-// accept it, then changes one byte anywhere in it, headers, framing and
-// body included, and requires auth to accept the result only when the
-// specification still does.
-func checkMutation(t *testing.T) func(*rapid.T) {
+// changeByte returns wire with another byte at an index drawn from first to
+// last.
+func changeByte(t *rapid.T, wire []byte, first, last int) []byte {
+	i := rapid.IntRange(first, last).Draw(t, "index")
+	out := slices.Clone(wire)
+	out[i] = rapid.Byte().Filter(func(b byte) bool { return b != wire[i] }).Draw(t, "byte")
+	return out
+}
+
+// addHeader returns raw with a header its signature does not cover, or with
+// a second line of one it does.
+func addHeader(t *rapid.T, raw []byte) []byte {
+	name := rapid.SampledFrom([]string{"X-Amz-Acl", "X-Amz-Meta-a", "Cache-Control", "X-Amz-Server-Side-Encryption-Customer-Key"}).Draw(t, "added header")
+	at := bytes.Index(raw, []byte("\r\n")) + 2
+	return slices.Concat(raw[:at], []byte(name+":added\r\n"), raw[at:])
+}
+
+// checkChanges signs a request by the specification, requires auth to
+// accept it, then changes it. With one byte changed anywhere, headers and
+// framing included, auth accepts it only when the specification still does:
+// net/http, which reads it first, may refuse more. With a byte of the body
+// changed or a header added it is as good HTTP as before, and the verdicts
+// are the same.
+func checkChanges(t *testing.T) func(*rapid.T) {
 	t.Helper()
 	return func(rt *rapid.T) {
 		w := drawSignedWire(rt)
@@ -203,21 +226,31 @@ func checkMutation(t *testing.T) func(*rapid.T) {
 		if ok, why := accepts(t, w.raw, w.key, w.secret, w.now); !ok {
 			rt.Fatalf("auth refuses a request signed by the specification: %s\n%q", why, w.raw)
 		}
-		i := rapid.IntRange(0, len(w.raw)-1).Draw(rt, "index")
-		mutated := slices.Clone(w.raw)
-		mutated[i] = rapid.Byte().Filter(func(b byte) bool { return b != w.raw[i] }).Draw(rt, "byte")
-		if ok, _ := accepts(t, mutated, w.key, w.secret, w.now); ok && !specAccepts(mutated, w.key, w.secret, w.now) {
-			rt.Fatalf("auth accepts a request whose byte %d changed from %q to %q, which the specification refuses:\n%q", i, w.raw[i], mutated[i], mutated)
+		changed := changeByte(rt, w.raw, 0, len(w.raw)-1)
+		if ok, _ := accepts(t, changed, w.key, w.secret, w.now); ok && !specAccepts(changed, w.key, w.secret, w.now) {
+			rt.Fatalf("auth accepts a request with one byte changed, which the specification refuses:\n%q\nsigned as\n%q", changed, w.raw)
+		}
+		wellFormed := [][]byte{addHeader(rt, w.raw)}
+		if body := bytes.Index(w.raw, []byte("\r\n\r\n")) + 4; body < len(w.raw) {
+			wellFormed = append(wellFormed, changeByte(rt, w.raw, body, len(w.raw)-1))
+		}
+		for _, changed := range wellFormed {
+			want := specAccepts(changed, w.key, w.secret, w.now)
+			if ok, why := accepts(t, changed, w.key, w.secret, w.now); ok != want {
+				rt.Fatalf("auth accepts a changed request = %v (%s), the specification %v:\n%q\nsigned as\n%q", ok, why, want, changed, w.raw)
+			}
 		}
 	}
 }
 
 func TestVerifyAgreesWithTheSpecification(t *testing.T) {
-	rapid.Check(t, checkMutation(t))
+	rapid.Check(t, checkChanges(t))
 }
 
 func FuzzVerifyAgreesWithTheSpecification(f *testing.F) {
-	f.Fuzz(func(t *testing.T, data []byte) {
-		rapid.MakeFuzz(checkMutation(t))(t, data)
+	f.Add(fuzzseed.Draws(f, 0))
+	f.Add(fuzzseed.Draws(f, 1))
+	f.Fuzz(func(t *testing.T, draws []byte) {
+		rapid.MakeFuzz(checkChanges(t))(t, draws)
 	})
 }

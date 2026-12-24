@@ -1,14 +1,18 @@
 // Package fuzzseed gives the parser fuzz tests their seeds and their memory
 // check: the request bodies of the Smithy protocol compliance corpus
 // (third_party/smithy-protocol-tests), the requests recorded from AWS
-// (testdata/parity), and the bytes a call allocates. Only tests import it.
+// (testdata/parity), draws for the rapid properties run as fuzz targets, and
+// the bytes a call allocates. Only tests import it.
 package fuzzseed
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"flag"
 	"io/fs"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -194,6 +198,28 @@ func RecordedRequests(tb testing.TB, service string) []Recorded {
 		tb.Fatalf("testdata/parity/%s holds no recorded request", service)
 	}
 	return out
+}
+
+// Fuzzing reports whether go test runs with -fuzz. A target whose corpus and
+// recorded seeds repeat what other tests replay adds them only then, after
+// the seeds of every run, so that those keep their numbers.
+func Fuzzing() bool {
+	f := flag.Lookup("test.fuzz")
+	return f != nil && f.Value.String() != ""
+}
+
+// Draws is a seed for a rapid.MakeFuzz target, which reads eight bytes for
+// each value the property draws and skips an input that runs out: pseudo-random
+// bytes, always the same for seed.
+func Draws(tb testing.TB, seed uint64) []byte {
+	tb.Helper()
+	var key [32]byte
+	binary.LittleEndian.PutUint64(key[:], seed)
+	b := make([]byte, 16<<10)
+	if _, err := rand.NewChaCha8(key).Read(b); err != nil {
+		tb.Fatal(err)
+	}
+	return b
 }
 
 // Bytes is a recorded body, and false when the capture kept only its length.

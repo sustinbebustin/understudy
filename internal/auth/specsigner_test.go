@@ -235,11 +235,14 @@ func (w specWire) params() ([]specParam, bool) {
 	return out, true
 }
 
-// unsignedAmz reports whether w carries an x-amz-* header outside signed.
+// unsignedAmz reports whether w carries an x-amz-* header outside signed
+// that S3 refuses: all but the SSE-C key and its MD5 (s3-ssec-object-lock.md
+// 3.10).
 func (w specWire) unsignedAmz(signed []string) bool {
 	return slices.ContainsFunc(w.headers, func(h specParam) bool {
 		name := strings.ToLower(h.name)
-		return strings.HasPrefix(name, "x-amz-") && !slices.Contains(signed, name)
+		exempt := name == "x-amz-server-side-encryption-customer-key" || name == "x-amz-server-side-encryption-customer-key-md5"
+		return strings.HasPrefix(name, "x-amz-") && !exempt && !slices.Contains(signed, name)
 	})
 }
 

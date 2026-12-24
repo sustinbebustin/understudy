@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"io"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +14,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/auth"
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awschunked"
+	"github.com/sustinbebustin/understudy/internal/fuzzseed"
 )
 
 const specTrailer = "x-amz-checksum-crc32c"
@@ -62,6 +62,9 @@ type signedStream struct {
 	trailer string
 	secret  string
 	wire    []byte
+	// signed are the first and last index in wire of each chunk's data and
+	// of the trailer's value.
+	signed [][2]int
 }
 
 func drawSignedStream(t *rapid.T) signedStream {
@@ -80,19 +83,24 @@ func drawSignedStream(t *rapid.T) signedStream {
 	}
 	chain := newSpecChain(c, stamp, seed)
 	var b strings.Builder
+	chunk := func(data []byte) {
+		s.data = append(s.data, data...)
+		b.WriteString(chain.chunk(data))
+		s.signed = append(s.signed, [2]int{b.Len() - len(data), b.Len() - 1})
+		b.WriteString("\r\n")
+	}
 	// Only the last data chunk may hold under 8,192 bytes.
 	if rapid.Bool().Draw(t, "full chunk") {
-		full := bytes.Repeat([]byte{rapid.Byte().Draw(t, "fill")}, 8192)
-		s.data = append(s.data, full...)
-		b.WriteString(chain.chunk(full) + "\r\n")
+		chunk(bytes.Repeat([]byte{rapid.Byte().Draw(t, "fill")}, 8192))
 	}
 	if tail := rapid.SliceOfN(rapid.Byte(), 0, 40).Draw(t, "tail"); len(tail) > 0 {
-		s.data = append(s.data, tail...)
-		b.WriteString(chain.chunk(tail) + "\r\n")
+		chunk(tail)
 	}
 	b.WriteString(chain.chunk(nil))
 	if rapid.Bool().Draw(t, "trailer") {
 		s.mode, s.trailer = awschunked.SignedTrailer, rapid.StringMatching(`[A-Za-z0-9+/]{6}==`).Draw(t, "checksum")
+		value := b.Len() + len(specTrailer+":")
+		s.signed = append(s.signed, [2]int{value, value + len(s.trailer) - 1})
 		b.WriteString(chain.trailer(s.trailer))
 	}
 	b.WriteString("\r\n")
@@ -122,8 +130,9 @@ func (s signedStream) decode(t *rapid.T, wire []byte) ([]byte, http.Header, erro
 }
 
 // A body signed chunk by chunk as the specification says decodes to its
-// data and trailer. With one byte changed it is refused, or, where the
-// framing allows two spellings, decodes to the same data and trailer.
+// data and trailer. With one byte changed, anywhere, in each chunk's data
+// or in the trailer's value, it is refused, or, where the framing allows two
+// spellings, decodes to the same data and trailer.
 func checkSignedStream(t *rapid.T) {
 	s := drawSignedStream(t)
 	trailer := http.CanonicalHeaderKey(specTrailer)
@@ -134,12 +143,13 @@ func checkSignedStream(t *rapid.T) {
 	// Half the changes land in the framing after the data, which a long
 	// body would otherwise hide.
 	last := len(s.wire) - 1
-	i := rapid.OneOf(rapid.IntRange(0, last), rapid.IntRange(max(0, last-300), last)).Draw(t, "index")
-	mutated := slices.Clone(s.wire)
-	mutated[i] = rapid.Byte().Filter(func(b byte) bool { return b != s.wire[i] }).Draw(t, "byte")
-	data, trailers, err = s.decode(t, mutated)
-	if err == nil && (!bytes.Equal(data, s.data) || trailers.Get(trailer) != s.trailer) {
-		t.Fatalf("byte %d changed from %q to %q decodes to other data or another trailer (%v) with every signature accepted", i, s.wire[i], mutated[i], trailers)
+	first := rapid.SampledFrom([]int{0, max(0, last-300)}).Draw(t, "first")
+	for _, span := range append(s.signed, [2]int{first, last}) {
+		changed := changeByte(t, s.wire, span[0], span[1])
+		data, trailers, err = s.decode(t, changed)
+		if err == nil && (!bytes.Equal(data, s.data) || trailers.Get(trailer) != s.trailer) {
+			t.Fatalf("a byte changed between %d and %d decodes to other data or another trailer (%v) with every signature accepted:\n%q\nsigned as\n%q", span[0], span[1], trailers, changed, s.wire)
+		}
 	}
 	// A body cut short anywhere is refused.
 	if _, _, err := s.decode(t, s.wire[:rapid.IntRange(0, last).Draw(t, "cut")]); err == nil {
@@ -152,5 +162,7 @@ func TestSignedStreamAgreesWithTheSpecification(t *testing.T) {
 }
 
 func FuzzSignedStream(f *testing.F) {
+	f.Add(fuzzseed.Draws(f, 0))
+	f.Add(fuzzseed.Draws(f, 1))
 	f.Fuzz(rapid.MakeFuzz(checkSignedStream))
 }
