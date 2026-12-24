@@ -2,14 +2,20 @@ package lambda_test
 
 import (
 	"encoding/json"
+	"math/big"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"pgregory.net/rapid"
+
 	"github.com/sustinbebustin/understudy/internal/api/kinesisapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
+	"github.com/sustinbebustin/understudy/internal/fault"
 	"github.com/sustinbebustin/understudy/internal/journal"
+	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/esm"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/runtimeapi"
 )
@@ -268,6 +274,254 @@ func TestKinesisMappingIdleShardsAreNotReadWhileAnotherRetries(t *testing.T) {
 		}
 		if after := reads(); after != before {
 			h.Errorf("%d GetRecords calls while only a retry was pending, want none", after-before)
+		}
+	})
+}
+
+// A record's arrival has the reader read the shard that received it, not
+// the stream's other shards (lambda-stream-sources.md 12.5 item 1): the
+// puts cost a stream of four shards the GetRecords calls they cost a
+// stream of one, whether the batch waits for its window or is invoked at
+// once. Reading every shard at each arrival would fill the journal, and
+// `understudy iam`'s account of the execution role, in proportion to the
+// shard count.
+func TestKinesisMappingArrivalReadsItsOwnShardOnly(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		mapping lambdaapi.CreateEventSourceMappingInput
+	}{
+		{"a batch waiting for its window", lambdaapi.CreateEventSourceMappingInput{BatchSize: new(int32(100)), MaximumBatchingWindowInSeconds: new(int32(60))}},
+		{"a batch invoked at once", lambdaapi.CreateEventSourceMappingInput{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// reads is the GetRecords calls that three puts to one shard add
+			// on a stream of shards shards, once its reader has read them all.
+			reads := func(shards int32, hash string) (n int) {
+				runRealKinesis(t, esm.StreamFidelity{}, func(h *realKinesisHarness) {
+					count := func() int {
+						return len(h.Journal.Query(journal.Filter{Operation: kinesisapi.OpGetRecords.Descriptor().ID, Limit: 10000}).Events)
+					}
+					h.createStream(shards)
+					h.mapStream(c.mapping)
+					h.start()
+					before := count()
+					for _, d := range []string{"r-1", "r-2", "r-3"} {
+						h.put("k", hash, d)
+						h.quiesce()
+					}
+					n = count() - before
+				})
+				return n
+			}
+			want := reads(1, lowHash)
+			if want == 0 {
+				t.Fatal("no GetRecords call on a stream of one shard, want the arrivals read")
+			}
+			for _, hash := range []string{lowHash, highHash} {
+				if got := reads(4, hash); got != want {
+					t.Errorf("%d GetRecords calls for three puts to one of four shards (hash key %s), want the %d a stream of one shard takes", got, hash, want)
+				}
+			}
+		})
+	}
+}
+
+// A change to the mapping reaches every shard, not only one a record has
+// just arrived on: with a short batch waiting for its window on each of
+// two shards, an update that ends the window invokes both, though a
+// record arrived on one of them alone since.
+func TestKinesisMappingUpdateReachesEveryShard(t *testing.T) {
+	runRealKinesis(t, esm.StreamFidelity{}, func(h *realKinesisHarness) {
+		h.createStream(2)
+		m := h.mapStream(lambdaapi.CreateEventSourceMappingInput{BatchSize: new(int32(10)), MaximumBatchingWindowInSeconds: new(int32(60))})
+		h.start()
+		h.put("a", lowHash, "a-1")
+		h.put("b", highHash, "b-1")
+		h.quiesce()
+		if n := h.rec.count(); n != 0 {
+			h.Fatalf("%d invocations while both shards' windows are open, want none", n)
+		}
+		// The arrival and the update ask for the same step.
+		h.put("a", lowHash, "a-2")
+		call(h.harness, lambdaapi.OpUpdateEventSourceMapping, &lambdaapi.UpdateEventSourceMappingInput{UUID: *m.UUID, MaximumBatchingWindowInSeconds: new(int32(0))})
+		h.quiesce()
+		got := h.invocations()
+		slices.SortFunc(got, slices.Compare)
+		if want := [][]string{{"a-1", "a-2"}, {"b-1"}}; !slices.EqualFunc(got, want, slices.Equal) {
+			h.Errorf("invocations %v (sorted) once the window is 0, want %v", got, want)
+		}
+	})
+}
+
+// A read that fails holds back the shard it read and no other: Lambda
+// "polls each shard" (aws-doc, lambda-stream-sources.md 4.1). A throttle
+// injected into the reader's next GetRecords, as the streams guide
+// suggests for a shard's read limit, lands on the first shard's read; the
+// other shard's record is delivered at once, and the throttled shard's
+// when its read is tried again, which understudy does a second later.
+func TestKinesisMappingFailedReadPausesItsShardOnly(t *testing.T) {
+	runRealKinesis(t, esm.StreamFidelity{}, func(h *realKinesisHarness) {
+		h.createStream(2)
+		h.mapStream(lambdaapi.CreateEventSourceMappingInput{})
+		h.start()
+		h.faultESM(kinesisapi.OpGetRecords.Descriptor().ID, fault.Throttle{})
+		h.put("a", lowHash, "a-1")
+		h.put("b", highHash, "b-1")
+		h.quiesce()
+		if got, want := h.data(), []string{"b-1"}; !slices.Equal(got, want) {
+			h.Fatalf("delivered %v while the first shard's read is backing off, want %v", got, want)
+		}
+		h.advancePolled(time.Second - time.Nanosecond)
+		if got, want := h.data(), []string{"b-1"}; !slices.Equal(got, want) {
+			h.Fatalf("delivered %v 1ns before the throttled read is tried again, want %v", got, want)
+		}
+		h.advancePolled(time.Nanosecond)
+		if got, want := h.data(), []string{"b-1", "a-1"}; !slices.Equal(got, want) {
+			h.Errorf("delivered %v once the throttled read was tried again, want %v", got, want)
+		}
+	})
+}
+
+// shardOp is one step of a script against a stream mapping.
+type shardOp struct {
+	// kind is "put", "settle", "advance", "update", "throttle", "disable"
+	// or "enable".
+	kind string
+	// shard is a put's shard, and bad whether the function fails on its
+	// record until the script's end.
+	shard int
+	bad   bool
+	// advance is how far an advance moves the clock; batch and window are
+	// an update's BatchSize and MaximumBatchingWindowInSeconds.
+	advance       time.Duration
+	batch, window int32
+	// read is the operation whose next call by the reader a throttle
+	// fails.
+	read ref.OperationID
+}
+
+func genShardOp(shards int) *rapid.Generator[shardOp] {
+	reads := []ref.OperationID{
+		kinesisapi.OpListShards.Descriptor().ID, kinesisapi.OpDescribeStreamSummary.Descriptor().ID,
+		kinesisapi.OpGetShardIterator.Descriptor().ID, kinesisapi.OpGetRecords.Descriptor().ID,
+	}
+	return rapid.Custom(func(t *rapid.T) shardOp {
+		op := shardOp{kind: rapid.SampledFrom([]string{"put", "put", "put", "put", "settle", "advance", "advance", "update", "throttle", "disable", "enable"}).Draw(t, "kind")}
+		switch op.kind {
+		case "put":
+			op.shard, op.bad = rapid.IntRange(0, shards-1).Draw(t, "shard"), rapid.IntRange(0, 4).Draw(t, "bad") == 0
+		case "advance":
+			op.advance = rapid.SampledFrom([]time.Duration{500 * time.Millisecond, time.Second, 3 * time.Second}).Draw(t, "advance")
+		case "update":
+			op.batch, op.window = rapid.Int32Range(1, 4).Draw(t, "batch"), rapid.SampledFrom([]int32{0, 2}).Draw(t, "window")
+		case "throttle":
+			op.read = rapid.SampledFrom(reads).Draw(t, "read")
+		}
+		return op
+	})
+}
+
+// Whatever arrives where, fails in the function or in a read, waits for a
+// window, or changes on the mapping, every invocation holds the next
+// records of one shard in the order they were put ("Lambda processes
+// records in each shard in order. It stops processing additional records
+// in a shard if your function returns an error", "Each batch contains
+// records from a single shard/data stream", aws-doc,
+// lambda-stream-sources.md 4.3), and once the function stops failing every
+// record of every shard is delivered with no further arrival or change to
+// prompt the reader. understudy delivers a record again only after an
+// invocation holding it failed; AWS promises at least once (4.2).
+func TestKinesisMappingEveryShardInOrderProperty(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		shards := rapid.Int32Range(1, 4).Draw(rt, "shards")
+		batch := rapid.Int32Range(1, 4).Draw(rt, "batchSize")
+		window := rapid.SampledFrom([]int32{0, 2}).Draw(rt, "window")
+		script := rapid.SliceOfN(genShardOp(int(shards)), 1, 30).Draw(rt, "script")
+		// puts are the records put to each shard, in order; batches and oks
+		// are each invocation's records and whether it succeeded.
+		puts := map[string][]string{}
+		shardOf := map[string]string{}
+		var batches [][]string
+		var oks []bool
+		runRealKinesis(t, esm.StreamFidelity{}, func(h *realKinesisHarness) {
+			answer := func(healed bool) func([]json.RawMessage) runtimeapi.Outcome {
+				return func(records []json.RawMessage) runtimeapi.Outcome {
+					for _, raw := range records {
+						if !healed && strings.HasSuffix(dataOf(h, raw), "!") {
+							oks = append(oks, false)
+							return failWith(records)
+						}
+					}
+					oks = append(oks, true)
+					return runtimeapi.Success{Payload: []byte("null")}
+				}
+			}
+			h.rec.setAnswer(answer(false))
+			h.createStream(shards)
+			m := h.mapStream(lambdaapi.CreateEventSourceMappingInput{BatchSize: new(batch), MaximumBatchingWindowInSeconds: new(window)})
+			h.start()
+			// The middle of each shard's share of the hash key space
+			// (kinesis.md 3.3).
+			share := new(big.Int).Div(new(big.Int).Lsh(big.NewInt(1), 128), big.NewInt(int64(shards)))
+			enabled := true
+			for i, op := range script {
+				switch op.kind {
+				case "put":
+					data := strconv.Itoa(i)
+					if op.bad {
+						data += "!"
+					}
+					hash := new(big.Int).Mul(share, big.NewInt(int64(op.shard)))
+					hash.Add(hash, new(big.Int).Rsh(share, 1))
+					id := h.put("k", hash.String(), data).ShardId
+					puts[id], shardOf[data] = append(puts[id], data), id
+				case "settle":
+					h.quiesce()
+				case "advance":
+					h.advancePolled(op.advance)
+				case "update":
+					call(h.harness, lambdaapi.OpUpdateEventSourceMapping, &lambdaapi.UpdateEventSourceMappingInput{UUID: *m.UUID, BatchSize: new(op.batch), MaximumBatchingWindowInSeconds: new(op.window)})
+				case "throttle":
+					h.faultESM(op.read, fault.Throttle{})
+				case "disable", "enable":
+					if want := op.kind == "enable"; want != enabled {
+						enabled = want
+						h.setEnabled(*m.UUID, enabled)
+					}
+				}
+			}
+			if !enabled {
+				h.setEnabled(*m.UUID, true)
+			}
+			h.quiesce()
+			h.rec.setAnswer(answer(true))
+			// Only the clock moves from here, a round by the longest wait a
+			// reader has, five minutes after failed reads in a row: each
+			// retry and each backoff comes due and each window closes, one
+			// batch of each shard per round at least.
+			for range len(script) + 2 {
+				h.advancePolled(5 * time.Minute)
+			}
+			batches = h.invocations()
+		})
+		if len(oks) != len(batches) {
+			rt.Fatalf("%d outcomes for %d invocations", len(oks), len(batches))
+		}
+		delivered := map[string]int{}
+		for i, got := range batches {
+			shard := shardOf[got[0]]
+			rest := puts[shard][delivered[shard]:]
+			if len(got) > len(rest) || !slices.Equal(got, rest[:len(got)]) {
+				rt.Fatalf("invocation %d holds %v, want the next records of %s, which are %v", i, got, shard, rest)
+			}
+			if oks[i] {
+				delivered[shard] += len(got)
+			}
+		}
+		for shard, want := range puts {
+			if n := delivered[shard]; n != len(want) {
+				rt.Fatalf("%s delivered %d of its %d records %v, want all once the function stopped failing", shard, n, len(want), want)
+			}
 		}
 	})
 }

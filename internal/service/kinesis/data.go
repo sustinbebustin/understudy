@@ -158,7 +158,7 @@ func (s *Service) put(ctx context.Context, c *kernel.Call, name, arn *string, en
 			}
 			out[i] = appended{shard: shardID(p.shard), seq: e.Seq}
 		}
-		tx.Wake(shardlog.WaitKey(streamARN(scope, r.name)))
+		wakeReaders(tx, streamARN(scope, r.name), plan)
 		s.armRetention(tx, scope, cur)
 		return result{out: out, released: released}, nil
 	})
@@ -169,6 +169,21 @@ func (s *Service) put(ctx context.Context, c *kernel.Call, name, arn *string, en
 	s.release(ctx, res.released)
 	c.Touch(streamARN(scope, r.name))
 	return res.out, nil
+}
+
+// wakeReaders wakes, once tx commits, the readers of the stream arn that
+// plan wrote to: each written shard's key once, then the stream's, so a
+// reader the stream's key wakes reads the shards whose keys it finds
+// woken (shardlog.ShardWaitKey).
+func wakeReaders(tx *kernel.Tx, arn aws.ARN, plan []placed) {
+	written := make(map[int]struct{}, len(plan))
+	for _, p := range plan {
+		if _, done := written[p.shard]; !done {
+			written[p.shard] = struct{}{}
+			tx.Wake(shardlog.ShardWaitKey(arn, shardID(p.shard)))
+		}
+	}
+	tx.Wake(shardlog.WaitKey(arn))
 }
 
 // plan checks a call's entries against str: for PutRecords the request

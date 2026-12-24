@@ -57,7 +57,14 @@ import (
 // from TRIM_HORIZON, or under LATEST from the shard's tip, which it saves
 // as its checkpoint at once. A shard found with nothing to read, or
 // waiting for its window or its retry, is not read again before that
-// instant unless the stream is woken (12.5 item 1).
+// instant unless a record arrives on it (12.5 item 1): the reader waits
+// on each shard's shardlog.ShardWaitKey, which tells a step the stream's
+// wake asked for which shards to read. A wake that names no shard, as a
+// DynamoDB stream's or a deleted stream's does, and a change to the
+// mappings have every shard read again. A read that fails, other than by
+// finding the stream gone, pauses its shard as a failing batch does: the
+// shard is read again after a backoff of its own, from a second to five
+// minutes of emulator time, and the others are read meanwhile.
 //
 // Every checkpoint move is journaled on the mapping's ARN as a StateChange
 // between positions (TRIM_HORIZON, LATEST, AFTER <seq>, AT <seq>). A
@@ -128,17 +135,43 @@ type shardHeld struct {
 	// first step, then the end of each invocation of a batch of the shard.
 	window clock.Instant
 	// rest is what the last visit left the shard waiting for, a shardWaits
-	// or a shardEmpty, kept until a woken step: only a record's arrival or
-	// a change of the mapping gives the shard something to do sooner. Nil
-	// when the next step must visit the shard.
+	// or a shardEmpty, kept until a step that was asked for (woke): only a
+	// record's arrival or a change of the mapping gives the shard something
+	// to do sooner. Nil when the next step must visit the shard.
 	rest shardNext
+	// arrival is the reader's wait on the shard's shardlog.ShardWaitKey,
+	// begun before the read that rest remembers: closed once a record has
+	// arrived that the read may not have seen.
+	arrival <-chan struct{}
+	// failed is the wait after the shard's next failed read: zero until a
+	// read of the shard fails, and again once one succeeds.
+	failed time.Duration
 }
 
-// woke forgets what every shard was left waiting for, when a step was
-// requested: a record may have arrived on any shard, or the mapping may
-// have changed, so each is visited again, by this step or, when this one
-// cannot read the stream, by the first that can.
-func (sh *streamHeld) woke() {
+// woke follows a request for a step, by the stream's wake or a change to
+// the mappings, and forgets what the shards it concerns were left waiting
+// for, so they are visited again, by this step or, when this one cannot
+// read the stream, by the first that can. The stream's wake concerns the
+// shards a record arrived on, each waited on again through wait before it
+// is read. When it names none, as a DynamoDB stream's or a deleted
+// stream's does, and when the mappings changed, every shard is concerned.
+// A step asked for earlier that begins between a put's wake of the shard
+// and its wake of the stream reads that shard, and the step the stream's
+// wake then asks for finds none named and reads them all: more reads than
+// needed, never fewer.
+func (sh *streamHeld) woke(by woken, wait func(store.WaitKey) <-chan struct{}) {
+	arrived := false
+	for i := range sh.shards {
+		s := &sh.shards[i]
+		select {
+		case <-s.arrival:
+			s.arrival, s.rest, arrived = wait(shardlog.ShardWaitKey(sh.stream, s.id)), nil, true
+		default:
+		}
+	}
+	if arrived && by != wokenByMappings {
+		return
+	}
 	for i := range sh.shards {
 		sh.shards[i].rest = nil
 	}
@@ -213,15 +246,15 @@ func newStreamPoller(scope aws.Scope, uuid string, m Mapping) (*poller, bool) {
 
 // streamStep runs one step of the stream reader pl on behalf of the
 // timer's call c: once the mapping, its function and the stream's shards
-// are known, it gives the shards their turns (visitShards). woken is
-// step's.
-func (p *pollers) streamStep(ctx context.Context, c *kernel.Call, pl *poller, woken bool) pollNext {
+// are known, it gives the shards their turns (visitShards). by is step's.
+func (p *pollers) streamStep(ctx context.Context, c *kernel.Call, pl *poller, by woken) pollNext {
 	sh := pl.stream
 	if p.replaced(pl) {
+		// The shards' waits end at their next wake or with the poller.
 		*sh = streamHeld{stream: sh.stream}
 	}
-	if woken {
-		sh.woke()
+	if by != wokenByTimer {
+		sh.woke(by, pl.wait)
 	}
 	m, ok := p.mapping(pl)
 	switch {
@@ -257,17 +290,19 @@ func (p *pollers) streamStep(ctx context.Context, c *kernel.Call, pl *poller, wo
 			return p.readFailed(ctx, c, pl, kind, rerr)
 		}
 		for _, id := range shards {
-			sh.shards = append(sh.shards, shardHeld{id: id, window: sh.started})
+			sh.shards = append(sh.shards, shardHeld{id: id, window: sh.started, arrival: pl.wait(shardlog.ShardWaitKey(sh.stream, id))})
 		}
 	}
 	return p.visitShards(ctx, c, pl, t, m, kind, src, now)
 }
 
 // visitShards gives the shards of pl's stream their turns at now, from
-// the reader's turn on, until one invokes the function, discards records
-// or cannot be read. When every shard rests, the reader steps at the
-// earliest instant one waits for, waits to be woken when none waits, or
-// ends once every shard is closed and read to its end.
+// the reader's turn on, until one invokes the function or discards
+// records, or a read finds the stream gone. A shard whose read fails
+// otherwise waits its own backoff (failedRead) and the visit goes on.
+// When every shard rests, the reader steps at the earliest instant one
+// waits for, waits to be woken when none waits, or ends once every shard
+// is closed and read to its end.
 func (p *pollers) visitShards(ctx context.Context, c *kernel.Call, pl *poller, t target, m Mapping, kind esm.EventSourceKind, src esm.StreamSource, now clock.Instant) pollNext {
 	sh := pl.stream
 	// wake is the earliest instant a shard waits for, zero when none does;
@@ -280,15 +315,19 @@ func (p *pollers) visitShards(ctx context.Context, c *kernel.Call, pl *poller, t
 		if !s.rests(now) {
 			s.rest = p.visitShard(ctx, c, pl, t, m, kind, src, s, now)
 		}
+		if failed, ok := s.rest.(shardFailed); ok {
+			var ends pollNext
+			if s.rest, ends = p.failedRead(ctx, c, pl, kind, s, failed.err, now); ends != nil {
+				sh.turn = (at + 1) % len(sh.shards)
+				return ends
+			}
+		}
 		switch next := s.rest.(type) {
 		case shardWorked:
 			s.rest, sh.turn = nil, (at+1)%len(sh.shards)
 			return pollAgain{}
 		case shardFailed:
-			// The turn moves on, so a shard whose read keeps failing does not
-			// keep the others from theirs.
-			s.rest, sh.turn = nil, (at+1)%len(sh.shards)
-			return p.readFailed(ctx, c, pl, kind, next.err)
+			// failedRead replaced it above.
 		case shardWaits:
 			closed = false
 			if wake.IsZero() || next.at.Before(wake) {
@@ -335,7 +374,7 @@ func (p *pollers) visitShard(ctx context.Context, c *kernel.Call, pl *poller, t 
 	if err != nil {
 		return shardFailed{err: err}
 	}
-	b, cut, closed, err := p.readShard(ctx, pl, src, s.id, from, int(m.BatchSize))
+	b, cut, closed, err := p.readShard(ctx, pl, src, s, from, int(m.BatchSize))
 	switch {
 	case err != nil:
 		return shardFailed{err: err}
@@ -504,23 +543,24 @@ func onFailureDelivery(dest esm.OnFailure, source, role aws.ARN, record []byte) 
 // their end, as a deleted table's or a disabled stream's are.
 var errStreamClosed = errors.New("every shard of the stream is closed and read to its end")
 
-// readShard batches the records of shard from from, page after page,
-// until the batch holds limit records, the next record would not fit in
-// its 6 MB (cut), or the shard has no more; closed reports an empty batch
-// from a closed shard, which has nothing past from. A read that succeeds
-// ends the backoff of earlier failures. A read that fails after earlier
-// pages filled part of the batch ends the filling: the batch goes on, and
-// the next step meets the error.
-func (p *pollers) readShard(ctx context.Context, pl *poller, src esm.StreamSource, shard string, from shardlog.Position, limit int) (b esm.Batch[esm.StreamRecord], cut, closed bool, err error) {
+// readShard batches the records of the shard s from from, page after
+// page, until the batch holds limit records, the next record would not
+// fit in its 6 MB (cut), or the shard has no more; closed reports an empty
+// batch from a closed shard, which has nothing past from. A read that
+// succeeds ends the backoff of the shard's earlier failures, and of the
+// reader's. A read that fails after earlier pages filled part of the
+// batch ends the filling: the batch goes on, and the next step meets the
+// error.
+func (p *pollers) readShard(ctx context.Context, pl *poller, src esm.StreamSource, s *shardHeld, from shardlog.Position, limit int) (b esm.Batch[esm.StreamRecord], cut, closed bool, err error) {
 	for b.Len() < limit {
-		page, err := src.Read(ctx, shard, from, limit-b.Len())
+		page, err := src.Read(ctx, s.id, from, limit-b.Len())
 		switch {
 		case err != nil && b.Len() > 0:
 			return b, false, false, nil
 		case err != nil:
 			return b, false, false, err
 		}
-		pl.held.retry = 0
+		pl.held.retry, s.failed = 0, 0
 		for _, r := range page.Records {
 			added, err := b.Add(r)
 			if err != nil {
@@ -538,12 +578,34 @@ func (p *pollers) readShard(ctx context.Context, pl *poller, src esm.StreamSourc
 	return b, false, false, nil
 }
 
-// readFailed follows a read of pl's stream, of kind, that failed. A
-// stream that is gone, or for a kind with a esm.ClosedDelay closed and
-// read to its end, ends the reader (streamEnded); a checkpoint behind the
-// trim horizon drops the lost records and resumes at TRIM_HORIZON
-// (lambda-stream-sources.md 5.1, 5.3); any other failure is logged and
-// backs off.
+// failedRead follows a read of the shard s of pl's stream, of kind, that
+// failed for err at now. It returns how the step ends when the failure is
+// not the shard's to wait out: a stream that is gone ends the reader
+// (readFailed), and a checkpoint behind the trim horizon drops the lost
+// records, resumes at TRIM_HORIZON and steps again
+// (lambda-stream-sources.md 5.1, 5.3). Any other failure is logged and
+// pauses that shard alone, as a failing batch does (5.1): it returns what
+// the shard waits for, its own backoff, which only a read of the shard
+// that succeeds ends, and the step goes on with the other shards.
+func (p *pollers) failedRead(ctx context.Context, c *kernel.Call, pl *poller, kind esm.EventSourceKind, s *shardHeld, err error, now clock.Instant) (rest shardNext, ends pollNext) {
+	if _, gone := errors.AsType[*esm.GoneError](err); gone {
+		return nil, p.readFailed(ctx, c, pl, kind, err)
+	}
+	if trimmed, ok := errors.AsType[*shardlog.TrimmedError](err); ok {
+		if _, horizon := trimmed.From.(shardlog.TrimHorizon); !horizon {
+			p.dropTrimmed(ctx, c, pl, trimmed.Shard, "the checkpoint is past the stream's retention")
+			return nil, pollAgain{}
+		}
+	}
+	p.x.k.Log().LogAttrs(ctx, slog.LevelWarn, "an event source mapping could not read a shard of its stream; it reads the stream's other shards meanwhile and tries this one again, backing off from a second to five minutes of emulator time, or at once when a record arrives on the shard or the mapping changes",
+		pl.attrs(slog.String("shard", s.id), slog.String("error", err.Error()))...)
+	return shardWaits{at: now.Add(backoff(&s.failed))}, nil
+}
+
+// readFailed follows a failure to read pl's stream, of kind, as a whole.
+// A stream that is gone, or for a kind with a esm.ClosedDelay closed and
+// read to its end, ends the reader (streamEnded); any other failure, of
+// listing the shards, is logged and backs off.
 func (p *pollers) readFailed(ctx context.Context, c *kernel.Call, pl *poller, kind esm.EventSourceKind, err error) pollNext {
 	if gone, ok := errors.AsType[*esm.GoneError](err); ok {
 		return p.streamEnded(ctx, c, pl, kind, pollerStreamGone, gone.Reason)
@@ -554,13 +616,7 @@ func (p *pollers) readFailed(ctx context.Context, c *kernel.Call, pl *poller, ki
 		}
 		return p.streamEnded(ctx, c, pl, kind, pollerStreamClosed, err.Error())
 	}
-	if trimmed, ok := errors.AsType[*shardlog.TrimmedError](err); ok {
-		if _, horizon := trimmed.From.(shardlog.TrimHorizon); !horizon {
-			p.dropTrimmed(ctx, c, pl, trimmed.Shard, "the checkpoint is past the stream's retention")
-			return pollAgain{}
-		}
-	}
-	p.x.k.Log().LogAttrs(ctx, slog.LevelWarn, "an event source mapping could not read its stream; it tries again, backing off from a second to five minutes of emulator time, or at once when the stream receives a record",
+	p.x.k.Log().LogAttrs(ctx, slog.LevelWarn, "an event source mapping could not list its stream's shards; it tries again, backing off from a second to five minutes of emulator time, or at once when the stream receives a record",
 		pl.attrs(slog.String("error", err.Error()))...)
 	return pollAt{at: p.x.k.Clock().Now().Add(pl.held.backoff())}
 }

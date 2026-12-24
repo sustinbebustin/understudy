@@ -1,6 +1,7 @@
 package kinesis_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -120,6 +121,56 @@ func TestPutWakesTheStreamsWaitKey(t *testing.T) {
 		case <-woken:
 		default:
 			h.Error("PutRecords to s did not wake its readers")
+		}
+	})
+}
+
+// A put also wakes the shardlog.ShardWaitKey of each shard it wrote to
+// and of no other: a reader woken on the stream's key learns from them
+// which shards to read (ARCHITECTURE.md 14.8), so an untouched shard's
+// key must stay unwoken and a written shard's must not.
+func TestPutWakesTheKeysOfTheShardsItWroteTo(t *testing.T) {
+	run(t, kinesis.Options{}, func(h *harness) {
+		h.create("s", 3)
+		arn, err := aws.ParseARN(arnOf("s"))
+		if err != nil {
+			h.Fatal(err)
+		}
+		// wait waits on each shard's key afresh and reports which were
+		// woken since.
+		wait := func() func() []string {
+			shards := make([]<-chan struct{}, 3)
+			for i := range shards {
+				shards[i] = h.Kernel.Waiters().Wait(h.Context(), shardlog.ShardWaitKey(arn, shardID(i)))
+			}
+			return func() []string {
+				var woken []string
+				for i, ch := range shards {
+					select {
+					case <-ch:
+						woken = append(woken, shardID(i))
+					default:
+					}
+				}
+				return woken
+			}
+		}
+		// The ends of the hash key space are the first and the last shard's
+		// (kinesis.md 3.3).
+		const low, high = "0", "340282366920938463463374607431768211455"
+		woken := wait()
+		call(h, kinesisapi.OpPutRecord, &kinesisapi.PutRecordInput{StreamName: new("s"), PartitionKey: new("k"), ExplicitHashKey: new(high), Data: []byte("x")})
+		if got, want := woken(), []string{shardID(2)}; !slices.Equal(got, want) {
+			h.Errorf("PutRecord to the last shard woke the keys of %v, want %v", got, want)
+		}
+		woken = wait()
+		call(h, kinesisapi.OpPutRecords, &kinesisapi.PutRecordsInput{StreamName: new("s"), Records: []kinesisapi.PutRecordsRequestEntry{
+			{PartitionKey: new("k"), ExplicitHashKey: new(high), Data: []byte("a")},
+			{PartitionKey: new("k"), ExplicitHashKey: new(low), Data: []byte("b")},
+			{PartitionKey: new("k"), ExplicitHashKey: new(high), Data: []byte("c")},
+		}})
+		if got, want := woken(), []string{shardID(0), shardID(2)}; !slices.Equal(got, want) {
+			h.Errorf("PutRecords to the first and last shards woke the keys of %v, want %v", got, want)
 		}
 	})
 }
