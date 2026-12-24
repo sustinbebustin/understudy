@@ -168,7 +168,7 @@ aws logs filter-log-events --log-group-name /aws/lambda/notifier --query 'events
 
 `DryRun`, whose answer AWS has not been recorded giving, is refused at create as `UNSUPPORTED_BY_UNDERSTUDY`, and fails the Task with `States.Runtime` when a path resolves to it.
 
-A retry waits its interval, backoff and jitter on the emulator clock: advance the clock to release it. A Task's `TimeoutSeconds` is emulator time too. The function may be in another account: the serverless pattern `sfn-lambda-function-crossaccount-terraform` in `conformance/patterns` runs that end to end with Terraform.
+A retry waits its interval, backoff and jitter on the emulator clock: advance the clock to release it. A retrier with `"IntervalSeconds": 0` waits nothing, so its retries run at once with no advance, until `MaxAttempts` or the 25,000-event history limit ends them. A Task's `TimeoutSeconds` is emulator time too. The function may be in another account: the serverless pattern `sfn-lambda-function-crossaccount-terraform` in `conformance/patterns` runs that end to end with Terraform.
 
 Under `--iam-enforce enforce`, creating or updating a machine checks the caller's `iam:PassRole` on its role (with `iam:PassedToService` `states.amazonaws.com`), that the role trusts `states.amazonaws.com`, and, with logging on, the role's log-delivery permissions. A Task whose role may not `lambda:InvokeFunction` the function fails with `Lambda.AWSLambdaException`. After a run, `understudy iam policy --principal <role or user ARN>` prints the policy each needs ([policy.md](policy.md)).
 
