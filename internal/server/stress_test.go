@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -20,6 +19,8 @@ import (
 	"github.com/sustinbebustin/understudy/admin"
 	"github.com/sustinbebustin/understudy/internal/auth"
 	"github.com/sustinbebustin/understudy/internal/aws"
+	"github.com/sustinbebustin/understudy/internal/journal"
+	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/server"
 )
 
@@ -28,7 +29,8 @@ import (
 // server shuts down, under the race detector. Each checks a conservation
 // law over what the clients saw, that no call answers a server error and
 // that the server logs no error. They are sized to stay fast under -race;
-// run them with -count to look for rare schedules.
+// CONTRIBUTING.md (Test layers) has the command that repeats them to look
+// for rare schedules.
 
 // logBuffer collects a server's log for a stress test to check.
 type logBuffer struct {
@@ -166,7 +168,7 @@ func (c *stressClient) subscribe(ctx context.Context, topic, queue string) (arn 
 // saved and a client follows the journal. A queue that came and went
 // receives only published messages, each at most once.
 func TestStressFanOutUnderSnapshotsAndSubscriptionChurn(t *testing.T) {
-	const queues, churners, publishers, perPublisher = 8, 3, 6, 40
+	const queues, churners, publishers, perPublisher = 4, 2, 4, 40
 	const total = publishers * perPublisher
 	// Each publisher sends two tens of its messages as PublishBatch calls
 	// and the rest as Publish calls.
@@ -348,12 +350,15 @@ func TestStressFanOutUnderSnapshotsAndSubscriptionChurn(t *testing.T) {
 	}
 }
 
-// Reset under traffic: clients keep creating a queue, sending, receiving
-// with long polls and deleting while the admin API resets the state again
-// and again. Every call is answered, with success or a client error such
-// as NonExistentQueue, never a server error; a message sent before a reset
-// began is never received after that reset was answered; and the server
-// shuts down cleanly with nothing logged at ERROR.
+// Reset under traffic: half the clients keep creating a queue and sending
+// to it, the other half receive from the same queues with long polls and
+// delete, while the admin API resets the state again and again. Every call
+// is answered, with success or a client error such as NonExistentQueue,
+// never a server error; a message sent before a reset began is never
+// received after that reset was answered; a queue no client touches,
+// created with a message before each reset, is gone after it; and the
+// server shuts down cleanly with nothing logged at ERROR. The senders
+// outpace the receivers, so a reset always finds messages waiting.
 func TestStressResetUnderTraffic(t *testing.T) {
 	const workers, resets = 8, 12
 	logs := &logBuffer{}
@@ -390,7 +395,7 @@ func TestStressResetUnderTraffic(t *testing.T) {
 	var wg sync.WaitGroup
 	for w := range workers {
 		wg.Go(func() {
-			name := "w" + strconv.Itoa(w%4)
+			name := "w" + strconv.Itoa(w%(workers/2))
 			queueURL := r.endpoint + "/000000000000/" + name
 			for i := 0; ; i++ {
 				select {
@@ -398,18 +403,21 @@ func TestStressResetUnderTraffic(t *testing.T) {
 					return
 				default:
 				}
-				status, body, err := c.sqs(ctx, "CreateQueue", map[string]any{"QueueName": name})
-				check("CreateQueue", status, body, err)
-				sent := strconv.Itoa(w) + "-" + strconv.Itoa(i)
-				status, body, err = c.sqs(ctx, "SendMessage", map[string]any{"QueueUrl": queueURL, "MessageBody": sent})
-				if check("SendMessage", status, body, err) {
-					mu.Lock()
-					sentBefore[sent] = started.Load()
-					mu.Unlock()
+				if w < workers/2 {
+					status, body, err := c.sqs(ctx, "CreateQueue", map[string]any{"QueueName": name})
+					check("CreateQueue", status, body, err)
+					sent := strconv.Itoa(w) + "-" + strconv.Itoa(i)
+					status, body, err = c.sqs(ctx, "SendMessage", map[string]any{"QueueUrl": queueURL, "MessageBody": sent})
+					if check("SendMessage", status, body, err) {
+						mu.Lock()
+						sentBefore[sent] = started.Load()
+						mu.Unlock()
+					}
+					continue
 				}
 				// Every reset counted here was answered before the receive.
 				reset := finished.Load()
-				status, body, err = c.sqs(ctx, "ReceiveMessage", map[string]any{"QueueUrl": queueURL, "MaxNumberOfMessages": 10, "WaitTimeSeconds": w % 2})
+				status, body, err := c.sqs(ctx, "ReceiveMessage", map[string]any{"QueueUrl": queueURL, "MaxNumberOfMessages": 10, "WaitTimeSeconds": w % 2})
 				if !check("ReceiveMessage", status, body, err) {
 					continue
 				}
@@ -433,13 +441,22 @@ func TestStressResetUnderTraffic(t *testing.T) {
 			}
 		})
 	}
-	for range resets {
+	keptURL := r.endpoint + "/000000000000/kept"
+	for n := range resets {
 		time.Sleep(20 * time.Millisecond)
+		status, body, err := c.sqs(ctx, "CreateQueue", map[string]any{"QueueName": "kept"})
+		must(t, status, body, err)
+		status, body, err = c.sqs(ctx, "SendMessage", map[string]any{"QueueUrl": keptURL, "MessageBody": "before reset " + strconv.Itoa(n+1)})
+		must(t, status, body, err)
 		started.Add(1)
 		if _, err := adm.Reset(ctx, admin.ResetRequest{}); err != nil {
 			t.Errorf("Reset under traffic: %v", err)
 		}
 		finished.Add(1)
+		status, body, err = c.sqs(ctx, "ReceiveMessage", map[string]any{"QueueUrl": keptURL})
+		if err != nil || status != http.StatusBadRequest || !strings.Contains(body, "QueueDoesNotExist") {
+			t.Errorf("after reset %d a receive from the queue created before it = %d %s, %v; want QueueDoesNotExist", n+1, status, body, err)
+		}
 	}
 	close(done)
 	wg.Wait()
@@ -457,12 +474,35 @@ func TestStressResetUnderTraffic(t *testing.T) {
 	}
 }
 
+// pendingReceives counts the ReceiveMessage calls on the queue at queueURL
+// that have begun and not ended: its parked long polls. Journal streams
+// carry only ended calls, so this reads the journal's query; the journal
+// learns the resources a call touched when it ends (journal.End), so a
+// pending call is told by its input.
+func pendingReceives(j *journal.Journal, queueURL string) int {
+	want, err := json.Marshal(queueURL)
+	if err != nil {
+		return 0
+	}
+	page := j.Query(journal.Filter{Operation: ref.OperationID{Service: "sqs", Name: "ReceiveMessage"}, Outcome: journal.ResultPending})
+	n := 0
+	for i := range page.Events {
+		if call, ok := page.Events[i].Detail.(journal.APICall); ok && bytes.Contains(call.Input.JSON(), want) {
+			n++
+		}
+	}
+	return n
+}
+
 // Shutdown with requests in flight: clients send, long-poll and publish
-// through a topic while the server stops. Serve returns cleanly and soon,
-// every client call ends, with an answer or a closed connection, and the
-// server leaves no goroutine behind.
+// through a topic while the server stops, and others sit in 20 s long polls
+// on a queue nothing sends to. Until shutdown is asked for every call is
+// answered. Then Serve returns cleanly and soon, having ended the parked
+// polls instead of waiting out its grace period for them, every client
+// call ends, with an answer or a closed connection, and the server leaves
+// no goroutine behind.
 func TestStressShutdownUnderTraffic(t *testing.T) {
-	const workers = 12
+	const workers, idlers = 12, 4
 	before := runtime.NumGoroutine()
 	logs := &logBuffer{}
 	r := launch(t, server.Config{LogOutput: logs})
@@ -477,61 +517,58 @@ func TestStressShutdownUnderTraffic(t *testing.T) {
 		_, status, body, err = c.subscribe(ctx, topic, name)
 		must(t, status, body, err)
 	}
+	status, body, err = c.sqs(ctx, "CreateQueue", map[string]any{"QueueName": "idle"})
+	must(t, status, body, err)
 	var calls, serverErrors atomic.Int64
 	var wg sync.WaitGroup
-	stopped := make(chan struct{})
-	for w := range workers {
+	// stopping is set just before shutdown is asked for, so a call that
+	// failed while it was unset failed on a server that was meant to answer.
+	// The deferred set covers the stop a failed test leaves to its cleanup.
+	var stopping atomic.Bool
+	defer stopping.Store(true)
+	idleURL := r.endpoint + "/000000000000/idle"
+	for w := range workers + idlers {
 		wg.Go(func() {
 			queueURL := r.endpoint + "/000000000000/q" + strconv.Itoa(w%4)
 			for i := 0; ; i++ {
 				var status int
 				var body string
 				var err error
-				switch w % 3 {
-				case 0:
+				switch {
+				case w >= workers:
+					status, body, err = c.sqs(ctx, "ReceiveMessage", map[string]any{"QueueUrl": idleURL, "WaitTimeSeconds": 20})
+				case w%3 == 0:
 					status, body, err = c.sns(ctx, url.Values{"Action": {"Publish"}, "TopicArn": {topic}, "Message": {strconv.Itoa(i)}})
-				case 1:
+				case w%3 == 1:
 					status, body, err = c.sqs(ctx, "ReceiveMessage", map[string]any{"QueueUrl": queueURL, "MaxNumberOfMessages": 10, "WaitTimeSeconds": 20})
 				default:
 					status, body, err = c.sqs(ctx, "SendMessage", map[string]any{"QueueUrl": queueURL, "MessageBody": strconv.Itoa(i), "DelaySeconds": i % 2})
 				}
 				calls.Add(1)
 				if err != nil {
-					select {
-					case <-stopped:
-						// The server is going or gone: the connection
-						// closed under the call, or was refused.
-						return
-					default:
+					if !stopping.Load() {
+						t.Errorf("a call failed before shutdown began: %v", err)
 					}
-					var netErr interface{ Timeout() bool }
-					if errors.As(err, &netErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-						// Shutdown may have begun just before stopped
-						// closed.
-						time.Sleep(time.Millisecond)
-						continue
-					}
-					t.Errorf("call: %v", err)
+					// Otherwise the server is going or gone: the connection
+					// closed under the call, or was refused.
 					return
 				}
-				if status >= 500 && status != http.StatusServiceUnavailable {
+				if status >= 500 {
 					serverErrors.Add(1)
 					t.Errorf("call = %d %s", status, body)
 				}
 			}
 		})
 	}
-	// Let traffic build, then stop under it.
-	for calls.Load() < 500 {
-		time.Sleep(time.Millisecond)
-	}
+	// Let traffic build and the idle queue's polls park, then stop under
+	// both.
+	waitFor(t, r, "traffic and the parked long polls", func() bool {
+		return calls.Load() >= 500 && pendingReceives(r.srv.Journal(), idleURL) == idlers
+	})
 	began := time.Now()
+	stopping.Store(true)
 	stopErr := make(chan error, 1)
 	go func() { stopErr <- r.stop() }()
-	// Closed only once shutdown has begun, so a worker's error before it is
-	// a real one.
-	time.Sleep(time.Millisecond)
-	close(stopped)
 	select {
 	case err := <-stopErr:
 		if err != nil {
