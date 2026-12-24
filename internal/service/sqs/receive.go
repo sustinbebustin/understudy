@@ -176,9 +176,10 @@ const backAfterReceives = 3
 // queue offers its receivable messages oldest first; when its
 // maxReceiveCount is above backAfterReceives, the messages received that
 // many times come after all the others. A FIFO queue offers group by
-// group, in the order the groups first appear, each group's messages in
-// send order until the first that is not receivable: a group with a
-// message in flight ahead of the rest is closed (sqs.md 8.1).
+// group, each group's messages in send order until the first that is not
+// receivable: a group with a message in flight ahead of the rest is closed
+// (sqs.md 8.1). AWS leaves the order between groups open; here it is that
+// of their first messages.
 func plan(st *State, q queueRef, queue *Queue, limit int, now clock.Instant) (take, move []int) {
 	p := planner{queue: queue, limit: limit, redrive: redriveLimit(st, q, queue), now: now}
 	if queue.FIFO == nil {
@@ -243,11 +244,12 @@ func (p *planner) pass(pick func(*Message) bool) {
 
 // fifo offers a FIFO queue's messages group by group, each group up to its
 // first message that is not receivable, until the receive is full. It reads
-// the messages it offers and one more of each group it passes, whatever the
-// backlog.
+// the messages it offers and at most one more of each group, whatever the
+// backlog, and passes the groups known to be blocked unread
+// (receivableGroups).
 func (p *planner) fifo() {
 	ms := &p.queue.Messages
-	for _, group := range ms.byGroup() {
+	for group := range ms.receivableGroups(p.now) {
 		for _, pos := range group.at {
 			if p.full() {
 				return

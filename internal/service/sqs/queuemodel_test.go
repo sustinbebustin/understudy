@@ -55,8 +55,9 @@ func (q *referenceQueue) expire(now clock.Instant) {
 // offer them. A standard queue goes oldest first, with the messages
 // received three times after the others when maxReceiveCount is above
 // three (sqs-dead-letter-queues.html). A FIFO queue goes group by group,
-// the groups by their first message, each in send order up to its first
-// hidden message (sqs.md 8.1).
+// each in send order up to its first hidden message (sqs.md 8.1). The
+// groups go by their first message, which is understudy's choice: AWS
+// specifies no order between them.
 func (q *referenceQueue) order(now clock.Instant) []int {
 	var out []int
 	if q.fifo {

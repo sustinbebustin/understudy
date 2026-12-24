@@ -34,10 +34,10 @@ func allocated(fn func()) uint64 {
 // holding a backlog costs what a send to an empty queue costs and filling
 // a queue is linear, so backlog tests run instantly. A receive and a
 // visibility change copy only the part of the queue they change, and a
-// receive looks at the message groups it offers from, not at every group,
-// so they too cost the same whatever the backlog. A copy of the backlog, or
-// an entry per group of it, would cost about 2 MB here, far past the 4x
-// margin.
+// receive lists no message groups but those it offers from, so they too
+// allocate the same whatever the backlog. A copy of the backlog, or an entry
+// per group of it, would cost about 2 MB here, far past the 4x margin.
+// TestPollingBlockedGroupsCostsTheSameHoweverMany covers the time.
 func TestSendCostDoesNotGrowWithTheBacklog(t *testing.T) {
 	const backlog, sample = 10_000, 200
 	fifo := map[sqsapi.QueueAttributeName]string{"FifoQueue": "true", "ContentBasedDeduplication": "true"}

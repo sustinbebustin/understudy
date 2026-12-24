@@ -32,9 +32,9 @@ const messageChunkSize = 32
 // from reading the backlog: oldest, which tells when a message can first
 // be past the queue's retention (expired); each chunk's hiddenUntil, which
 // tells when one of its messages can first be received (receivable); and
-// groups, the index of a FIFO queue's message groups (byGroup). A queued
-// message keeps its RetentionStart and GroupID, which oldest and groups
-// rely on: change is for its other fields.
+// groups, the index of a FIFO queue's message groups (receivableGroups). A
+// queued message keeps its RetentionStart and GroupID, which oldest and
+// groups rely on: change is for its other fields.
 type Messages struct {
 	chunks []*messageChunk
 	tail   []Message
@@ -53,9 +53,10 @@ type Messages struct {
 	// oldest is no later than any message's RetentionStart. The message it
 	// was taken from may have left since.
 	oldest clock.Instant
-	// groups is the index byGroup built, shared with the stored record and
-	// its other working copies; nil until a FIFO queue's first receive. It
-	// describes this value only while its revision is groupsRevision.
+	// groups is the index receivableGroups built, shared with the stored
+	// record and its other working copies; nil until a FIFO queue's first
+	// receive. It describes this value only while its revision is
+	// groupsRevision.
 	groups         *groupIndex
 	groupsRevision uint64
 }
@@ -92,7 +93,8 @@ func (ms *Messages) MarshalJSONTo(enc *jsontext.Encoder) error {
 	return enc.WriteToken(jsontext.EndArray)
 }
 
-// UnmarshalJSONFrom reads what MarshalJSONTo writes.
+// UnmarshalJSONFrom reads what MarshalJSONTo writes, in sealed chunks and a
+// tail that are parts of the one decoded array.
 func (ms *Messages) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	var flat []Message
 	if err := json.UnmarshalDecode(dec, &flat); err != nil {
@@ -100,9 +102,24 @@ func (ms *Messages) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	}
 	*ms = Messages{}
 	for i := range flat {
-		ms.push(flat[i])
+		ms.admit(&flat[i], i == 0)
 	}
+	for len(flat) >= messageChunkSize {
+		ms.chunks = append(ms.chunks, &messageChunk{msgs: flat[:messageChunkSize:messageChunkSize]})
+		flat = flat[messageChunkSize:]
+	}
+	ms.tail = flat
 	return nil
+}
+
+// admit gives m, about to become the newest message, its position. only
+// reports that ms holds no other.
+func (ms *Messages) admit(m *Message, only bool) {
+	if only || m.RetentionStart.Before(ms.oldest) {
+		ms.oldest = m.RetentionStart
+	}
+	m.pos = ms.next
+	ms.next++
 }
 
 // lend marks ms as a working copy's, sharing its chunks and tail with the
@@ -283,12 +300,12 @@ func (c *messageChunk) hidden(now clock.Instant) bool {
 	return now.Before(c.hiddenUntil)
 }
 
-// byGroup returns the positions of the messages by message group, the
-// groups in the order their first messages were sent. It reads the
-// messages only the first time; push and remove keep the index after that.
-// The caller holds the cell's lock for a write and does not keep the
-// result past a change.
-func (ms *Messages) byGroup() []*messageGroup {
+// receivableGroups yields the message groups whose first message is visible
+// at now, in the order those messages were sent. It reads all the messages
+// only the first time; push, change and remove keep the index after that.
+// The caller holds the cell's lock for a write, and neither changes ms
+// between steps nor keeps a group past a change.
+func (ms *Messages) receivableGroups(now clock.Instant) iter.Seq[*messageGroup] {
 	if !ms.indexed() {
 		ms.groups = &groupIndex{groups: map[string]*messageGroup{}}
 		for _, m := range ms.all() {
@@ -296,7 +313,7 @@ func (ms *Messages) byGroup() []*messageGroup {
 		}
 		ms.groupsRevision = ms.groups.revision
 	}
-	return ms.groups.order
+	return ms.groups.receivable(now, func(p position) *Message { return ms.message(ms.seek(p)) })
 }
 
 // indexed reports whether groups describes ms.
@@ -325,6 +342,10 @@ func (ms *Messages) unindex(at []int) {
 // copying the chunk that holds it first while that is not the copy's own.
 func (ms *Messages) change(i int) *Message {
 	k, j := ms.locate(i)
+	if ms.indexed() {
+		ms.groups.change(ms.message(k, j))
+		ms.groupsRevision = ms.groups.revision
+	}
 	if k == len(ms.chunks) {
 		ms.ownTail()
 		return &ms.tail[j]
@@ -341,11 +362,7 @@ func (ms *Messages) change(i int) *Message {
 
 // push appends m and returns it, as stored, for reading.
 func (ms *Messages) push(m Message) *Message {
-	if ms.IsZero() || m.RetentionStart.Before(ms.oldest) {
-		ms.oldest = m.RetentionStart
-	}
-	m.pos = ms.next
-	ms.next++
+	ms.admit(&m, ms.IsZero())
 	ms.tail = append(ms.tail, m)
 	last := &ms.tail[len(ms.tail)-1]
 	if ms.indexed() {
@@ -390,15 +407,16 @@ func (ms *Messages) ownTail() {
 }
 
 // remove takes the messages at the ascending indices at out of a working
-// copy in one pass. A chunk losing only its oldest messages is resliced
-// rather than copied; any other chunk that loses messages is copied first
-// unless it is the copy's own.
+// copy in one pass, which ends at the last of them. A chunk losing only its
+// oldest messages is resliced rather than copied; any other chunk that
+// loses messages is copied first unless it is the copy's own.
 func (ms *Messages) remove(at []int) {
 	if len(at) == 0 {
 		return
 	}
 	ms.unindex(at)
-	start := 0
+	first, offset := ms.locate(at[0])
+	start := at[0] - offset
 	// in returns the indices of at that fall in the next n messages,
 	// relative to the first of them, and moves past them.
 	in := func(n int) []int {
@@ -413,18 +431,17 @@ func (ms *Messages) remove(at []int) {
 		at, start = at[k:], start+n
 		return local
 	}
-	if sealed := ms.len() - len(ms.tail); at[0] < sealed {
+	if first < len(ms.chunks) {
 		ms.ownList()
-		kept := ms.chunks[:0]
-		for _, c := range ms.chunks {
-			if c = ms.without(c, in(len(c.msgs))); c != nil {
+		k, kept := first, ms.chunks[:first]
+		for ; k < len(ms.chunks) && len(at) > 0; k++ {
+			if c := ms.without(ms.chunks[k], in(len(ms.chunks[k].msgs))); c != nil {
 				kept = append(kept, c)
 			}
 		}
+		kept = append(kept, ms.chunks[k:]...)
 		clear(ms.chunks[len(kept):])
 		ms.chunks = kept
-	} else {
-		start = sealed
 	}
 	ms.removeFromTail(in(len(ms.tail)))
 }

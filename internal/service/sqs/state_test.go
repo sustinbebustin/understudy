@@ -46,7 +46,7 @@ func drawMessage(t *rapid.T, n int) Message {
 
 // checkDerived compares what ms answers from what it derives from its
 // messages, the messages past a retention, the receivable ones and the
-// message groups, with what reading all of want says.
+// receivable message groups, with what reading all of want says.
 func checkDerived(t *rapid.T, ms *Messages, want []Message) {
 	const retention = time.Second
 	now := drawInstant(t, "now")
@@ -78,25 +78,36 @@ func checkDerived(t *rapid.T, ms *Messages, want []Message) {
 	if !slices.Equal(gotReceivable, receivable) {
 		t.Fatalf("receivable at %s = %v, want %v", now, gotReceivable, receivable)
 	}
-	got := ms.byGroup()
-	if len(got) != len(names) {
-		t.Fatalf("%d message groups, want %q", len(got), names)
-	}
-	for k, name := range names {
+	names = slices.DeleteFunc(names, func(name string) bool { return !want[groups[name][0]].visible(now) })
+	// A receive stops at the group that fills it.
+	limit := rapid.IntRange(1, 10).Draw(t, "groupsRead")
+	read := 0
+	for group := range ms.receivableGroups(now) {
+		if read == len(names) {
+			t.Fatalf("more receivable message groups at %s than %q", now, names)
+		}
 		var at []int
-		for _, p := range got[k].at {
+		for _, p := range group.at {
 			at = append(at, ms.indexOf(ms.seek(p)))
 		}
-		if !slices.Equal(at, groups[name]) {
-			t.Fatalf("message group %d holds messages %v, want those of %s, %v", k, at, name, groups[name])
+		if name := names[read]; !slices.Equal(at, groups[name]) {
+			t.Fatalf("receivable message group %d at %s holds messages %v, want those of %s, %v", read, now, at, name, groups[name])
 		}
+		read++
+		if read == limit {
+			return
+		}
+	}
+	if read != len(names) {
+		t.Fatalf("%d receivable message groups at %s, want %q", read, now, names)
 	}
 }
 
 // A working copy's changes (Queue.clone) reach the stored record only when
 // the write stores the copy back: rounds of appends, changes in place and
 // removals, each committed or discarded, leave the stored messages exactly
-// as a plain slice model says, and a discarded round changes nothing. What
+// as a plain slice model says, and a discarded round changes nothing, nor
+// does saving the queue and loading it back. What
 // a working copy derives from its messages agrees with them throughout,
 // though it shares some of it with the stored record.
 func TestWorkingCopiesNeverChangeTheStoredQueue(t *testing.T) {
@@ -113,8 +124,14 @@ func TestWorkingCopiesNeverChangeTheStoredQueue(t *testing.T) {
 		for round := range rapid.IntRange(1, 8).Draw(t, "rounds") {
 			before := queuedBodies(&stored.Messages)
 			work, want := stored.clone(), slices.Clone(model)
+			// Half the rounds only change messages in place, which must
+			// show in a discarded copy by itself.
+			ops := []int{1, 2}
+			if rapid.Bool().Draw(t, "resizes") {
+				ops = []int{0, 1, 2, 3}
+			}
 			for range rapid.IntRange(0, 3*messageChunkSize).Draw(t, "ops") {
-				switch op := rapid.IntRange(0, 3).Draw(t, "op"); {
+				switch op := rapid.SampledFrom(ops).Draw(t, "op"); {
 				case op == 0 || len(want) == 0:
 					m := drawMessage(t, next)
 					next++
@@ -152,8 +169,25 @@ func TestWorkingCopiesNeverChangeTheStoredQueue(t *testing.T) {
 			if rapid.Bool().Draw(t, "commit") {
 				stored, model = work, want
 			}
+			if rapid.IntRange(0, 3).Draw(t, "reload") == 0 {
+				stored = reloaded(t, &stored)
+			}
 		}
 	})
+}
+
+// reloaded is q saved and loaded back.
+func reloaded(t *rapid.T, q *Queue) Queue {
+	c := codec()
+	data, err := c.Marshal(&State{Queues: map[string]Queue{"q": *q}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st State
+	if err := c.Unmarshal(data, &st); err != nil {
+		t.Fatal(err)
+	}
+	return st.Queues["q"]
 }
 
 // A queue reference in the state is stored as the queue's ARN and read
