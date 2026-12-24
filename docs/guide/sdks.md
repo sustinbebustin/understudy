@@ -282,9 +282,9 @@ The queue holds one event per change. The first, with the second's `detail` afte
   }
 ```
 
-- **Which changes:** `Object Created` (`reason` `PutObject`, `POST Object`, `CopyObject` or `CompleteMultipartUpload`), `Object Deleted` (`deletion-type` `Permanently Deleted` or `Delete Marker Created`), `Object Tags Added`, `Object Tags Deleted` and `Object Retention Updated`. A refused request sends nothing. No event type is selected and no key filter applies: every change of the bucket is sent, beside whatever its queue, topic and function configurations deliver.
-- **Not sent:** `Object Multipart Upload Part Created` for `UploadPart` and `UploadPartCopy`, and `Object Multipart Upload Aborted` for `AbortMultipartUpload`, which AWS sends. The other detail-types on AWS's list report operations understudy does not implement ([differences](differences.md#s3)).
-- **Timing:** the event is on the bus before the request answers. AWS starts sending about five minutes after EventBridge is enabled; understudy sends from the next change.
+- **Which changes:** `Object Created` (`reason` `PutObject`, `CopyObject` or `CompleteMultipartUpload`), `Object Deleted` (`deletion-type` `Permanently Deleted` or `Delete Marker Created`), `Object Tags Added`, `Object Tags Deleted` and `Object Retention Updated`. A refused request sends nothing. No event type is selected and no key filter applies: every change of the bucket is sent, beside whatever its queue, topic and function configurations deliver. AWS's fourth `reason`, `POST Object`, never appears: understudy does not serve browser form uploads.
+- **Not sent:** `Object Multipart Upload Part Created` for `UploadPart` and `UploadPartCopy`, and `Object Multipart Upload Aborted` for `AbortMultipartUpload`, which AWS sends; [differences](differences.md#s3) says why. The other detail-types on AWS's list report operations understudy does not implement.
+- **Timing:** the event is on the bus before the request answers, and its `time` is the instant the change committed, the object's `LastModified`, however long the upload took to arrive. AWS starts sending about five minutes after EventBridge is enabled; understudy sends from the next change.
 - **Evidence:** no recording of these events exists. The envelope and the details above follow AWS's documentation; what it does not show is inferred, and `understudy coverage --switches` lists each choice under `s3.eventbridge.`.
 
 ## Accounts in tests
