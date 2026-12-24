@@ -79,6 +79,7 @@ The links point at understudy, never at an AWS host:
 
 - While the TLS listener serves, they are on it ([Validating signatures](#validating-signatures)).
 - Otherwise they are on the address the client that subscribed or published used.
+- When another service published, such as an S3 notification, an EventBridge rule, an alarm or a Lambda destination, no client did, so they are on the address `serve` prints: `http://127.0.0.1:4566` by default, and also when it listens on `0.0.0.0`. A receiver in another container or on another host cannot follow them there. The envelopes of SQS and Lambda subscriptions carry the same address, with or without the TLS listener.
 - When that address is an AWS name, such as a compose alias `sns.us-east-1.amazonaws.com`, they are on `localhost` at the port the client used. A receiver that cannot reach understudy as `localhost` confirms with `aws sns confirm-subscription --token`.
 
 ## What the allow-list allows
