@@ -1,6 +1,7 @@
 package schedexpr
 
 import (
+	"math/rand/v2"
 	"testing"
 	"time"
 
@@ -9,9 +10,11 @@ import (
 
 // FuzzParse checks that no expression text panics either service's parser,
 // that a stored expression reads as it did when it was accepted, that
-// Scheduler accepts every cron and rate EventBridge does except a cron
-// outside Scheduler's years, and that a cron's fires are later than the
-// instant asked about and do not move as it approaches them.
+// Scheduler reads every cron and rate EventBridge accepts as the same
+// schedule under either unit rule (scheduler.md 5.2, 5.3), and that a
+// cron's fires are later than the instant asked about and do not move as it
+// approaches them. CreateSchedule, not the parser, refuses a cron outside
+// 1970 to 2199.
 func FuzzParse(f *testing.F) {
 	for _, expr := range []string{
 		"rate(5 minutes)", "rate(1 minute)", "rate(1 MINUTE)", "rate(0 minutes)", "rate( 10 minutes )", "rate(9223372036854775807 days)",
@@ -27,7 +30,7 @@ func FuzzParse(f *testing.F) {
 		f.Fatal(err)
 	}
 	f.Fuzz(func(t *testing.T, expr string, unix int64, wait uint32) {
-		// The years 1900 to 2300 hold every instant a schedule is asked about.
+		// The years 1639 to 2300 hold every instant a schedule is asked about.
 		after := time.Unix(unix%(330*366*24*3600), 0).UTC()
 		if _, err := ParseScheduler(expr, SingularIffOne); err == nil {
 			if _, err := ParseScheduler(expr, AnyUnitAgreement); err != nil {
@@ -44,6 +47,15 @@ func FuzzParse(f *testing.F) {
 		}
 		if storedErr != nil {
 			t.Fatalf("Parse accepted %q, ParseStored did not: %v", expr, storedErr)
+		}
+		for _, units := range []RateUnits{AnyUnitAgreement, SingularIffOne} {
+			ex, schedulerErr := ParseScheduler(expr, units)
+			if schedulerErr != nil {
+				t.Fatalf("Parse accepted %q, ParseScheduler with units %v did not: %v", expr, units, schedulerErr)
+			}
+			if same, ok := ex.(Schedule); !ok || same != s {
+				t.Fatalf("%q is %+v to Parse, but %+v to ParseScheduler with units %v", expr, s, ex, units)
+			}
 		}
 		next, ok := Next(s, after)
 		if again, againOK := Next(stored, after); againOK != ok || !again.Equal(next) {
@@ -86,8 +98,9 @@ func checkApproach(t failer, expr string, after, later time.Time, next func(time
 
 // awkwardZones have transitions zoneNames lacks: at midnight (Sao Paulo,
 // Beirut, Santiago), of two hours (Troll), of a whole skipped day (Apia,
-// 2011-12-30), of a clock that goes back for Ramadan (Casablanca), and
-// offsets that are no whole hour.
+// 2011-12-30, which TestNextInSkipsApiasMissingDay pins because a random
+// draw rarely meets it), of a clock that goes back for Ramadan
+// (Casablanca), and offsets that are no whole hour.
 var awkwardZones = []string{
 	"America/Sao_Paulo", "Asia/Beirut", "America/Santiago", "Antarctica/Troll", "Pacific/Apia", "Africa/Casablanca",
 	"America/St_Johns", "Asia/Kathmandu", "Australia/Lord_Howe", "Europe/London",
@@ -166,7 +179,43 @@ func TestPropertyNextInAwkwardZones(t *testing.T) {
 	rapid.Check(t, checkNextInAwkwardZone)
 }
 
-// FuzzNextIn lets the fuzzer drive the draws of checkNextInAwkwardZone.
+// Apia's clock went from 2011-12-29 23:59 at UTC-10 to 2011-12-31 00:00 at
+// UTC+14. A cron for the day between never fires on a day beside it
+// (scheduler.md 14.3.3).
+func TestNextInSkipsApiasMissingDay(t *testing.T) {
+	t.Parallel()
+	apia, err := time.LoadLocation("Pacific/Apia")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := time.Date(2011, 12, 29, 12, 0, 0, 0, apia)
+	for _, tc := range []struct {
+		expr string
+		want time.Time // zero for a cron that never fires again
+	}{
+		{"cron(0 12 30 12 ? 2011)", time.Time{}},
+		{"cron(0 12 ? * FRI *)", time.Date(2012, 1, 6, 12, 0, 0, 0, apia)},
+		{"cron(0 0 30 * ? *)", time.Date(2012, 1, 30, 0, 0, 0, 0, apia)},
+		{"cron(0 0 * * ? *)", time.Date(2011, 12, 31, 0, 0, 0, 0, apia)},
+		{"cron(59 23 * * ? *)", time.Date(2011, 12, 29, 23, 59, 0, 0, apia)},
+		{"cron(0 12 * * ? *)", time.Date(2011, 12, 31, 12, 0, 0, 0, apia)},
+	} {
+		got, ok := NextIn(mustCron(t, tc.expr), after, apia)
+		if ok == tc.want.IsZero() || !got.Equal(tc.want) {
+			t.Errorf("%s after %v = %v %t, want %v", tc.expr, after, got.In(apia), ok, tc.want)
+		}
+	}
+}
+
+// FuzzNextIn lets the fuzzer drive the draws of checkNextInAwkwardZone. Its
+// seeds are random draws, long enough for the check to finish.
 func FuzzNextIn(f *testing.F) {
+	for seed := range byte(32) {
+		draws := make([]byte, 4096)
+		if _, err := rand.NewChaCha8([32]byte{seed}).Read(draws); err != nil {
+			f.Fatal(err)
+		}
+		f.Add(draws)
+	}
 	f.Fuzz(rapid.MakeFuzz(checkNextInAwkwardZone))
 }
