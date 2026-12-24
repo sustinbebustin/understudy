@@ -124,6 +124,15 @@ func (q *benchQueue) receive(limit int) benchCall {
 	return q.op("ReceiveMessage", `,"MaxNumberOfMessages":`+strconv.Itoa(limit)+`,"MessageSystemAttributeNames":["All"],"MessageAttributeNames":["All"]`)
 }
 
+// deleteBatch is a DeleteMessageBatch of the messages handles name.
+func (q *benchQueue) deleteBatch(handles []string) benchCall {
+	entries := make([]string, len(handles))
+	for i, h := range handles {
+		entries[i] = `{"Id":"` + strconv.Itoa(i) + `","ReceiptHandle":"` + h + `"}`
+	}
+	return q.op("DeleteMessageBatch", `,"Entries":[`+strings.Join(entries, ",")+`]`)
+}
+
 // cycle sends a message, receives one with receive and deletes it. It
 // reports false when a call failed or nothing was received.
 func (q *benchQueue) cycle(c *benchClient, send, receive benchCall) bool {
@@ -199,6 +208,65 @@ func BenchmarkSQSCycle(b *testing.B) {
 					}
 				}
 				q.wantDepth(c, depth)
+			})
+		}
+	}
+}
+
+// BenchmarkSQSBatchCycle is one SendMessageBatch, ReceiveMessage and
+// DeleteMessageBatch of ten messages on a queue that holds a backlog, as a
+// Lambda event source mapping drains one.
+func BenchmarkSQSBatchCycle(b *testing.B) {
+	for _, kind := range queueKinds() {
+		for _, depth := range benchDepths {
+			b.Run(fmt.Sprintf("%s/depth=%d", kind.name, depth), func(b *testing.B) {
+				c := newBenchEnv(b, server.Config{}).client(b)
+				q := newKindQueue(b, c, kind)
+				body := benchText(256)
+				q.fill(c, depth, body)
+				send, receive := q.sendBatch(body), q.receive(10)
+				b.ReportAllocs()
+				for b.Loop() {
+					c.must(send)
+					c.must(receive)
+					handles := c.members("ReceiptHandle")
+					if len(handles) != 10 {
+						b.Fatalf("ReceiveMessage returned %d messages, want 10", len(handles))
+					}
+					c.must(q.deleteBatch(handles))
+					if kind.fifo {
+						send = q.sendBatch(body)
+					}
+				}
+			})
+		}
+	}
+}
+
+// BenchmarkSQSReceiveBlocked is an empty ReceiveMessage on a FIFO queue
+// every message group of which has a message in flight ahead of the rest,
+// as each poll of an idle consumer is while its workers hold every group.
+func BenchmarkSQSReceiveBlocked(b *testing.B) {
+	for _, kind := range queueKinds()[1:] {
+		for _, depth := range []int{1_000, 10_000} {
+			b.Run(fmt.Sprintf("%s/depth=%d", kind.name, depth), func(b *testing.B) {
+				c := newBenchEnv(b, server.Config{}).client(b)
+				q := newKindQueue(b, c, kind)
+				q.fill(c, depth, benchText(256))
+				receive := q.receive(10)
+				for {
+					c.must(receive)
+					if c.member("ReceiptHandle") == "" {
+						break
+					}
+				}
+				b.ReportAllocs()
+				for b.Loop() {
+					c.must(receive)
+				}
+				if h := c.member("ReceiptHandle"); h != "" {
+					b.Fatalf("a receive found message %s, want every group blocked", h)
+				}
 			})
 		}
 	}
