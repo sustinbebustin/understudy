@@ -501,7 +501,11 @@ func (p *parser) skipSpace() {
 	}
 }
 
-// filter reads "(@<ref> <op> <literal>)]" after "[?".
+// filter reads "(@<ref> <op> <literal>)]" after "[?". Another form, such as
+// (@.b), (@.b =~ /x/) or (1 == @.b), is refused as unsupported and not as
+// malformed: no source says AWS refuses it, and the guide bars word operators
+// and regular expressions from Reference Paths only (stepfunctions-asl.md
+// 4.5, ASL-19).
 func (p *parser) filter() (step, error) {
 	open := p.pos
 	if !p.eat("(") {
@@ -518,7 +522,11 @@ func (p *parser) filter() (step, error) {
 		}
 	}
 	p.skipSpace()
-	ref, err := p.current()
+	if p.pos == end {
+		return nil, p.syntax("a filter needs a comparison")
+	}
+	whole := p.src[open-1 : end+1] // "?(...)"
+	ref, err := p.current(whole)
 	if err != nil {
 		return nil, err
 	}
@@ -536,7 +544,7 @@ func (p *parser) filter() (step, error) {
 		}
 	}
 	if f.op == "" {
-		return nil, p.syntax("a filter needs one of == != < <= > >=")
+		return nil, p.unsupported(whole)
 	}
 	p.skipSpace()
 	f.literal, err = p.literal(comparison, f.op, end)
@@ -551,16 +559,20 @@ func (p *parser) filter() (step, error) {
 	return f, p.close()
 }
 
-// current reads "@" and the name and index steps after it.
-func (p *parser) current() ([]step, error) {
+// current reads "@" and the name and index steps after it. A filter starting
+// otherwise is refused, named by its whole text.
+func (p *parser) current(whole string) ([]step, error) {
 	if !p.eat("@") {
-		return nil, p.syntax("a filter compares a member of '@'")
+		return nil, p.unsupported(whole)
 	}
 	var ref []step
 	for p.peek() == '.' || p.peek() == '[' {
 		var s step
 		var err error
 		if p.eat(".") {
+			if c := p.peek(); c == '.' || c == '*' || c == '[' {
+				return nil, p.unsupported(whole)
+			}
 			s, err = p.dotName()
 		} else {
 			p.pos++
@@ -576,7 +588,7 @@ func (p *parser) current() ([]step, error) {
 			// A function in a filter keeps the filter-script refusal.
 			return nil, p.unsupported(f.text)
 		case wildcard, descend, slice, union, filter:
-			return nil, p.syntax("a filter reads '@' by names and indexes only")
+			return nil, p.unsupported(whole)
 		}
 	}
 	return ref, nil

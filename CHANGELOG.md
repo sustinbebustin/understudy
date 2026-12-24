@@ -8,7 +8,7 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 - Step Functions keeps a backslash before a double quote in a single-quoted bracket name of a JSONPath, as AWS does: `$['a\"b']` reads the key `a\"b`, where the backslash was dropped and the execution failed with `States.Runtime` when no key `a"b` existed. The other backslashes in quoted names and filter strings, which are unrecorded, read as before.
 - Step Functions runs a JSONPath filter comparing with a bare word, such as `$..interests[?(@.category==home)]` from the AWS Compute Blog, where create refused it as an invalid JSONPath. The word compares as a string, as the post shows; no recording covers it.
-- Two JSONPath forms AWS's sample workflows use, a filter comparing with a path (`[?(@.workerId == $.agent_id)]`) and several names in one bracket (`['bucket', 'key']`), are refused as `UNSUPPORTED_BY_UNDERSTUDY`, where they answered `SCHEMA_VALIDATION_FAILED` as if AWS refused the definition. So is a filter comparing with other unquoted text, such as `!= home` or `== us-east-1`; quote it. What AWS returns for them is unrecorded.
+- Two JSONPath forms AWS's sample workflows use, a filter comparing with a path (`[?(@.workerId == $.agent_id)]`) and several names in one bracket (`['bucket', 'key']`), are refused as `UNSUPPORTED_BY_UNDERSTUDY`, where they answered `SCHEMA_VALIDATION_FAILED` as if AWS refused the definition. So is a filter comparing with other unquoted text, such as `!= home` or `== us-east-1` (quote it), and any other filter than one comparison of a member with a value, such as `[?(@.b)]`, `[?(@.b =~ /x/)]` or `[?(@.b in ['x'])]`. What AWS returns for them is unrecorded.
 
 ## [0.2.1] - 2026-12-24
 

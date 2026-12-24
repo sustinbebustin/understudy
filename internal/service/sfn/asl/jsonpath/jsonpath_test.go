@@ -125,7 +125,20 @@ func TestEvalDocumentedAndRecordedResults(t *testing.T) {
 		// part of the key.
 		{"bracket quote escape", `$['Test\""Name"']`, `{"Test\\\"\"Name\"":"found"}`, `"found"`, "aws-recorded, localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L27667"},
 		{"filter", "$.users[?(@.status == 0)]", `{"users":[{"year":1997,"status":0},{"year":1998,"status":1}]}`, `[{"year":1997,"status":0}]`, "aws-recorded, localstack@8b9a79f v2/base/test_base.snapshot.json:L1066"},
-		{"filter with a bare word", "$..interests[?(@.category==home)]", `{"data":{"firstname":"Jane","interests":[{"category":"home","type":"own","yearBuilt":"2004"},{"category":"auto","type":"car","yearBuilt":"2012"},{"category":"boat","type":"snowmobile","yearBuilt":"2020"},{"category":"home","type":"business","yearBuilt":"2009"}]}}`, `[{"category":"home","type":"own","yearBuilt":"2004"},{"category":"home","type":"business","yearBuilt":"2009"}]`, "aws-doc, the data flow simulator in https://aws.amazon.com/blogs/compute/using-jsonpath-effectively-in-aws-step-functions/"},
+		// The path, input and result of the post's screenshot, whole.
+		{
+			"filter with a bare word", "$..interests[?(@.category==home)]",
+			`{"data":{"firstname":"Jane","lastname":"Doe","identity":{"email":"jdoe@example.com","ssn":"123-45-6789"},` +
+				`"address":{"street":"123 Main St","city":"Columbus","state":"OH","zip":"43219"},"interests":[` +
+				`{"category":"home","type":"own","yearBuilt":"2004","estimatedValue":"300000"},` +
+				`{"category":"auto","type":"car","yearBuilt":"2012","estimatedValue":"25000"},` +
+				`{"category":"boat","type":"snowmobile","yearBuilt":"2020","estimatedValue":"18000"},` +
+				`{"category":"auto","type":"motorcycle","yearBuilt":"2018","estimatedValue":"49000"},` +
+				`{"category":"auto","type":"RV","yearBuilt":"2015","estimatedValue":"120000"},` +
+				`{"category":"home","type":"business","yearBuilt":"2009","estimatedValue":"450000"}]}}`,
+			`[{"category":"home","type":"own","yearBuilt":"2004","estimatedValue":"300000"},{"category":"home","type":"business","yearBuilt":"2009","estimatedValue":"450000"}]`,
+			"stepfunctions-asl.md 4.5 [B]: the console's data flow simulator, not a recorded execution",
+		},
 		{"index ten of eleven", "$.items[10]", `{"items":[{"item_key":0},{"item_key":1},{"item_key":2},{"item_key":3},{"item_key":4},{"item_key":5},{"item_key":6},{"item_key":7},{"item_key":8},{"item_key":9},{"item_key":10}]}`, `{"item_key":10}`, "aws-recorded, localstack@8b9a79f v2/base/test_base.snapshot.json:L1360"},
 		{"wildcard on missing root items", "$[*]", `{}`, `[]`, "aws-recorded, localstack@8b9a79f v2/base/test_base.snapshot.json:L1432-L2180"},
 		{"wildcard on missing member", "$.items[*]", `{}`, `[]`, "aws-recorded, same lines"},
@@ -265,6 +278,21 @@ func TestPlainPathRefusesUnsupportedConstructs(t *testing.T) {
 		{"$.a[?(@.b < home)]", "< home"},
 		{"$.a[?(@.b == 2026-12-24)]", "== 2026-12-24"},
 		{"$.a[?(@.b == two words)]", "== two words"},
+		// The guide bars word operators and regular expressions from Reference
+		// Paths only (aws-doc dg/amazon-states-language-paths). No source says
+		// AWS refuses the other forms either.
+		{"$.a[?(@.b subsetof ['x','y'])]", "?(@.b subsetof ['x','y'])"},
+		{"$.a[?( @.b in ['x'] )].c", "?( @.b in ['x'] )"},
+		{"$.a[?(@.b =~ /r(e|d).*/i)]", "?(@.b =~ /r(e|d).*/i)"},
+		{"$.a[?(@.b)]", "?(@.b)"},
+		{"$.a[?(!@.b)]", "?(!@.b)"},
+		{"$.a[?(1 == @.b)]", "?(1 == @.b)"},
+		{"$.a[?($.pick == @.b)]", "?($.pick == @.b)"},
+		{"$.a[?(@.b = 1)]", "?(@.b = 1)"},
+		{"$.a[?(@[*] == 1)]", "?(@[*] == 1)"},
+		{"$.a[?(@.* == 1)]", "?(@.* == 1)"},
+		{"$.a[?(@..b == 1)]", "?(@..b == 1)"},
+		{"$.a[?(@.['b'] == 1)]", "?(@.['b'] == 1)"},
 	} {
 		t.Run(tt.path, func(t *testing.T) {
 			_, err := jsonpath.Parse(tt.path, jsonpath.Plain)

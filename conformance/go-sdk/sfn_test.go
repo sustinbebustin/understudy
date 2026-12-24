@@ -197,11 +197,18 @@ func TestSFNJSONPath(t *testing.T) {
 			`{"Test\\\"\"Name\"":"Value\"\\"}`, `{"value":"Value\"\\"}`,
 		},
 		{
-			// AWS's own example: "Using JSONPath effectively in AWS Step
-			// Functions", AWS Compute Blog.
+			// The path, input and result of the data flow simulator screenshot in
+			// "Using JSONPath effectively in AWS Step Functions", AWS Compute Blog.
 			"filter with a bare word", `"InputPath":"$..interests[?(@.category==home)]"`,
-			`{"data":{"interests":[{"category":"home","type":"own"},{"category":"auto","type":"car"},{"category":"home","type":"business"}]}}`,
-			`[{"category":"home","type":"own"},{"category":"home","type":"business"}]`,
+			`{"data":{"firstname":"Jane","lastname":"Doe","identity":{"email":"jdoe@example.com","ssn":"123-45-6789"},` +
+				`"address":{"street":"123 Main St","city":"Columbus","state":"OH","zip":"43219"},"interests":[` +
+				`{"category":"home","type":"own","yearBuilt":"2004","estimatedValue":"300000"},` +
+				`{"category":"auto","type":"car","yearBuilt":"2012","estimatedValue":"25000"},` +
+				`{"category":"boat","type":"snowmobile","yearBuilt":"2020","estimatedValue":"18000"},` +
+				`{"category":"auto","type":"motorcycle","yearBuilt":"2018","estimatedValue":"49000"},` +
+				`{"category":"auto","type":"RV","yearBuilt":"2015","estimatedValue":"120000"},` +
+				`{"category":"home","type":"business","yearBuilt":"2009","estimatedValue":"450000"}]}}`,
+			`[{"category":"home","type":"own","yearBuilt":"2004","estimatedValue":"300000"},{"category":"home","type":"business","yearBuilt":"2009","estimatedValue":"450000"}]`,
 		},
 	}
 	for i, tt := range tests {
@@ -240,6 +247,8 @@ func TestSFNRefusals(t *testing.T) {
 	for what, definition := range map[string]string{
 		"JSONata":                        `{"QueryLanguage":"JSONata","StartAt":"P","States":{"P":{"Type":"Pass","End":true}}}`,
 		"a filter comparing with a path": `{"StartAt":"P","States":{"P":{"Type":"Pass","InputPath":"$.approaches[?(@.workerId == $.agent_id)].approach","End":true}}}`,
+		"a filter testing for a member":  `{"StartAt":"P","States":{"P":{"Type":"Pass","InputPath":"$.approaches[?(@.workerId)]","End":true}}}`,
+		"a filter with a word operator":  `{"StartAt":"P","States":{"P":{"Type":"Pass","InputPath":"$.approaches[?(@.workerId in ['a'])]","End":true}}}`,
 		"several names in a bracket":     `{"StartAt":"P","States":{"P":{"Type":"Pass","InputPath":"$.[*].['bucket', 'key']","End":true}}}`,
 	} {
 		_, err := client.CreateStateMachine(ctx, &sfn.CreateStateMachineInput{

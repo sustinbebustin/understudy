@@ -85,7 +85,8 @@ func TestQuotedEscapesUnrecorded(t *testing.T) {
 // Malformed filters, slices and name lists do not parse.
 func TestParseRefusesMalformedPlainConstructs(t *testing.T) {
 	for _, s := range []string{
-		"$.a[?(@.b)]", "$.a[?(@.b == )]", "$.a[?(@.b == 'x' 2)]", "$.a[?(@[*] == 1)]", `$.a[?(@.b\) == 1)]`,
+		"$.a[?()]", "$.a[?( )]", "$.a[?(@.b]", "$.a[?(@[x] == 1)]",
+		"$.a[?(@.b == )]", "$.a[?(@.b == 'x' 2)]", `$.a[?(@.b\) == 1)]`,
 		"$.a[0::0]", "$.a[1,]", "$.a['b',]", "$.a['b',0]", "$.a['b','c'", "$.a[?@.b == 1]", "$.a[*", "$...a", "$.a b",
 	} {
 		p, err := jsonpath.Parse(s, jsonpath.Plain)

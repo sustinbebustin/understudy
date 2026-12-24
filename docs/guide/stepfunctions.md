@@ -190,7 +190,7 @@ aws stepfunctions validate-state-machine-definition --definition file://jsonata.
 # "diagnostics": [{"severity": "ERROR", "code": "UNSUPPORTED_BY_UNDERSTUDY", "message": "understudy does not implement JSONata; ...", "location": "/"}]
 ```
 
-A few JSONPath forms are refused the same way because what AWS returns for them is unrecorded: filters with `&&` or `||`, filter scripts such as `$.a[(@.length-1)]`, several names in one bracket (`['bucket', 'key']`), and a filter comparing with a path. A filter runs when it compares with a number, `true`, `false`, `null`, a quoted string or, after `==`, a bare word of letters and `_`, which compares as a string: `$..interests[?(@.category==home)]`. Quote any other text. A refusal names the form:
+A few JSONPath forms are refused the same way because what AWS returns for them is unrecorded: filters with `&&` or `||`, filter scripts such as `$.a[(@.length-1)]`, several names in one bracket (`['bucket', 'key']`), a filter comparing with a path, and a filter without a comparison (`[?(@.b)]`) or with another operator (`=~`, `in`). A filter runs when it is one comparison, `==`, `!=`, `<`, `<=`, `>` or `>=`, of a member of `@` with a number, `true`, `false`, `null`, a quoted string or, after `==`, a bare word of letters and `_`, which compares as a string: `$..interests[?(@.category==home)]`. Quote any other text. A refusal names the form:
 
 ```sh
 cat > winner.json <<'EOF'

@@ -10,6 +10,7 @@ Scope: what an implementer of Step Functions needs to run Step Functions state m
 |---|---|
 | [Spec] | The ASL specification. It describes "the interpreter" generically; where AWS documents or records something else, AWS wins (section 14). |
 | [D] | AWS documentation: Developer Guide pages `dg/<page>` = `https://docs.aws.amazon.com/step-functions/latest/dg/<page>.html`, API Reference pages `api/<page>` = `https://docs.aws.amazon.com/step-functions/latest/apireference/<page>.html`. |
+| [B] | A post on the AWS Compute Blog, cited by title and URL. AWS's words, but neither its reference documentation nor a recording. |
 | [S] | The Smithy model, cited by shape id (`com.amazonaws.sfn#StartExecutionInput`). |
 | [R] | Third-party-recorded: a LocalStack snapshot whose entry in the sibling `*.validation.json` carries a `last_validated_date`, i.e. it was recorded against real AWS. Cited as `localstack@8b9a79f v2/<file>:L<n>`, where `v2/` stands for `tests/aws/services/stepfunctions/v2/` and the line is in the `.snapshot.json`. Templates are cited as `localstack@8b9a79f templates/<file>` (`tests/aws/services/stepfunctions/templates/`). |
 | [R-nv] | A LocalStack snapshot entry without a validation date. A hint only. |
@@ -191,7 +192,7 @@ Paths "follow JsonPath syntax" ([D] [dg/amazon-states-language-paths](https://do
 | wildcard, flatten | `$[*][*]` | [D] paths page |
 | recursive descent | `$.order..product` | [D] [dg/workflow-variables](https://docs.aws.amazon.com/step-functions/latest/dg/workflow-variables.html) |
 | filter | `$.users[?(@.status == 0)]` -> `[{"year":1997,"status":0}]` | localstack@8b9a79f v2/base/test_base.snapshot.json:L1066 [R 2024-02-07] |
-| filter, bare word after `==` | `$..interests[?(@.category==home)]` gives the elements whose `category` is the string `"home"`, in order | [D] AWS Compute Blog, [Using JSONPath effectively in AWS Step Functions](https://aws.amazon.com/blogs/compute/using-jsonpath-effectively-in-aws-step-functions/): the `InputPath` of its deployed state machine, and a screenshot of the console's data flow simulator with its input and result. Not a recording of an execution |
+| filter, bare word after `==` | `$..interests[?(@.category==home)]` gives the elements whose `category` is the string `"home"`, in order | [B] [Using JSONPath effectively in AWS Step Functions](https://aws.amazon.com/blogs/compute/using-jsonpath-effectively-in-aws-step-functions/) (2021-10-14): the `InputPath` of its deployed state machine, whose state with that path finished in the output the post shows, and a screenshot of the console's data flow simulator with the path's input and result. The value is the simulator's: that an execution selects the same is UNVERIFIED (ASL-19) |
 | index | `$.items[10]` of 11 items is `{"item_key": 10}` | same file L1360 [R 2024-08-16] |
 | wildcard or slice where the path is missing | `$[*]`, `$.items[*]`, `$.items[1:]`, `$.item.items[1:5].itemValue` on `{}` all give `[]`, no error | same file L1432-L2180 [R 2025-04-01] |
 
@@ -200,6 +201,8 @@ A multi-value result is gathered into an array ([Spec] [spec#using-inputpath-par
 UNVERIFIED: a backslash before a single quote, a backslash or any other character in a bracket name, any backslash in a double-quoted name, and any in a filter's quoted string (ASL-19). The one recorded escape fits both "a backslash is never an escape in quotes" and "it escapes only the closing quote and itself". understudy keeps the recorded backslash and drops the others, taking the next character literally.
 
 AWS's sample repositories use the bare word too, reading its result as an array (aws-samples/step-functions-workflows-collection `textract-analyze-expense-tf`: `$.Labels[?(@.Name==Receipt)]`, then a Choice on `$.receipt[0].Confidence`; `parallel-translate`; aws-samples/aws-stepfunctions-examples `app-dataquality-using-lambda`), and two more forms without showing what they return: a path on the right (`parallel-agent-early-stopping`: `$.approaches[?(@.workerId == $.agent_id)].approach`) and several names in a bracket (`s3-glacier-multi-file-restore-sam`: `$.[*].['bucket', 'key']`). UNVERIFIED (ASL-19): that creation accepts these three forms; whether a bare word and a quoted string compare alike; a bare word after another operator, or holding more than letters and `_`; whether a path on the right is resolved, and against which root; what several names project. understudy runs the bare word after `==` and refuses the rest with `UNSUPPORTED_BY_UNDERSTUDY`.
+
+The same page bars "lexical operators, which are non-symbolic, such as `subsetof`" and "filtering by regular expression or by referencing another value in the JSON structure" from Reference Paths, which suggests that Paths have them ([D] [dg/amazon-states-language-paths](https://docs.aws.amazon.com/step-functions/latest/dg/amazon-states-language-paths.html); inference). UNVERIFIED (ASL-19): whether creation accepts, and what an execution returns for, a filter with a word operator (`in`, `subsetof`) or a regular expression (`=~`), one testing for a member (`[?(@.b)]`, `[?(!@.b)]`), one with the member on the right (`[?(1 == @.b)]`), one reading `@` through a wildcard, slice, union or `..`, and `=` for `==`. understudy refuses them with `UNSUPPORTED_BY_UNDERSTUDY`. Also UNVERIFIED (ASL-19): a space after a path, as in the `"$$.Execution.Name "` of aws-samples/aws-stepfunctions-examples `app-decompose-for-parallelism`, which understudy refuses as an invalid path.
 
 ### 4.6 Runtime path errors (all recorded)
 
@@ -890,27 +893,49 @@ asl_validate ASL-18/06-sibling-branch '{"StartAt":"P","States":{"P":{"Type":"Par
 
 Expected: codes, messages and locations; whether 05 and 06 are definition errors or run-time errors. Teardown: none (validation creates nothing).
 
-**ASL-19. JSONPath dialect** (settles 4.5). USD 0.00, 5 minutes.
+**ASL-19. JSONPath dialect** (settles 4.5). Under USD 0.01, 15 minutes. Steps 00 and 01 are the 2026-11-03 run, whose one state held every path: `$.a.length()` failed at run time, `States.Runtime` (4.5), before any other value was written. So each path now has a machine of its own.
 
 ```sh
-asl_create ASL-19/00-create jp '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{
- "desc.$":"$..id","union.$":"$.a[0,2]","neg.$":"$.a[-1]","and.$":"$.o[?(@.x > 1 && @.y == 2)]","star.$":"$.o[*].x"},"End":true}}}'
-asl_run ASL-19/01 jp '{"a":[1,2,3],"o":[{"id":1,"x":1,"y":2},{"id":2,"x":2,"y":2}]}'
-# Backslashes in quotes: each path is indefinite, so a key it does not find is [] and not a failure.
-# \u0027 is a single quote; the input holds both keys each path may name.
-asl_create ASL-19/02-create esc '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{
- "single.$":"$..[\u0027it\\\u0027s\u0027]","pair.$":"$..[\u0027a\\\\b\u0027]","other.$":"$..[\u0027c\\d\u0027]","double.$":"$..[\"e\\\"f\"]",
- "filter.$":"$.q[?(@.b == \u0027x\\\"y\u0027)]"},"End":true}}}'
-asl_run ASL-19/03 esc '{"it\u0027s":1,"it\\\u0027s":2,"a\\b":3,"a\\\\b":4,"cd":5,"c\\d":6,"e\"f":7,"e\\\"f":8,"q":[{"b":"x\"y"},{"b":"x\\\"y"}]}'
-# Filters comparing with unquoted text or a path, and several names in a bracket.
-asl_create ASL-19/04-create lit '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{
- "word.$":"$.o[?(@.s==red)].id","quoted.$":"$.o[?(@.s == \u0027red\u0027)].id","wordNe.$":"$.o[?(@.s != red)].id","hyphen.$":"$.o[?(@.s == us-east-1)].id",
- "path.$":"$.o[?(@.s == $.pick)].id","current.$":"$.o[?(@.s == @.t)].id","names.$":"$.o[*].[\u0027id\u0027, \u0027s\u0027]"},"End":true}}}'
-asl_run ASL-19/05 lit '{"pick":"red","o":[{"id":1,"s":"red","t":"x"},{"id":2,"s":"blue","t":"blue"},{"id":3,"s":"us-east-1","t":"x"},{"id":4,"s":"$.pick","t":"x"},{"id":5,"s":"@.t","t":"x"}]}'
-asl_rm jp esc lit
+jp() {  # jp <step> <input> <path as the content of a JSON string>
+  asl_create "ASL-19/$1-create" "jp$1" '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{"v.$":"'"$3"'"},"End":true}}}'
+  asl_run "ASL-19/$1" "jp$1" "$2"
+  asl_rm "jp$1"
+}
+one='{"a":[1,2,3],"o":[{"id":1,"x":1,"y":2},{"id":2,"x":2,"y":2}]}'
+jp 02-descend  "$one" '$..id'
+jp 03-union    "$one" '$.a[0,2]'
+jp 04-negative "$one" '$.a[-1]'
+jp 05-and      "$one" '$.o[?(@.x > 1 && @.y == 2)]'
+jp 06-or       "$one" '$.o[?(@.x > 1 || @.y == 2)]'
+jp 07-star     "$one" '$.o[*].x'
+jp 08-script   "$one" '$.a[(@.length-1)]'
+jp 09-space    "$one" '$$.Execution.Name '
+# Backslashes in quotes. \u0027 is a single quote; the input holds both keys each path may name.
+esc='{"it\u0027s":1,"it\\\u0027s":2,"a\\b":3,"a\\\\b":4,"cd":5,"c\\d":6,"e\"f":7,"e\\\"f":8,"q":[{"b":"x\"y"},{"b":"x\\\"y"}]}'
+jp 10-esc-single "$esc" '$..[\u0027it\\\u0027s\u0027]'
+jp 11-esc-pair   "$esc" '$..[\u0027a\\\\b\u0027]'
+jp 12-esc-other  "$esc" '$..[\u0027c\\d\u0027]'
+jp 13-esc-double "$esc" '$..[\"e\\\"f\"]'
+jp 14-esc-filter "$esc" '$.q[?(@.b == \u0027x\\\"y\u0027)]'
+# Filters other than one comparison of a member with a literal, and several names in a bracket.
+lit='{"pick":"red","o":[{"id":1,"s":"red","t":"x"},{"id":2,"s":"blue","t":"blue"},{"id":3,"s":"us-east-1","t":"x"},{"id":4,"s":"$.pick","t":"x"},{"id":5,"s":"@.t"}]}'
+jp 15-word      "$lit" '$.o[?(@.s==red)].id'
+jp 16-quoted    "$lit" '$.o[?(@.s == \u0027red\u0027)].id'
+jp 17-word-ne   "$lit" '$.o[?(@.s != red)].id'
+jp 18-hyphen    "$lit" '$.o[?(@.s == us-east-1)].id'
+jp 19-path      "$lit" '$.o[?(@.s == $.pick)].id'
+jp 20-current   "$lit" '$.o[?(@.s == @.t)].id'
+jp 21-names     "$lit" '$.o[*].[\u0027id\u0027, \u0027s\u0027]'
+jp 22-exists    "$lit" '$.o[?(@.t)].id'
+jp 23-not       "$lit" '$.o[?(!@.t)].id'
+jp 24-regex     "$lit" '$.o[?(@.s =~ /R.D/i)].id'
+jp 25-in        "$lit" '$.o[?(@.s in [\u0027red\u0027,\u0027blue\u0027])].id'
+jp 26-left      "$lit" '$.o[?(\u0027red\u0027 == @.s)].id'
+jp 27-one-equal "$lit" '$.o[?(@.s = \u0027red\u0027)].id'
+jp 28-wild      "$lit" '$.o[?(@[*] == \u0027red\u0027)].id'
 ```
 
-Expected: whether creation accepts each construct (record the create error if not, then remove that key and retry), and each value. The 2026-11-03 run also had `"len.$":"$.a.length()"`: creation accepted it and the run failed on it, `States.Runtime` (4.5), before any other value was written; it is dropped here.
+Expected: whether creation accepts each path, and its value or run-time error. A refused creation is the step's answer: its `asl_run` then fails to start and records nothing. Teardown: `jp` removes each machine it creates.
 
 **ASL-20. Map sibling abort for Task and nested siblings** (settles the Map half of 9.1 beyond Wait siblings, and 9.2 "stops the others"). Under USD 0.01, 10 minutes. ASL-13 recorded only siblings waiting in a Wait; this case fails item 0 while item 1 waits on a pending Lambda call, item 2 on an activity no worker polls, item 3 inside a nested Parallel and item 4 inside a nested Map. It adds a function, its role and an inline policy on `$P-sfn`, all removed in its teardown.
 

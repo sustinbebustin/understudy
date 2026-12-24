@@ -58,9 +58,11 @@ const (
 		"Lambda only (a function ARN or arn:aws:states:::lambda:invoke). These answer InvalidDefinition with code UNSUPPORTED_BY_UNDERSTUDY: " +
 		"JSONata, Assign and variables, Distributed Map and its fields, Credentials, HeartbeatSeconds, callbacks, activities, " +
 		"every other Task resource, a literal lambda:invoke InvocationType other than RequestResponse or Event (DryRun's AWS answer is unrecorded; SFN-13), and the JSONPath " +
-		"forms whose result on AWS is unrecorded: multi-clause filters, which AWS accepts, filter scripts, a filter comparing with a path or " +
-		"with unquoted text that is not a number, true, false, null or, after ==, a word of letters and _, and several names in one bracket (ASL-19). " +
-		"A filter's bare word, as in [?(@.category==home)], compares as a string, as an AWS blog post shows; no recording covers it (ASL-19). " +
+		"forms whose result on AWS is unrecorded: multi-clause filters, which AWS accepts, filter scripts, several names in one bracket, a filter comparing with a path or " +
+		"with unquoted text that is not a number, true, false, null or, after ==, a word of letters and _, and any other filter than one comparison (== != < <= > >=) of a " +
+		"member of @ with a value, such as [?(@.b)], [?(@.b =~ /x/)] and [?(@.b in ['x'])] (ASL-19). " +
+		"A filter's bare word, as in [?(@.category==home)], compares as a string, as an AWS blog post shows in the console's data flow simulator; no recording covers it (ASL-19). " +
+		"A path with a space after it, which an AWS sample uses, answers AWS's SCHEMA_VALIDATION_FAILED text; AWS's answer is unrecorded (ASL-19). " +
 		"A JSONPath function such as length() is accepted and fails at run time, as AWS fails length() (ASL-19). " +
 		"ToleratedFailurePercentage, which AWS accepts on an inline Map, is refused with Distributed Map's fields (ASL-01). " +
 		"A dynamodb resource outside getItem, putItem, updateItem and deleteItem answers AWS's SCHEMA_VALIDATION_FAILED text. " +

@@ -41,9 +41,9 @@ type SyntaxError struct {
 func (e *SyntaxError) Error() string { return "invalid JSONPath '" + e.Path + "': " + e.Reason }
 
 // UnsupportedError is a path using a construct understudy refuses because
-// AWS's result is unrecorded (ASL-19): a multi-clause filter, a filter
-// script, a function inside a filter, a filter comparing with a path or with
-// unquoted text that is no literal, or several names in one bracket.
+// AWS's result is unrecorded (ASL-19): a filter script, several names in one
+// bracket, or a filter that is not one comparison of a member of "@" with a
+// literal, such as [?(@.a && @.b)], [?(@.a == $.b)] or [?(@.a in ['b'])].
 type UnsupportedError struct {
 	Path      string // as written
 	Construct string // the refused construct as written
