@@ -190,6 +190,7 @@ Create for a Kinesis stream with only `StartingPosition: LATEST` set, HTTP 202 (
 - The invocation is synchronous, and "Lambda passes all of the records in the batch to the function in a single call, up to the payload limit for synchronous invocation (6 MB)" (smithy, doc of `#BatchSize`). UNVERIFIED: how the 6 MB is counted (the serialized event is the obvious reading) and where the batch is cut (ESMS-18).
 - Recorded: ten records with one partition key and `BatchSize` 10 arrived in one invocation (LS-K:L1127-L1291). Three `PutRecords` calls of ten records under a `TRIM_HORIZON` mapping with `BatchSize` 10 gave three invocations of ten, in put order (LS-K:L564-L1097).
 - Duplicates: "Lambda event source mappings process each event at least once, and duplicate processing of records can occur." ([with-kinesis](https://docs.aws.amazon.com/lambda/latest/dg/with-kinesis.html)).
+- UNVERIFIED, inferred: the batching window is kept per shard. No page says so in those words. It follows from each shard being polled and batched on its own (4.3) and from "the next window begins as soon as the previous function invocation completes": a window shared by the stream would be reopened by every other shard's invocation. No Kinesis mapping is recorded (ESMS-17 01-06: n/a).
 
 ### 4.3 Order within a shard
 
@@ -197,6 +198,7 @@ Create for a Kinesis stream with only `StartingPosition: LATEST` set, HTTP 202 (
 - DynamoDB: "Lambda processes each open shard with a single function instance and reads that shard's records in sequence-number order." ([Streams](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html)).
 - Recorded: with `ParallelizationFactor` 1, two batches with different partition keys in one shard ran one after the other. The second invocation started more than five seconds after the first, because the function sleeps five seconds (LS-K.py:L294-L349, assertion at L349).
 - "Lambda doesn't wait for any configured extensions to complete before sending the next batch for processing." ([with-kinesis](https://docs.aws.amazon.com/lambda/latest/dg/with-kinesis.html)).
+- Shards are processed side by side: "To increase the speed at which your function processes records, add shards to your data stream. ... With more shards, there are more batches being processed at once, which lowers the impact of errors on concurrency." ([with-kinesis](https://docs.aws.amazon.com/lambda/latest/dg/with-kinesis.html), read again 2026-12-24). With `ParallelizationFactor` 1 that is one batch per shard in flight at once (4.4: factor 2 gives "200 concurrent Lambda invocations at maximum to process 100 Kinesis data shards"). Recorded on DynamoDB only: with factor 3, six invocations of a function that sleeps five seconds started within 30 ms (ESMS-11 03-04), more than one shard's three lanes.
 
 ### 4.4 ParallelizationFactor
 
@@ -439,6 +441,7 @@ The 2026-11-03 session settled the DynamoDB and SQS parts noted below; every Kin
 16. Kinesis metadata-key filters, and whether filtered records count toward the batch size (4.5; ESMS-16). DynamoDB `eventName` recorded: accepted and filters.
 17. Write-to-invocation latency on Kinesis and with a window (4.1; ESMS-17). DynamoDB without a window recorded.
 18. 6 MB batch accounting (4.2; ESMS-18: n/a).
+19. The batching window being kept per shard (4.2, 4.3; no recording queued: ESMS-17's Kinesis steps time one shard).
 
 ## 12. Implications for understudy
 
@@ -491,7 +494,7 @@ The 2026-11-03 session settled the DynamoDB and SQS parts noted below; every Kin
 6. Retries: the attempt counter belongs to the batch. When `MaximumRetryAttempts + 1` invocations of a batch have failed, send `RetryAttemptsExhausted` with that count and advance past the batch (third-party-recorded, 5.2). Whether a partial resend restarts the count is the `lambda.esm-stream.partial-resend-budget` switch (5.5). The delay between retries is a switch.
 7. Bisect as the `lambda.esm-stream.bisect` switch describes. Splitting does not count as an attempt (aws-doc).
 8. A throttled invocation, or one blocked by a service error, does not count as an attempt and retries until record age or retention ends it (aws-doc).
-9. Only the failing shard or lane blocks; the others keep going.
+9. Only the failing shard or lane blocks; the others keep going. Built per shard: the reader keeps each shard's checkpoint, batching window (4.2, inferred) and failed batch waiting for its retry, and visits the shards in turn, starting after the shard it last invoked, so neither a failing batch nor a backlog on one shard holds back another. It still invokes one batch at a time, where AWS has one batch of each shard in flight at once (4.3): an invocation in flight delays the other shards until it returns. The CreateEventSourceMapping note states that difference; one reader per shard, each with its own timer and call, removes it and is the seam `ParallelizationFactor` above 1 needs (item 2).
 10. Journal edges link each `GetRecords` read, invocation, checkpoint advance and destination send (ADR 0007).
 
 ### 12.6 On-failure destinations
