@@ -151,6 +151,76 @@ func TestPageCostDoesNotGrowWithTheKeys(t *testing.T) {
 	}
 }
 
+// TestPageAsksAboutTheKeysItPasses: a page asks listable about the keys from
+// its marker to the entry that shows it truncated, and about one key of
+// each common prefix. The keys listable refuses between a page's entries
+// are therefore part of its cost, and for ListObjects and ListObjectsV2
+// those are the keys under a delete marker: a page over keys that are all
+// refused asks about every one of them, and a walk still asks about each
+// key at most twice, once to look for the entry past a page's last and
+// once in the next page. The keys a page must not read at all, those before
+// its marker and under a common prefix, are
+// TestPageCostDoesNotGrowWithTheKeys.
+func TestPageAsksAboutTheKeysItPasses(t *testing.T) {
+	const dirs, perDir = 10, 1_000
+	keys := make([]string, 0, dirs*perDir)
+	for i := range dirs * perDir {
+		keys = append(keys, fmt.Sprintf("dir-%d/object-%04d", i/perDir, i%perDir))
+	}
+	ordered := orderKeys(slices.Clone(keys))
+	// oneInAHundred refuses 99 keys of each 100, as delete markers would.
+	oneInAHundred := func(key string) bool { return strings.HasSuffix(key, "00") }
+	noKey := func(string) bool { return false }
+
+	for _, tc := range []struct {
+		name     string
+		listable func(string) bool
+		q        listQuery
+		entries  int
+		// asked is the most keys the page may ask listable about.
+		asked int
+	}{
+		{"ten keys after a marker", everyKey, listQuery{after: keys[len(keys)/2], limit: 10}, 10, 11},
+		{"ten keys under a prefix", everyKey, listQuery{prefix: "dir-7/", limit: 10}, 10, 11},
+		{"the common prefixes", everyKey, listQuery{delimiter: "/", limit: maxListKeys}, dirs, dirs},
+		// The marker is a common prefix, and its first key is asked about
+		// before the page knows that it lists as the marker.
+		{"five common prefixes after a marker", everyKey, listQuery{delimiter: "/", after: "dir-3/", limit: 5}, 5, 7},
+		{"ten keys among refused ones", oneInAHundred, listQuery{limit: 10}, 10, 10*100 + 1},
+		{"refused keys alone", noKey, listQuery{limit: 10}, 0, len(keys)},
+		{"refused keys alone under a prefix", noKey, listQuery{prefix: "dir-7/", limit: 10}, 0, perDir},
+	} {
+		asked := 0
+		entries, _ := page(ordered, func(key string) bool {
+			asked++
+			return tc.listable(key)
+		}, tc.q)
+		if len(entries) != tc.entries {
+			t.Errorf("%s: the page lists %d entries, want %d", tc.name, len(entries), tc.entries)
+		}
+		if asked > tc.asked {
+			t.Errorf("%s: the page asks about %d keys, want at most %d", tc.name, asked, tc.asked)
+		}
+	}
+
+	asked, listedKeys, after := 0, 0, ""
+	for more := true; more; {
+		var entries []listed
+		entries, more = page(ordered, func(key string) bool {
+			asked++
+			return oneInAHundred(key)
+		}, listQuery{after: after, limit: 10})
+		listedKeys += len(entries)
+		after = last(entries)
+	}
+	if want := len(keys) / 100; listedKeys != want {
+		t.Errorf("a walk lists %d keys, want %d", listedKeys, want)
+	}
+	if asked > 2*len(keys) {
+		t.Errorf("a walk of %d keys asks about %d keys, want at most twice the keys", len(keys), asked)
+	}
+}
+
 // liveBucket is a bucket whose keys each hold one object.
 func liveBucket(keys ...string) *Bucket {
 	b := &Bucket{Name: "listing", Objects: Objects{Keys: map[string][]Version{}}}
