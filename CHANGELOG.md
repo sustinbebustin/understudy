@@ -4,6 +4,10 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Fixed
+
+- Step Functions evaluates a `.$` field of an object inside an array of `Parameters`, `ResultSelector` or `ItemSelector`, at any depth, as the Amazon States Language specification and AWS's guide describe, where it copied the object as written: a `lambda:invoke` `Payload` such as `{"agent_results": [{"result.$": "$.result"}]}` reached the function with the key `result.$` and the text `$.result`, in an execution that still succeeded. A string that is an array element stays as written, since only a field's name carries `.$`. Such a field is now checked at create like one outside an array: a value that is no path or intrinsic call, and a name used twice after renaming, answer `SCHEMA_VALIDATION_FAILED` at the template, so a definition with one that was accepted before is now refused; a path that selects nothing fails the execution with `States.Runtime`. No AWS exchange records the array case, so those diagnostics and that cause are the recorded ones of a field outside an array, by inference.
+
 ## [0.2.1] - 2026-12-24
 
 ### Added

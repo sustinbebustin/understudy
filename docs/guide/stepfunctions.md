@@ -73,6 +73,49 @@ aws stepfunctions list-executions --state-machine-arn arn:aws:states:us-east-1:0
 
 A closed execution is kept for 90 days of emulator time, as on AWS. Deleting a machine with running executions leaves it `DELETING` until they end, and each fails at its next step, as on AWS.
 
+## Payload templates
+
+`Parameters`, `ResultSelector` and `ItemSelector` resolve a `.$` field wherever it sits in the template: in a nested object and in an object inside an array, at any depth. A string that is itself an array element is kept as written, since only a field's name carries `.$`:
+
+```sh
+cat > template.json <<'EOF'
+{
+  "StartAt": "Build",
+  "States": {
+    "Build": {
+      "Type": "Pass",
+      "Parameters": {
+        "query.$": "$.query",
+        "results": [{"agent.$": "$.agent", "run.$": "$$.Execution.Name"}, "$.agent"]
+      },
+      "End": true
+    }
+  }
+}
+EOF
+aws stepfunctions create-state-machine --name template --role-arn arn:aws:iam::000000000000:role/sfn-role \
+  --definition file://template.json
+aws stepfunctions start-execution --state-machine-arn arn:aws:states:us-east-1:000000000000:stateMachine:template \
+  --name t1 --input '{"query":"q","agent":"a7"}'
+aws stepfunctions describe-execution --execution-arn arn:aws:states:us-east-1:000000000000:execution:template:t1 \
+  --query '{status:status,output:output}'
+# "status": "SUCCEEDED",
+# "output": "{\"query\":\"q\",\"results\":[{\"agent\":\"a7\",\"run\":\"t1\"},\"$.agent\"]}"
+```
+
+A `.$` value that is neither a path nor an intrinsic call is refused when the machine is created or validated, inside an array too:
+
+```sh
+aws stepfunctions validate-state-machine-definition \
+  --definition '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{"list":[{"Value.$":"not a path"}]},"End":true}}}'
+# "result": "FAIL",
+# "diagnostics": [{"severity": "ERROR", "code": "SCHEMA_VALIDATION_FAILED",
+#   "message": "The value for the field 'Value.$' must be a valid JSONPath or a valid intrinsic function call",
+#   "location": "/States/A/Parameters"}]
+```
+
+AWS's own diagnostic for such a field inside an array is not recorded; understudy gives the one AWS gives for the same field outside an array.
+
 ## A Lambda task
 
 A Task calls the function as the machine's execution role. The function runs in a container, so after `start-execution` wait with `understudy settle` (or `clock advance --settle`) before reading the result:
