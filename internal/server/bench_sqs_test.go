@@ -218,7 +218,7 @@ func BenchmarkSQSCycle(b *testing.B) {
 // Lambda event source mapping drains one.
 func BenchmarkSQSBatchCycle(b *testing.B) {
 	for _, kind := range queueKinds() {
-		for _, depth := range benchDepths {
+		for _, depth := range sizes(benchDepths...) {
 			b.Run(fmt.Sprintf("%s/depth=%d", kind.name, depth), func(b *testing.B) {
 				c := newBenchEnv(b, server.Config{}).client(b)
 				q := newKindQueue(b, c, kind)
@@ -238,6 +238,7 @@ func BenchmarkSQSBatchCycle(b *testing.B) {
 						send = q.sendBatch(body)
 					}
 				}
+				q.wantDepth(c, depth)
 			})
 		}
 	}
@@ -248,7 +249,7 @@ func BenchmarkSQSBatchCycle(b *testing.B) {
 // as each poll of an idle consumer is while its workers hold every group.
 func BenchmarkSQSReceiveBlocked(b *testing.B) {
 	for _, kind := range queueKinds()[1:] {
-		for _, depth := range []int{1_000, 10_000} {
+		for _, depth := range sizes(1_000, 10_000, 50_000) {
 			b.Run(fmt.Sprintf("%s/depth=%d", kind.name, depth), func(b *testing.B) {
 				c := newBenchEnv(b, server.Config{}).client(b)
 				q := newKindQueue(b, c, kind)
