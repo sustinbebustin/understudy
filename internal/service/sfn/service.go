@@ -63,13 +63,16 @@ const (
 		"ToleratedFailurePercentage, which AWS accepts on an inline Map, is refused with Distributed Map's fields (ASL-01). " +
 		"A dynamodb resource outside getItem, putItem, updateItem and deleteItem answers AWS's SCHEMA_VALIDATION_FAILED text. " +
 		"Every problem in a definition is reported in one message, as AWS joins them; wording for problems no recording covers is understudy's (ASL-01). " +
+		"A '.$' field of an object inside an array of a payload template is checked like one outside an array, with the same diagnostic at the template's location; " +
+		"AWS's diagnostic for it is unrecorded (ASL-21). " +
 		"loggingConfiguration and tracingConfiguration are validated, stored and echoed; no log events or traces are emitted. " +
 		"The role ARN is checked for syntax. AWS checks neither the role's existence nor its trust at create; understudy checks its trust " +
 		"policy under iam.enforce=enforce, with understudy's message (SFN-08)"
 	noteUpdate = "The CreateStateMachine definition and configuration rules apply; publish true and versionDescription answer 501. " +
 		"Running executions keep the definition and role they started with"
 	noteValidate = "Diagnostics use AWS's codes, locations and order; messages are AWS's for the recorded cases (stepfunctions-asl.md 3.4-3.6) " +
-		"and understudy's wording elsewhere (ASL-01). Features understudy refuses are ERROR diagnostics with code UNSUPPORTED_BY_UNDERSTUDY; type EXPRESS answers 501"
+		"and understudy's wording elsewhere (ASL-01). A problem in a '.$' field of an object inside an array of a payload template is reported " +
+		"like the same field outside an array, at the template's location; AWS's diagnostic for it is unrecorded (ASL-21). Features understudy refuses are ERROR diagnostics with code UNSUPPORTED_BY_UNDERSTUDY; type EXPRESS answers 501"
 	noteVersions = "Always empty: publishing versions is not implemented (publish is refused and PublishStateMachineVersion is unbound)"
 	noteDelete   = "An idle machine is removed at once, and one with running executions once the last of them ends; " +
 		"AWS still describes a deleted machine as DELETING, idle or not, for a time no recording has measured " +
@@ -78,6 +81,8 @@ const (
 		"malformed input other than the recorded cases answers 'Invalid execution input.' (SFN-08); " +
 		"an input over 262,144 UTF-8 bytes is checked once the other members pass, so it is not listed beside another member's violation (SFN-08); " +
 		"a missing path in a Task or Parallel template fails with States.Runtime (ASL-04); " +
+		"'.$' fields of objects inside arrays of a payload template are evaluated, as the ASL specification and AWS's guide say and no exchange records, " +
+		"and a missing path there fails like one outside an array (ASL-21); " +
 		"a ResultPath conflict deeper than one step names the node it stops at (ASL-03); " +
 		"a Wait past the one-year execution limit ends with States.Timeout at the limit (ASL-09); " +
 		"a Task or Map leaves a wider margin before the 25,000-event history limit than the recorded Pass and Choice steps (ASL-16); " +

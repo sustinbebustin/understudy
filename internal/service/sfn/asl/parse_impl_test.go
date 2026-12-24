@@ -1,6 +1,7 @@
 package asl_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -14,7 +15,7 @@ func TestParseAcceptsTheWholeGrammar(t *testing.T) {
 	def := `{
 	"Comment": "all", "Version": "1.0", "QueryLanguage": "JSONPath", "TimeoutSeconds": 60, "StartAt": "P",
 	"States": {
-		"P": {"Type": "Pass", "InputPath": "$.a[*]", "Parameters": {"x.$": "$.b", "c.$": "$$.Execution.Id", "u.$": "States.UUID()", "lit": [1, {"k.$": "kept"}], "n": {"m.$": "$.m"}},
+		"P": {"Type": "Pass", "InputPath": "$.a[*]", "Parameters": {"x.$": "$.b", "c.$": "$$.Execution.Id", "u.$": "States.UUID()", "lit": [1, "$.kept", {"k.$": "$.k"}], "n": {"m.$": "$.m"}},
 			"ResultPath": "$.r", "OutputPath": null, "Next": "C"},
 		"C": {"Type": "Choice", "Choices": [
 			{"Variable": "$.v", "NumericEquals": 1, "Next": "W"},
@@ -115,6 +116,56 @@ func TestParseRefusesMoreUnsupportedConstructs(t *testing.T) {
 				t.Errorf("message = %q (stepfunctions-asl.md 10.4)", first.Message)
 			}
 		})
+	}
+}
+
+// TestASL21TemplateArrayFieldProblems: a ".$" field of an object inside an
+// array is a template field (stepfunctions-asl.md 4.3), so its value "MUST
+// be a Path" or an intrinsic call and its name must be unique after
+// renaming (spec#payload-template). AWS's diagnostics for such a field are
+// unrecorded; understudy gives those of the same field outside an array
+// (3.5), at the template's location.
+func TestASL21TemplateArrayFieldProblems(t *testing.T) {
+	// inferred, ASL-21
+	const invalid = "The value for the field '%s' must be a valid JSONPath or a valid intrinsic function call"
+	pass := func(parameters string) string {
+		return `{"StartAt":"P","States":{"P":{"Type":"Pass","Parameters":` + parameters + `,"End":true}}}`
+	}
+	tests := []struct{ name, def, code, message, location string }{
+		{"no path or call", pass(`{"list":[{"Value.$":"not a path"}]}`), "SCHEMA_VALIDATION_FAILED", fmt.Sprintf(invalid, "Value.$"), "/States/P/Parameters"},
+		{"not a string", pass(`{"list":[{"Value.$":1}]}`), "SCHEMA_VALIDATION_FAILED", fmt.Sprintf(invalid, "Value.$"), "/States/P/Parameters"},
+		{"in an array in an array", pass(`{"list":[1,[{"x.$":"nope"}]]}`), "SCHEMA_VALIDATION_FAILED", fmt.Sprintf(invalid, "x.$"), "/States/P/Parameters"},
+		{"in an object in an array element", pass(`{"list":[{"o":{"x.$":"nope"}}]}`), "SCHEMA_VALIDATION_FAILED", fmt.Sprintf(invalid, "x.$"), "/States/P/Parameters"},
+		{"an intrinsic that does not parse", pass(`{"list":[{"x.$":"States.Format("}]}`), "SCHEMA_VALIDATION_FAILED", fmt.Sprintf(invalid, "x.$"), "/States/P/Parameters"},
+		{"twice after renaming", pass(`{"list":[{"a":1,"a.$":"$.b"}]}`), "SCHEMA_VALIDATION_FAILED", "The field 'a' appears more than once after the '.$' suffixes are removed", "/States/P/Parameters"},
+		{
+			"a variable", pass(`{"list":[{"x.$":"$v"}]}`), asl.CodeUnsupported,
+			unsupportedPrefix + "variables (the reference '$v' in x.$). " + unsupportedSuffix, "/States/P/Parameters",
+		},
+		{
+			"Task ResultSelector", `{"StartAt":"T","States":{"T":{` + lambdaTask + `,"ResultSelector":{"list":[{"x.$":"nope"}]},"End":true}}}`,
+			"SCHEMA_VALIDATION_FAILED", fmt.Sprintf(invalid, "x.$"), "/States/T/ResultSelector",
+		},
+		{
+			"Map ItemSelector", `{"StartAt":"M","States":{"M":{"Type":"Map","ItemSelector":{"list":[{"x.$":"nope"}]},"ItemProcessor":{"StartAt":"I","States":{"I":{"Type":"Pass","End":true}}},"End":true}}}`,
+			"SCHEMA_VALIDATION_FAILED", fmt.Sprintf(invalid, "x.$"), "/States/M/ItemSelector",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			wantRefused(t, tt.def, allFeatures, tt.code, tt.message, tt.location)
+		})
+	}
+
+	// Only a field is checked: a string element is a literal whatever it
+	// holds, and the same names in two elements do not collide.
+	for _, parameters := range []string{
+		`{"list":["not a path","$v","States.Format(",{"k":"not a path"}]}`,
+		`{"list":[{"a.$":"$.b"},{"a":1},[{"a.$":"$.b"}]]}`,
+	} {
+		if d, diags := asl.Parse(pass(parameters), allFeatures); d == nil || len(diags) != 0 {
+			t.Errorf("Parse(%s) = %v, %+v; want accepted with no diagnostics", parameters, d != nil, diags)
+		}
 	}
 }
 

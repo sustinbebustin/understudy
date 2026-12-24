@@ -175,7 +175,8 @@ func (discardResult) isTarget() {}
 func (placeAt) isTarget()       {}
 
 // template is a payload template value (stepfunctions-asl.md 4.3): an
-// object whose ".$" members are evaluated, or a value copied as is.
+// object whose ".$" members are evaluated, an array holding such objects,
+// or a value copied as is.
 //
 //sumtype:decl
 type template interface{ isTemplate() }
@@ -188,8 +189,14 @@ type templateMember struct {
 	value template
 }
 
-// templateLiteral is a value copied as written. Arrays are literals: no
-// recording shows a ".$" member inside an array being evaluated.
+// templateList is an array with an object somewhere inside it: a ".$"
+// field is evaluated however deeply it is nested, through arrays too
+// (stepfunctions-asl.md 4.3).
+type templateList struct{ elements []template }
+
+// templateLiteral is a value copied as written: a scalar, or an array that
+// holds no object at any depth. A string is one even where it reads as a
+// path, as an array element too, since only a field's name carries ".$".
 type templateLiteral struct{ value document.Value }
 
 // templatePath is a ".$" member holding a Path or a "$$" context path.
@@ -205,6 +212,7 @@ type templateCall struct {
 }
 
 func (templateObject) isTemplate()  {}
+func (templateList) isTemplate()    {}
 func (templateLiteral) isTemplate() {}
 func (templatePath) isTemplate()    {}
 func (templateCall) isTemplate()    {}

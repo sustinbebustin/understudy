@@ -223,6 +223,34 @@ func TestSFNRefusals(t *testing.T) {
 	wantStatus(t, err, "StartSyncExecution", 501)
 }
 
+// A ".$" field of an object inside an array of Parameters is evaluated,
+// two arrays down and for a context path too, and a string element stays as
+// written (stepfunctions-asl.md 4.3). The template has the shape of AWS's
+// guide: `"Command.$": "$.commands"` in the ContainerOverrides array
+// "passes the commands from the state input to the container", and the
+// task-token example puts a "$$" path in ContainerOverrides[].Environment[]
+// (aws-doc dg/connect-ecs as archived on 2023-11-18).
+func TestSFNTemplateFieldsInArrays(t *testing.T) {
+	client := sfn.NewFromConfig(awsCfg)
+	machine := createMachine(t, client, name(t, "sfn-template-arrays"), `{"StartAt":"Build","States":{"Build":{"Type":"Pass","Parameters":{
+		"Cluster.$":"$.cluster",
+		"Overrides":{"ContainerOverrides":[{"Name":"container-name","Command.$":"$.commands",
+			"Environment":[{"Name":"EXECUTION","Value.$":"$$.Execution.Name"},{"Name":"STATIC","Value":"$.cluster"}]}]},
+		"Tags":["$.cluster",[{"Key":"cluster","Value.$":"$.cluster"}]]},"End":true}}}`, statesRole(t))
+	started, err := client.StartExecution(t.Context(), &sfn.StartExecutionInput{
+		StateMachineArn: aws.String(machine), Name: aws.String("arrays"), Input: aws.String(`{"cluster":"c1","commands":["test command 1","test command 2"]}`),
+	})
+	ok(t, err, "StartExecution")
+	settleEmulator(t)
+	const want = `{"Cluster":"c1",
+		"Overrides":{"ContainerOverrides":[{"Name":"container-name","Command":["test command 1","test command 2"],
+			"Environment":[{"Name":"EXECUTION","Value":"arrays"},{"Name":"STATIC","Value":"$.cluster"}]}]},
+		"Tags":["$.cluster",[{"Key":"cluster","Value":"c1"}]]}`
+	if got := describeExecution(t, client, *started.ExecutionArn); got.Status != types.ExecutionStatusSucceeded || !sameJSON(t, aws.ToString(got.Output), want) {
+		t.Errorf("execution = %s, output %s\nwant SUCCEEDED with %s", got.Status, aws.ToString(got.Output), want)
+	}
+}
+
 // A Lambda task through lambda:invoke with Retry and Catch: the function
 // raises, the retry runs after its interval on the emulator clock, the
 // catcher puts the error output at its ResultPath, named by the function's

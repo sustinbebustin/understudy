@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"pgregory.net/rapid"
 
@@ -114,6 +115,183 @@ func TestInputOutputProcessingMore(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A ".$" field is evaluated however deeply it is nested, arrays included
+// (stepfunctions-asl.md 4.3): an object that is an array element is a
+// template object, an array in an array is read the same way, and a string
+// element stays a literal, since only a field name can carry the suffix. No
+// exchange is recorded. The sources are spec#payload-template ("however
+// deeply nested") and AWS's guide, aws-doc dg/connect-ecs as archived on
+// 2023-11-18: `"Command.$": "$.commands"` in the ContainerOverrides array
+// "passes the commands from the state input to the container", and its
+// task-token example has "Value.$": "$$.Task.Token" two arrays down.
+func TestTemplateFieldsInArrays(t *testing.T) {
+	t.Run("Pass Parameters", func(t *testing.T) {
+		tests := []struct{ name, parameters, input, want string }{
+			{
+				"a path in an array element, with a control outside the array",
+				`{"top.$":"$.foo","list":[{"Name":"FOO","Value.$":"$.foo"}]}`,
+				`{"foo":"bar"}`, `{"top":"bar","list":[{"Name":"FOO","Value":"bar"}]}`,
+			},
+			{
+				"the guide's shape: an array in an object in an array, a context path",
+				`{"Overrides":{"ContainerOverrides":[{"Name":"container-name","Environment":[{"Name":"STATE","Value.$":"$$.State.Name"}]}]}}`,
+				`{}`, `{"Overrides":{"ContainerOverrides":[{"Name":"container-name","Environment":[{"Name":"STATE","Value":"S"}]}]}}`,
+			},
+			{
+				"an array directly in an array",
+				`{"list":[[{"x.$":"$.foo"}],[[{"y.$":"$.foo"}]]]}`,
+				`{"foo":"bar"}`, `{"list":[[{"x":"bar"}],[[{"y":"bar"}]]]}`,
+			},
+			{
+				"an intrinsic call",
+				`{"list":[{"upper.$":"States.Format('<{}>', $.foo)"}]}`,
+				`{"foo":"bar"}`, `{"list":[{"upper":"<bar>"}]}`,
+			},
+			{
+				// Only an object's field is evaluated: CDK refuses a path as
+				// an array element, "they must be used in objects"
+				// (aws-cdk-lib aws-stepfunctions json-path.ts resolveArray).
+				"string elements and plain members stay literal",
+				`{"list":["$.foo","$$.State.Name","States.UUID()",1,null,true,{"plain":"$.foo"},["$.foo",{"x.$":"$.foo"}],[],{}]}`,
+				`{"foo":"bar"}`, `{"list":["$.foo","$$.State.Name","States.UUID()",1,null,true,{"plain":"$.foo"},["$.foo",{"x":"bar"}],[],{}]}`,
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				d := newDriver(t, passMachine(`"Parameters":`+tt.parameters+`,`), rules())
+				d.start(tt.input)
+				o := d.runToEnd(10)
+				if s, ok := o.(asl.Succeeded); !ok || !equal(s.Output, decode(t, tt.want)) {
+					t.Fatalf("outcome = %#v, want output %s", o, tt.want)
+				}
+			})
+		}
+	})
+
+	// The payload of aws-samples/step-functions-workflows-collection
+	// parallel-agent-early-stopping, state "Generate Synthesis".
+	t.Run("Task Parameters and ResultSelector", func(t *testing.T) {
+		def := `{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke",
+			"Parameters":{"FunctionName":"` + functionArn + `","Payload":{"original_query.$":"$.query","agent_results":[{"result.$":"$.result","agent_id.$":"$.agent_id"}]}},
+			"ResultSelector":{"answers":[{"first.$":"$.Payload.agent_results[0].result"}]},"End":true}}}`
+		d := newDriver(t, def, rules())
+		d.answer = func(inv asl.InvokeLambda, at time.Time) asl.Event {
+			return asl.LambdaSucceeded{At: at, Task: inv.Task, Output: document.Map{{Key: "Payload", Value: inv.Payload}}}
+		}
+		d.start(`{"query":"q","result":"r1","agent_id":"a7"}`)
+		o := d.runToEnd(10)
+		payload := `{"original_query":"q","agent_results":[{"result":"r1","agent_id":"a7"}]}`
+		if got := d.invoked[0].Payload; !equal(got, decode(t, payload)) {
+			t.Errorf("the function received %s, want %s", encode(got), payload)
+		}
+		if got := detailJSON(t, d.event("TaskScheduled"), "parameters"); !equal(at(got, "Payload"), decode(t, payload)) {
+			t.Errorf("TaskScheduled parameters = %s, want Payload %s", encode(got), payload)
+		}
+		if s, ok := o.(asl.Succeeded); !ok || !equal(s.Output, decode(t, `{"answers":[{"first":"r1"}]}`)) {
+			t.Errorf("outcome = %#v, want the ResultSelector's array resolved", o)
+		}
+	})
+
+	t.Run("Parallel ResultSelector", func(t *testing.T) {
+		def := `{"StartAt":"P","States":{"P":{"Type":"Parallel","End":true,
+			"ResultSelector":{"in_list":[{"v.$":"$[0].r"}],"in_object":{"v.$":"$[0].r"}},
+			"Branches":[{"StartAt":"B","States":{"B":{"Type":"Pass","End":true}}}]}}}`
+		d := newDriver(t, def, rules())
+		d.start(`{"r":1}`)
+		o := d.runToEnd(50)
+		if s, ok := o.(asl.Succeeded); !ok || !equal(s.Output, decode(t, `{"in_list":[{"v":1}],"in_object":{"v":1}}`)) {
+			t.Fatalf("outcome = %#v, want both members resolved", o)
+		}
+	})
+
+	t.Run("Map ItemSelector", func(t *testing.T) {
+		def := `{"StartAt":"M","States":{"M":{"Type":"Map","End":true,
+			"ItemSelector":{"wrap":[{"v.$":"$$.Map.Item.Value","i.$":"$$.Map.Item.Index"}]},
+			"ItemProcessor":{"StartAt":"I","States":{"I":{"Type":"Pass","End":true}}}}}}`
+		d := newDriver(t, def, rules())
+		d.start(`["a","b"]`)
+		want := `[{"wrap":[{"v":"a","i":0}]},{"wrap":[{"v":"b","i":1}]}]`
+		o := d.runToEnd(100)
+		if s, ok := o.(asl.Succeeded); !ok || !equal(s.Output, decode(t, want)) {
+			t.Fatalf("outcome = %#v, want %s", o, want)
+		}
+	})
+}
+
+// TestASL21MissingPathInTemplateArray: a ".$" path in an array element that
+// selects nothing fails as the same field outside an array does
+// (stepfunctions-asl.md 4.6), naming the field as written. AWS's answer
+// inside an array is unrecorded.
+func TestASL21MissingPathInTemplateArray(t *testing.T) {
+	// inferred, ASL-21
+	d := newDriver(t, passMachine(`"Parameters":{"list":[{"v.$":"$.nope"}]},`), rules())
+	d.start(`{"a":1}`)
+	want := runtimePrefix("S", 2) + `The JSONPath '$.nope' specified for the field 'v.$' could not be found in the input '{"a":1}'`
+	failedWith(t, d.runToEnd(10), "States.Runtime", func(c string) bool { return c == want })
+	d.wantShape("ASL-21", "ExecutionStarted 1<-0", "PassStateEntered 2<-0", "ExecutionFailed 3<-2")
+}
+
+// Over generated templates that nest objects and arrays, the output is the
+// template with every ".$" field, at any depth and through any array,
+// renamed and holding the value its path selects, and everything else as
+// written (stepfunctions-asl.md 4.3).
+func TestTemplateArraysProperty(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		tmpl, want := drawTemplateObject(t, 3)
+		def := passMachine(`"Parameters":` + encode(tmpl) + `,`)
+		d := newDriver(t, def, rules())
+		d.start(`{"v":42}`)
+		o := d.runToEnd(10)
+		if s, ok := o.(asl.Succeeded); !ok || !equal(s.Output, want) {
+			t.Fatalf("Parameters %s gave %#v, want output %s", encode(tmpl), o, encode(want))
+		}
+	})
+}
+
+// drawTemplateObject draws a template object at most depth containers deep
+// and the value it renders to on the input {"v":42}.
+func drawTemplateObject(t *rapid.T, depth int) (tmpl, want document.Map) {
+	tmpl, want = document.Map{}, document.Map{}
+	// A field name is used once, so no two are equal after renaming.
+	for _, key := range rapid.SliceOfDistinct(rapid.SampledFrom([]string{"a", "b", "c"}), rapid.ID).Draw(t, "keys") {
+		if rapid.Bool().Draw(t, "path") {
+			tmpl = append(tmpl, document.Entry{Key: key + ".$", Value: document.String("$.v")})
+			want = append(want, document.Entry{Key: key, Value: document.Number("42")})
+			continue
+		}
+		v, w := drawTemplateValue(t, depth-1)
+		tmpl = append(tmpl, document.Entry{Key: key, Value: v})
+		want = append(want, document.Entry{Key: key, Value: w})
+	}
+	return tmpl, want
+}
+
+// drawTemplateValue draws the value of a member without the suffix, or an
+// array element: a scalar, an object or an array.
+func drawTemplateValue(t *rapid.T, depth int) (tmpl, want document.Value) {
+	kinds := []string{"path-like string", "number", "null"}
+	if depth > 0 {
+		kinds = append(kinds, "object", "array", "array")
+	}
+	switch rapid.SampledFrom(kinds).Draw(t, "kind") {
+	case "object":
+		return drawTemplateObject(t, depth)
+	case "array":
+		n := rapid.IntRange(0, 3).Draw(t, "elements")
+		list, rendered := make(document.List, 0, n), make(document.List, 0, n)
+		for range n {
+			v, w := drawTemplateValue(t, depth-1)
+			list, rendered = append(list, v), append(rendered, w)
+		}
+		return list, rendered
+	case "number":
+		return document.Number("7"), document.Number("7")
+	case "null":
+		return document.Null{}, document.Null{}
+	}
+	return document.String("$.v"), document.String("$.v")
 }
 
 // An OutputPath through a missing member fails with the recorded "Missing
