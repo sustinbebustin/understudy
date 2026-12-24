@@ -148,6 +148,50 @@ func TestSchedulerStartDateFireCarriesTheContextAttributes(t *testing.T) {
 	}
 }
 
+// nextFallBack is the first instant after from at which zone sets its
+// clocks back.
+func nextFallBack(t *testing.T, zone string, from time.Time) time.Time {
+	t.Helper()
+	loc, err := time.LoadLocation(zone)
+	ok(t, err, "LoadLocation "+zone)
+	for x := from.In(loc); ; {
+		_, change := x.ZoneBounds()
+		if change.IsZero() {
+			t.Fatalf("%s never sets its clocks back after %v", zone, from)
+		}
+		_, before := x.Zone()
+		if _, after := change.Zone(); after < before {
+			return change.UTC()
+		}
+		x = change
+	}
+}
+
+// A cron at a time the autumn change repeats "skips the first 2:30 a.m.,
+// before the shift, and runs the schedule only once, at the second 2:30
+// a.m., after the shift" (aws-doc
+// https://docs.aws.amazon.com/scheduler/latest/UserGuide/schedule-types.html,
+// read 2026-12-24; scheduler.md 5.4). Berlin's 02:30 is the guide's own: it
+// repeats half an hour after the clocks go back from 03:00 to 02:00.
+func TestSchedulerCronRunsAtTheSecondPassOfARepeatedHour(t *testing.T) {
+	queueURL, target := schedulerTarget(t)
+	target.Input = aws.String("<aws.scheduler.scheduled-time>")
+	now := emulatorNow(t)
+	change := nextFallBack(t, "Europe/Berlin", now.Add(24*time.Hour))
+	createScheduleT(t, &scheduler.CreateScheduleInput{
+		Name: aws.String(name(t, "sch")), ScheduleExpression: aws.String("cron(30 2 * * ? *)"),
+		ScheduleExpressionTimezone: aws.String("Europe/Berlin"), StartDate: aws.Time(change.Add(-12 * time.Hour)),
+		FlexibleTimeWindow: &types.FlexibleTimeWindow{Mode: types.FlexibleTimeWindowModeOff}, Target: target,
+	})
+
+	advance(t, int(change.Add(time.Hour).Sub(now)/time.Second))
+	received, err := sqs.NewFromConfig(awsCfg).ReceiveMessage(t.Context(), &sqs.ReceiveMessageInput{QueueUrl: aws.String(queueURL), MaxNumberOfMessages: 10})
+	ok(t, err, "ReceiveMessage")
+	if got, want := bodies(received.Messages), []string{change.Add(30 * time.Minute).Format("2006-01-02T15:04:05Z")}; !slices.Equal(got, want) {
+		t.Errorf("ran at %v, want %v: once, at the second 02:30", got, want)
+	}
+}
+
 // UpdateSchedule replaces the schedule: members left out read back their
 // defaults (aws-doc UpdateSchedule; tf-acc schedule_test.go:L409, L776,
 // L1338; scheduler.md 4.3).

@@ -36,6 +36,7 @@ func (s *Service) Switches() []fidelity.Entry {
 	return []fidelity.Entry{
 		UnitAgreement(s.opts).Entry(), InputDefault().Entry(), PastDue(s.opts).Entry(),
 		FlexOffset(s.opts).Entry(), PermanentErrors(s.opts).Entry(), DenialStatus().Entry(),
+		CronRepeatedTime().Entry(),
 	}
 }
 
@@ -134,5 +135,23 @@ func DenialStatus() fidelity.Switch[int] {
 		Record:  "SCH-10",
 		Ops:     boundOps(),
 		Settles: unreplayed("10-01-denied-get"),
+	}
+}
+
+// CronRepeatedTime is scheduler.cron.repeated-time: when a cron runs whose
+// local time a fall back repeats. AWS documents that a daily one "skips the
+// first 2:30 a.m." and runs "only once, at the second 2:30 a.m., after the
+// shift": second-pass. That a cron firing more often than daily is silent
+// for the whole first pass is inferred (scheduler.md 5.4).
+// schedexpr.NextIn holds the rule.
+func CronRepeatedTime() fidelity.Switch[string] {
+	return fidelity.Switch[string]{
+		Name:    "scheduler.cron.repeated-time",
+		Value:   "second-pass",
+		Label:   evidence.AWSDoc,
+		Ref:     "docs/research/scheduler.md#54-time-zones-and-daylight-saving-time",
+		Record:  "SCH-13",
+		Ops:     writeOps(),
+		Settles: fidelity.NoScenario{Reason: "no fall back is recorded: SCH-13 waits for a night when a zone sets its clocks back; inferred for a cron that fires more often than daily"},
 	}
 }

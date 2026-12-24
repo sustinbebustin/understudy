@@ -185,6 +185,42 @@ func TestCronInItsZone(t *testing.T) {
 	})
 }
 
+// When a fall back repeats a cron's time, the schedule "skips the first
+// 2:30 a.m., before the shift, and runs the schedule only once, at the
+// second 2:30 a.m., after the shift" (aws-doc
+// https://docs.aws.amazon.com/scheduler/latest/UserGuide/schedule-types.html,
+// read 2026-12-24; scheduler.md 5.4). New York fell back on 2000-10-29 at
+// 02:00 EDT (06:00Z), so 01:30 was 05:30Z, then 06:30Z. A schedule created
+// between the two still runs that night.
+func TestCronInARepeatedHour(t *testing.T) {
+	run(t, func(h *harness) {
+		nightly := func(name string) *schedulerapi.CreateScheduleInput {
+			in := schedule(name, "cron(30 1 * * ? *)", h.queueTarget(name, new("<aws.scheduler.scheduled-time>")))
+			in.ScheduleExpressionTimezone = new("America/New_York")
+			return in
+		}
+		before := nightly("before")
+		before.StartDate = new(time.Date(2000, 10, 28, 12, 0, 0, 0, time.UTC))
+		h.create(before)
+		h.advance(time.Date(2000, 10, 29, 5, 45, 0, 0, time.UTC).Sub(h.now()))
+		if got := h.sentTo("before"); len(got) != 0 {
+			h.Errorf("sent %q by 01:45 EDT, want none at the first 01:30", got[0].sqs.MessageBody)
+		}
+		h.create(nightly("between"))
+		h.advance(time.Date(2000, 10, 30, 6, 31, 0, 0, time.UTC).Sub(h.now()))
+		for _, queue := range []string{"before", "between"} {
+			sent := h.sentTo(queue)
+			got := make([]string, len(sent))
+			for i, c := range sent {
+				got[i] = c.sqs.MessageBody
+			}
+			if want := []string{"2000-10-29T06:30:00Z", "2000-10-30T06:30:00Z"}; !slices.Equal(got, want) {
+				h.Errorf("%s ran at %v, want %v", queue, got, want)
+			}
+		}
+	})
+}
+
 // A DISABLED schedule does not invoke; enabled again by UpdateSchedule it
 // does (aws-doc managing-schedule-state and troubleshooting; scheduler.md
 // 4.6).

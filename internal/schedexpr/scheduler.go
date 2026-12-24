@@ -1,7 +1,6 @@
 package schedexpr
 
 import (
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -55,9 +54,11 @@ const (
 	atMinuteLayout = "2006-01-02T15:04"
 )
 
-// In returns the instant the civil time names in loc. A civil time that
-// loc skips (a spring-forward gap) is normalized as time.Date does;
-// AWS's answer there is unrecorded (scheduler.md 5.1).
+// In returns the instant the civil time names in loc, as time.Date reads
+// it. A civil time that loc skips (a spring-forward gap) is normalized, and
+// one that a fall back repeats is its first pass in a zone behind UTC and
+// its second in one ahead; AWS's answer is unknown for both (scheduler.md
+// 5.1).
 func (a At) In(loc *time.Location) time.Time {
 	return time.Date(a.year, a.month, a.day, a.hour, a.minute, a.second, 0, loc)
 }
@@ -128,46 +129,59 @@ func lowerUnit(inner string) string {
 func schedulerMessage(expr string) string { return "Invalid Schedule Expression " + expr + "." }
 
 // NextIn is the first fire of c strictly after after, evaluated in loc: the
-// first instant whose civil minute in loc matches c, so a civil minute
-// repeated by a fall-back transition fires once and one skipped by a spring
-// forward never fires (scheduler.md 5.4, 14.3.3). NextIn(c, t, time.UTC)
-// equals Next(c, t). ok is false when c never fires again.
+// first instant whose civil minute in loc matches c and is not shown again
+// later. So a civil minute that a fall back repeats fires once, at its
+// second pass, as AWS documents for a daily cron (for one that fires more
+// often it is inferred), and one that a spring forward skips never fires
+// (scheduler.md 5.4, 14.3.3). NextIn(c, t, time.UTC) equals Next(c, t). ok
+// is false when c never fires again.
 //
-// It walks c's matching civil minutes from the civil time of after; each
-// fires at the first instant that shows it, unless that instant is not
-// later than after (the minute was passed before a fall back repeated
-// it) or no instant shows it (a spring-forward gap).
+// It walks c's matching civil minutes from the civil time of after or, when
+// that is about to be repeated, from that much earlier: the minutes already
+// passed since the first pass began still have their second one to come.
 func NextIn(c Cron, after time.Time, loc *time.Location) (time.Time, bool) {
-	l := after.In(loc)
-	civil := time.Date(l.Year(), l.Month(), l.Day(), l.Hour(), l.Minute(), l.Second(), l.Nanosecond(), time.UTC)
+	m := civilTime(after, loc).Add(-repeatsIn(after, loc))
 	for {
-		m, ok := c.next(civil)
-		if !ok {
+		var ok bool
+		if m, ok = c.next(m); !ok {
 			return time.Time{}, false
 		}
-		if x, shown := firstShowing(m, loc); shown && x.After(after) {
+		if x, shown := lastShowing(m, loc); shown && x.After(after) {
 			return x, true
 		}
-		civil = m
 	}
 }
 
-// firstShowing is the earliest instant whose civil minute in loc is m (m's
-// fields read as UTC), and false when loc skips m. The candidates are m
-// less each offset loc uses within three hours of the instant time.Date
-// picks for m, which covers every transition in the zone database.
-func firstShowing(m time.Time, loc *time.Location) (time.Time, bool) {
-	near := time.Date(m.Year(), m.Month(), m.Day(), m.Hour(), m.Minute(), 0, 0, loc)
-	var shows []time.Time
-	for _, probe := range []time.Duration{-3 * time.Hour, 0, 3 * time.Hour} {
-		_, offset := near.Add(probe).Zone()
-		x := m.Add(-time.Duration(offset) * time.Second)
-		if l := x.In(loc); l.Year() == m.Year() && l.YearDay() == m.YearDay() && l.Hour() == m.Hour() && l.Minute() == m.Minute() {
-			shows = append(shows, x)
-		}
-	}
-	if len(shows) == 0 {
+// civilTime is x's civil time in loc, as the UTC time with the same fields.
+func civilTime(x time.Time, loc *time.Location) time.Time {
+	l := x.In(loc)
+	return time.Date(l.Year(), l.Month(), l.Day(), l.Hour(), l.Minute(), l.Second(), l.Nanosecond(), time.UTC)
+}
+
+// lastShowing is the latest instant at which loc shows the civil minute m
+// (m's fields read as UTC), and false when loc skips m. For a repeated m,
+// time.Date answers either pass.
+func lastShowing(m time.Time, loc *time.Location) (time.Time, bool) {
+	x := time.Date(m.Year(), m.Month(), m.Day(), m.Hour(), m.Minute(), 0, 0, loc)
+	if !civilTime(x, loc).Equal(m) {
 		return time.Time{}, false
 	}
-	return slices.MinFunc(shows, time.Time.Compare).UTC(), true
+	return x.Add(repeatsIn(x, loc)).UTC(), true
+}
+
+// repeatsIn is how long after x a fall back makes loc show x's civil time
+// again, and 0 when none does.
+func repeatsIn(x time.Time, loc *time.Location) time.Duration {
+	l := x.In(loc)
+	_, change := l.ZoneBounds()
+	if change.IsZero() {
+		return 0
+	}
+	_, before := l.Zone()
+	_, after := change.Zone()
+	back := time.Duration(before-after) * time.Second
+	if change.Sub(x) > back {
+		return 0
+	}
+	return back
 }
