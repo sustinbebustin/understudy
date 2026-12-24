@@ -60,6 +60,9 @@ type Call struct {
 	// onLatency is the internal call's Target.OnLatency; nil for every
 	// other call, and once called.
 	onLatency func()
+	// withdrawn is the internal call's Target.Withdrawn; nil for every
+	// other call.
+	withdrawn func() bool
 	admitted  clock.Instant
 	endpoint  Endpoint
 	trace     string

@@ -40,6 +40,16 @@ type Target struct {
 	// amendment 2026-11-11). It runs on the call's goroutine and must not
 	// block. Calls the handler makes do not inherit it.
 	OnLatency func()
+	// Withdrawn, when set, is asked each time a request-phase latency hold
+	// of the call ends, before the rules after it and the handler run. True
+	// says the caller no longer wants the call, which then answers
+	// RequestAborted without reaching its handler, as a call whose client
+	// left during the hold does. The outbox uses it to stop the call of a
+	// delivery that a reset or snapshot load dropped during the hold. It
+	// runs on the call's goroutine, which holds no cell lock and no side of
+	// the gate then, so it may read a cell. Calls the handler makes do not
+	// inherit it.
+	Withdrawn func() bool
 }
 
 // PrincipalMode says whom AWS authorizes an internal call as.
@@ -201,6 +211,7 @@ func (k *Kernel) internalCall(parent *Call, id ref.OperationID, t Target) *Call 
 		cause:     cause,
 		links:     t.Links,
 		onLatency: t.OnLatency,
+		withdrawn: t.Withdrawn,
 		admitted:  at,
 		endpoint:  parent.endpoint,
 		trace:     parent.trace,
