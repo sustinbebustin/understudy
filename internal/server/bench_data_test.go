@@ -160,12 +160,15 @@ func logsOp(tb testing.TB, op string, in any) benchCall {
 }
 
 // logBatch is a PutLogEvents of n lines to the stream s of the group g, all
-// stamped now.
+// stamped with the one instant it is built at. A batch put again then sorts
+// after its earlier copy, as an agent's next batch does; one that spanned
+// two milliseconds would sort into it, and each put would merge the stream.
 func logBatch(tb testing.TB, n int) benchCall {
 	tb.Helper()
+	now := time.Now().UnixMilli()
 	events := make([]map[string]any, n)
 	for i := range events {
-		events[i] = map[string]any{"timestamp": time.Now().UnixMilli(), "message": "line " + strconv.Itoa(i) + " " + benchText(100)}
+		events[i] = map[string]any{"timestamp": now, "message": "line " + strconv.Itoa(i) + " " + benchText(100)}
 	}
 	return logsOp(tb, "PutLogEvents", map[string]any{"logGroupName": "g", "logStreamName": "s", "logEvents": events})
 }

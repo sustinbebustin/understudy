@@ -222,10 +222,22 @@ func admit(a admission, g *Group, batch []logsapi.InputLogEvent, now clock.Insta
 	return kept, &info, nil
 }
 
-// merge returns a new slice of the stream's events and the fresh ones, in
-// position order; fresh events are in order and newer than every stored
-// one by sequence.
+// merge returns the stream's events with the fresh ones added, in position
+// order; fresh events are in order, at least one, and newer than every
+// stored one by sequence.
+//
+// A batch that sorts after the stream's last event, the usual one, is
+// appended to stored, growing as append does, so the put costs in
+// proportion to the batch rather than to the stream. That writes only past
+// stored's length, which no reader of the stream sees until the stream is
+// stored back. Any other batch is merged into a new slice, so no event
+// below a stream's length is ever rewritten. The array a stream appends
+// into also holds the events retention dropped from its front (expire)
+// until a put outgrows it.
 func merge(stored, fresh []Event) []Event {
+	if n := len(stored); n == 0 || stored[n-1].pos().compare(fresh[0].pos()) <= 0 {
+		return append(stored, fresh...)
+	}
 	out := make([]Event, 0, len(stored)+len(fresh))
 	i, j := 0, 0
 	for i < len(stored) && j < len(fresh) {
