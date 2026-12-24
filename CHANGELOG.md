@@ -6,7 +6,7 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ### Fixed
 
-- A Step Functions retrier with `"IntervalSeconds": 0` retries at once however many retries came before, as the delay formula gives, where the execution stayed `RUNNING` with its next retry a year away once `BackoffRate` raised to the retry count overflowed: from retry 1,025 at the default rate 2.0, sooner at a higher one, with `MaxDelaySeconds` or `JitterStrategy` `FULL` set or not. Such a retrier now runs until `MaxAttempts` or the 25,000-event history limit ends it.
+- A Step Functions retrier with `"IntervalSeconds": 0` retries at once however many retries came before, as the delay formula gives, where the execution stayed `RUNNING` with its next retry a year away once `BackoffRate` raised to the retry count overflowed: from retry 1,025 at the default rate 2.0, sooner at a higher one, with `MaxDelaySeconds` or `JitterStrategy` `FULL` set or not. Such a retrier now runs until `MaxAttempts` or the 25,000-event history limit ends it. An execution an earlier version left waiting that way, saved in a `--persist` directory or a snapshot, keeps its year-long wait after the upgrade: stop it with `StopExecution` and start it again.
 
 ## [0.2.1] - 2026-12-24
 
