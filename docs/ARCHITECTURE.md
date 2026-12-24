@@ -53,6 +53,7 @@ internal/
   snapshot/                     archive format, manifest, section readers and writers, diff (masks from normalize)
   normalize/                    the closed, named normalizer set snapshot diff and the parity replayer share (sections 12, 19)
   coverage/                     report (JSON, Markdown) from kernel bindings + protocol-test baseline + fidelity ledger + overlay evidence and parity baseline (offline only)
+  fuzzseed/                     seeds for the parser fuzz tests (protocol corpus and recorded requests) and their allocation check; imported by tests only
   delivery/                     LEAF types: Target variants with their payloads, Request, RetryPolicy, Mechanism
   outbox/                       the delivery engine: a Stateful outbox cell, attempts on the clock, DLQ routing, kernel.Invoke per attempt (egress for HTTP endpoints)
   serviceevent/                 a service's own EventBridge events (CloudWatch alarms, Parameter Store changes): queued in commit order, sent through PutServiceEventInternal
