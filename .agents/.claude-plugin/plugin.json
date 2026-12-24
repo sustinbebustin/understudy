@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "understudy",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Run and test AWS code against understudy: start the emulator, move its clock, trace deliveries in the journal and inject AWS failures",
   "author": {
     "name": "sustinbebustin",
