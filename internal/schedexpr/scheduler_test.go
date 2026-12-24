@@ -120,6 +120,43 @@ func TestParseSchedulerAt(t *testing.T) {
 	}
 }
 
+// An at() at a local time that a fall back repeats names its first pass in
+// a zone behind UTC and its second in one ahead. UNVERIFIED (SCH-13): this
+// is understudy's disclosed choice, AWS's is unknown (scheduler.md 5.1).
+// time.Date makes it and does not guarantee it, so a Go release that
+// chooses otherwise fails here.
+func TestAtInARepeatedHour(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		expr, zone string
+		want       time.Time
+	}{
+		{"at(2026-11-01T01:30:00)", "America/New_York", time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC)},
+		{"at(2026-11-01T01:30:00)", "America/Los_Angeles", time.Date(2026, 11, 1, 8, 30, 0, 0, time.UTC)},
+		{"at(2026-10-25T02:30:00)", "Europe/Berlin", time.Date(2026, 10, 25, 1, 30, 0, 0, time.UTC)},
+		{"at(2027-04-04T02:30:00)", "Australia/Sydney", time.Date(2027, 4, 3, 16, 30, 0, 0, time.UTC)},
+		// The zones next to UTC: the Azores are at -1 and 0, London at 1 and 0.
+		{"at(2026-10-25T00:30:00)", "Atlantic/Azores", time.Date(2026, 10, 25, 0, 30, 0, 0, time.UTC)},
+		{"at(2026-10-25T01:30:00)", "Europe/London", time.Date(2026, 10, 25, 1, 30, 0, 0, time.UTC)},
+	} {
+		ex, err := ParseScheduler(c.expr, AnyUnitAgreement)
+		if err != nil {
+			t.Fatalf("ParseScheduler(%s) = %v", c.expr, err)
+		}
+		at, ok := ex.(At)
+		if !ok {
+			t.Fatalf("ParseScheduler(%s) = %T, want At", c.expr, ex)
+		}
+		loc, lerr := time.LoadLocation(c.zone)
+		if lerr != nil {
+			t.Fatal(lerr)
+		}
+		if got := at.In(loc); !got.Equal(c.want) {
+			t.Errorf("%s in %s = %v, want %v", c.expr, c.zone, got.UTC(), c.want)
+		}
+	}
+}
+
 // Rate units: AnyUnitAgreement takes each of the six words the API
 // reference lists with any positive value, as the census uses them
 // (`rate(5 minute)`, `rate(1 minutes)`; scheduler.md 5.2, 12; aws-doc

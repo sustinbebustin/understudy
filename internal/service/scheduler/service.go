@@ -51,6 +51,7 @@ const createNote = "templated Lambda, SQS, SNS, EventBridge event bus and Step F
 	"Step Functions and event bus targets refuse Input that is not JSON as Lambda targets do, with the decoder's line and column, " +
 	"a rate schedule whose StartDate has passed first fires at its first interval at or after the write instant, an at() fires at its seconds, a rate ignores its time zone, " +
 	"an at() at a local time that a fall back repeats fires at the first pass in a zone behind UTC and at the second in one ahead, " +
+	"a window that holds only the first pass of a cron's repeated time is refused as never firing, " +
 	"a qualified Lambda target's version or alias is passed as Invoke's Qualifier, " +
 	"a Step Functions version or alias ARN is passed to StartExecution as given, " +
 	"an event bus target in another Region or without EventBridgeParameters is refused with ValidationException, " +

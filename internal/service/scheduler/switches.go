@@ -142,16 +142,17 @@ func DenialStatus() fidelity.Switch[int] {
 // local time a fall back repeats. AWS documents that a daily one "skips the
 // first 2:30 a.m." and runs "only once, at the second 2:30 a.m., after the
 // shift": second-pass. That a cron firing more often than daily is silent
-// for the whole first pass is inferred (scheduler.md 5.4).
-// schedexpr.NextIn holds the rule.
+// for the whole first pass is inferred, and the switch governs both, so its
+// label is the weaker one (scheduler.md 5.4). schedexpr.NextIn holds the
+// rule.
 func CronRepeatedTime() fidelity.Switch[string] {
 	return fidelity.Switch[string]{
 		Name:    "scheduler.cron.repeated-time",
 		Value:   "second-pass",
-		Label:   evidence.AWSDoc,
+		Label:   evidence.Inferred,
 		Ref:     "docs/research/scheduler.md#54-time-zones-and-daylight-saving-time",
 		Record:  "SCH-13",
 		Ops:     writeOps(),
-		Settles: fidelity.NoScenario{Reason: "no fall back is recorded: SCH-13 waits for a night when a zone sets its clocks back; inferred for a cron that fires more often than daily"},
+		Settles: fidelity.NoScenario{Reason: "no fall back is recorded: SCH-13 waits for a night when a zone sets its clocks back; AWS documents a daily cron, and one that fires more often is inferred"},
 	}
 }
