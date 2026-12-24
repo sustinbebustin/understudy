@@ -110,6 +110,7 @@ A new wire protocol needs an ADR; the protocol compliance corpus already carries
 | Layer | Command | What it proves |
 |---|---|---|
 | Unit and service tests | `just test` | Service semantics on the emulator clock through `kernel.Invoke`; property tests for engines and codecs; generator golden tests; the examples in AWS's models |
+| Fuzz targets | `go test -run '^$' -fuzz '^FuzzRun$' -fuzztime 2m ./internal/service/sfn/asl` | Inputs mutated from the seeds neither panic nor break the target's properties; one target and one package a run, see below. `just test` runs each target on its seeds only |
 | Protocol compliance | `go test -race -run TestCorpus ./internal/protocoltest` | Codecs and error writers against Smithy's official compliance corpus, as a ratchet over `internal/protocoltest/baseline.json` |
 | Parity replay | `go test -race ./internal/parity` | Real AWS exchanges under `testdata/parity` replayed against an in-process server, as a ratchet over `internal/parity/baseline.json` ([testdata/README.md](testdata/README.md#replay-scenarios)) |
 | Docker integration | `just test-docker` | Lambda execution, DynamoDB Local, container networking, the image |
@@ -121,6 +122,17 @@ A new wire protocol needs an ADR; the protocol compliance corpus already carries
 | Conformance | `conformance/<suite>/run.sh` | Real clients against a real server; see below |
 | Suite and example lint | `just lint-suites` | Every Go module under `conformance/` and `examples/` passes golangci-lint with its own `.golangci.yml`, the boto3 suite passes ruff, and the suites' shell scripts pass `shellcheck -x`; it needs no AWS and no server |
 | Testcontainers modules | `just testcontainers` | The Go, Python and Node modules start the image from `just image`, pass their own lint, and drive it with real clients; each module's `testcontainers/<language>/run.sh` runs one |
+
+The fuzz targets, each run with the command in the table under its own name and package; no recipe and no CI job fuzzes, so run the targets of a package after changing it:
+
+| Package | Targets |
+|---|---|
+| `./internal/service/sfn/asl` | `FuzzParse` (the definition parser), `FuzzRun` (a definition, an input and scripted Lambda answers, run to an outcome and across saves and loads), `FuzzMachines` (the same over generated state machines) |
+| `./internal/service/sfn/asl/jsonpath` | `FuzzParse`, `FuzzEval`, `FuzzPlace` |
+| `./internal/service/sfn/asl/intrinsic` | `FuzzParse`, `FuzzEval` |
+| `./internal/protocol/cbor` | `FuzzDecode` |
+
+Under `-fuzz` an ASL run goes on to the 25,000-event history limit; in `just test` a run that loops is left after 200 steps, so the seeds stay fast. A failing input is written to the package's `testdata/fuzz/<target>/`. Do not commit that file: make the input a named test beside the fix, with the expectation AWS's behaviour gives it, and delete the file. When the fix is not yours to make, report the input instead, and keep the target fuzzing by leaving such inputs out under a `Known defect, reported and not fixed here` comment.
 
 When a fix makes a protocol compliance case pass, record it with `just protocoltest-baseline`. A case understudy cannot pass yet goes in `internal/protocoltest/skips.json` with its reason; the ratchet fails if a passing case regresses or the baseline would shrink.
 
