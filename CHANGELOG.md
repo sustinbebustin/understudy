@@ -4,6 +4,10 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Fixed
+
+- CloudWatch Logs `PutLogEvents` no longer copies the stream's whole history when its batch sorts after the stream's newest event, as an agent's next batch does, so a put costs the same on a stream of 100,000 events as on an empty one and filling a stream is linear. Function logs, which Lambda delivers the same way, gain as much. A batch holding an event older than the stream's newest is still merged by copying the stream. What the service answers is unchanged.
+
 ## [0.2.1] - 2026-12-24
 
 ### Added
