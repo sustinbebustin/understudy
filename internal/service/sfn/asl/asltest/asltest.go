@@ -13,6 +13,8 @@ package asltest
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -217,16 +219,16 @@ func pair(definitions, inputs []string) []Seed {
 // sliceStep matches a slice with a step: [start:end:step].
 var sliceStep = regexp.MustCompile(`\[-?\d*:-?\d*:(\d+)\]`)
 
-// HugeSliceStep reports whether text, a path, an intrinsic call or a whole
-// definition, holds a slice whose positive step is within reach of the
-// largest int.
+// HugeSliceStep reports whether text, a path or an intrinsic call as the
+// path parser reads it, holds a slice whose positive step is within reach
+// of the largest int.
 //
 // Known defect, reported and not fixed here: such a step overflows the
 // index the slice walks an array by, which then reads the array below zero
 // and panics (jsonpath, slice.positions), so $[1::9223372036854775807] on a
 // two-element array panics. The fuzz targets stay clear of these steps so
-// that they search for anything else; delete this function and its callers
-// with the fix.
+// that they search for anything else; delete this function,
+// HugeSliceStepIn and their callers with the fix.
 func HugeSliceStep(text string) bool {
 	for _, m := range sliceStep.FindAllStringSubmatch(text, -1) {
 		step, err := strconv.ParseUint(m[1], 10, 64)
@@ -235,4 +237,26 @@ func HugeSliceStep(text string) bool {
 		}
 	}
 	return false
+}
+
+// HugeSliceStepIn reports whether a string anywhere in definition, the
+// JSON text of a state machine, is a HugeSliceStep. It reads the strings as
+// JSON decodes them, keys and repeated members included, so a step written
+// with an escape (\u0039 for 9) counts; text it cannot read as JSON counts
+// too.
+func HugeSliceStepIn(definition string) bool {
+	d := json.NewDecoder(strings.NewReader(definition))
+	d.UseNumber()
+	for {
+		token, err := d.Token()
+		if errors.Is(err, io.EOF) {
+			return false
+		}
+		if err != nil {
+			return true
+		}
+		if s, ok := token.(string); ok && HugeSliceStep(s) {
+			return true
+		}
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -242,38 +243,116 @@ func globModel(pieces []rune, stars []bool, s []rune) bool {
 	return len(s) > 0 && s[0] == pieces[0] && globModel(pieces[1:], stars[1:], s[1:])
 }
 
+// drawPattern draws a StringMatches pattern of literals, stars and the two
+// escapes, \* for a star and \\ for a backslash (stepfunctions-asl.md 6.3),
+// as text and as globModel's pieces.
+//
+// Half the patterns put the same letters before their first star and after
+// their last, as a*a does: a string can then start and end as the pattern
+// asks and be too short to do both (overlapped).
+func drawPattern(t *rapid.T) (pattern string, pieces []rune, stars []bool) {
+	var b strings.Builder
+	star := func() {
+		b.WriteString("*")
+		pieces, stars = append(pieces, '*'), append(stars, true)
+	}
+	letters := func(s string) {
+		b.WriteString(s)
+		for _, r := range s {
+			pieces, stars = append(pieces, r), append(stars, false)
+		}
+	}
+	frame := ""
+	if rapid.Bool().Draw(t, "framed") {
+		frame = rapid.StringOfN(rapid.SampledFrom([]rune("ab")), 1, 2, -1).Draw(t, "frame")
+		letters(frame)
+		star()
+	}
+	for i := range rapid.IntRange(0, 7).Draw(t, "pieces") {
+		switch rapid.IntRange(0, 4).Draw(t, fmt.Sprintf("piece%d", i)) {
+		case 0:
+			star()
+		case 1:
+			b.WriteString(`\*`)
+			pieces, stars = append(pieces, '*'), append(stars, false)
+		case 2:
+			b.WriteString(`\\`)
+			pieces, stars = append(pieces, '\\'), append(stars, false)
+		default:
+			letters(string(rapid.SampledFrom([]rune("aaabé")).Draw(t, fmt.Sprintf("literal%d", i))))
+		}
+	}
+	if frame != "" {
+		star()
+		letters(frame)
+	}
+	return b.String(), pieces, stars
+}
+
+// overlapped is the shortest string that starts with the text before a
+// pattern's first star and ends with the text after its last. Where the one
+// ends as the other begins they share those characters, and the string is
+// shorter than the two together: "a" for a*a, which a*a does not match.
+func overlapped(pieces []rune, stars []bool) string {
+	first := slices.Index(stars, true)
+	if first < 0 {
+		return string(pieces)
+	}
+	last := len(stars) - 1
+	for !stars[last] {
+		last--
+	}
+	head, tail := pieces[:first], pieces[last+1:]
+	for shared := min(len(head), len(tail)); shared > 0; shared-- {
+		if slices.Equal(head[len(head)-shared:], tail[:shared]) {
+			return string(head) + string(tail[shared:])
+		}
+	}
+	return string(head) + string(tail)
+}
+
+// drawSubject draws a string to test against a pattern's pieces. Three
+// times in five it is one the pattern matches, each star standing for a run
+// that is empty half the time; otherwise that string with one character
+// taken out or put in, or the pattern's ends overlapped. Both verdicts are
+// then common.
+func drawSubject(t *rapid.T, pieces []rune, stars []bool) string {
+	alphabet := rapid.SampledFrom([]rune(`aab*\`))
+	var s []rune
+	for i, piece := range pieces {
+		if !stars[i] {
+			s = append(s, piece)
+			continue
+		}
+		if rapid.Bool().Draw(t, fmt.Sprintf("filled%d", i)) {
+			s = append(s, []rune(rapid.StringOfN(alphabet, 1, 3, -1).Draw(t, fmt.Sprintf("run%d", i)))...)
+		}
+	}
+	switch change := rapid.IntRange(0, 4).Draw(t, "change"); {
+	case change == 0 && len(s) > 0:
+		at := rapid.IntRange(0, len(s)-1).Draw(t, "takeOut")
+		s = slices.Delete(s, at, at+1)
+	case change == 1:
+		s = slices.Insert(s, rapid.IntRange(0, len(s)).Draw(t, "putIn"), alphabet.Draw(t, "extra"))
+	case change == 2:
+		return overlapped(pieces, stars)
+	}
+	return string(s)
+}
+
 // StringMatches agrees with the model for every pattern of literals, stars
 // and the two escapes, \* for a star and \\ for a backslash
 // (stepfunctions-asl.md 6.3).
 func TestStringMatchesAgreesWithTheModel(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
-		var pattern strings.Builder
-		var pieces []rune
-		var stars []bool
-		for i := range rapid.IntRange(0, 7).Draw(t, "pieces") {
-			switch rapid.IntRange(0, 4).Draw(t, fmt.Sprintf("piece%d", i)) {
-			case 0:
-				pattern.WriteString("*")
-				pieces, stars = append(pieces, '*'), append(stars, true)
-			case 1:
-				pattern.WriteString(`\*`)
-				pieces, stars = append(pieces, '*'), append(stars, false)
-			case 2:
-				pattern.WriteString(`\\`)
-				pieces, stars = append(pieces, '\\'), append(stars, false)
-			default:
-				r := rapid.SampledFrom([]rune("abé")).Draw(t, fmt.Sprintf("literal%d", i))
-				pattern.WriteRune(r)
-				pieces, stars = append(pieces, r), append(stars, false)
-			}
-		}
-		s := rapid.StringOfN(rapid.SampledFrom([]rune(`abé*\`)), 0, 8, -1).Draw(t, "s")
-		rule := fmt.Sprintf(`{"Variable":"$.v","StringMatches":%s,"Next":"Yes"}`, encode(document.String(pattern.String())))
+		pattern, pieces, stars := drawPattern(t)
+		s := drawSubject(t, pieces, stars)
+		rule := fmt.Sprintf(`{"Variable":"$.v","StringMatches":%s,"Next":"Yes"}`, encode(document.String(pattern)))
 		d := newDriver(t, fmt.Sprintf(choiceMachine, rule), rules())
 		d.start(encode(document.Map{{Key: "v", Value: document.String(s)}}))
 		want := map[bool]document.Value{true: document.String("yes"), false: document.String("no")}[globModel(pieces, stars, []rune(s))]
 		if got, ok := d.runToEnd(20).(asl.Succeeded); !ok || !equal(got.Output, want) {
-			t.Fatalf("pattern %q on %q chose %s, want %s", pattern.String(), s, encode(got.Output), encode(want))
+			t.Fatalf("pattern %q on %q chose %s, want %s", pattern, s, encode(got.Output), encode(want))
 		}
 	})
 }
@@ -677,6 +756,8 @@ func anyState(t *rapid.T, label, name, next string, others []string, depth int) 
 			``, `"Retry":[{"ErrorEquals":["E"],"IntervalSeconds":0,"MaxAttempts":2}],`,
 			`"Retry":[{"ErrorEquals":["States.TaskFailed"],"MaxAttempts":1,"BackoffRate":1.5,"JitterStrategy":"FULL"},{"ErrorEquals":["States.ALL"],"MaxAttempts":0}],`,
 			`"Retry":[{"ErrorEquals":["States.Timeout"],"IntervalSeconds":3,"MaxDelaySeconds":1}],`,
+			// Retries whose delays tell one FULL jitter draw from the next.
+			`"Retry":[{"ErrorEquals":["States.ALL"],"IntervalSeconds":1000,"MaxAttempts":3,"BackoffRate":1.0,"JitterStrategy":"FULL"}],`,
 		}).Draw(t, label+"retry")
 		catch := ""
 		if rapid.Bool().Draw(t, label+"catch") {
@@ -685,29 +766,45 @@ func anyState(t *rapid.T, label, name, next string, others []string, depth int) 
 				rapid.SampledFrom([]string{`"$.error"`, `null`, `"$"`, `"$.k.deep"`}).Draw(t, label+"catchPath"), target("catchNext"))
 		}
 		timeout := rapid.SampledFrom([]string{``, `"TimeoutSeconds":2,`, `"TimeoutSecondsPath":"$.k",`}).Draw(t, label+"timeout")
-		return fmt.Sprintf(`{"Type":"Task","Resource":%q,%s%s%s"ResultPath":%s,"Next":%q}`, functionArn, retry, catch, timeout,
+		// A result that shows when the state was entered and how often it
+		// was retried.
+		selector := rapid.SampledFrom([]string{
+			``, `"ResultSelector":{"at.$":"$$.State.EnteredTime","tries.$":"$$.State.RetryCount","items.$":"$.items"},`,
+		}).Draw(t, label+"resultSelector")
+		return fmt.Sprintf(`{"Type":"Task","Resource":%q,%s%s%s%s"ResultPath":%s,"Next":%q}`, functionArn, retry, catch, timeout, selector,
 			rapid.SampledFrom([]string{`"$.o"`, `null`, `"$"`}).Draw(t, label+"resultPath"), next)
 	case 6:
 		branches := make([]string, rapid.IntRange(1, 2).Draw(t, label+"branches"))
 		for b := range branches {
 			branches[b] = scopeOf(t, fmt.Sprintf("%s.b%d", label, b), fmt.Sprintf("%s_b%d_", name, b), depth-1)
 		}
-		return fmt.Sprintf(`{"Type":"Parallel","Branches":[%s],%s"ResultPath":%s,"Next":%q}`, strings.Join(branches, ","),
+		return fmt.Sprintf(`{"Type":"Parallel","Branches":[%s],%s%s"ResultPath":%s,"Next":%q}`, strings.Join(branches, ","),
 			rapid.SampledFrom([]string{
 				``, `"Retry":[{"ErrorEquals":["States.ALL"],"IntervalSeconds":0,"MaxAttempts":1}],`,
 				fmt.Sprintf(`"Catch":[{"ErrorEquals":["States.ALL"],"Next":%q}],`, next),
 			}).Draw(t, label+"handlers"),
+			runSelector(t, label),
 			rapid.SampledFrom([]string{`"$.o"`, `null`}).Draw(t, label+"resultPath"), next)
 	default:
-		return fmt.Sprintf(`{"Type":"Map","ItemsPath":%q,"MaxConcurrency":%d,"ItemProcessor":%s,%s"ResultPath":%s,"Next":%q}`,
+		return fmt.Sprintf(`{"Type":"Map","ItemsPath":%q,"MaxConcurrency":%d,"ItemProcessor":%s,%s%s"ResultPath":%s,"Next":%q}`,
 			rapid.SampledFrom([]string{"$.items", "$.items", "$.k", "$.gone"}).Draw(t, label+"items"), rapid.IntRange(0, 2).Draw(t, label+"concurrency"),
 			scopeOf(t, label+".m", name+"_m_", depth-1),
 			rapid.SampledFrom([]string{
 				``, `"ItemSelector":{"k.$":"$$.Map.Item.Index","items.$":"$.items","v.$":"$$.Map.Item.Value"},`,
 				fmt.Sprintf(`"Catch":[{"ErrorEquals":["States.ALL"],"Next":%q}],`, next),
 			}).Draw(t, label+"fields"),
+			runSelector(t, label),
 			rapid.SampledFrom([]string{`"$.o"`, `null`}).Draw(t, label+"resultPath"), next)
 	}
+}
+
+// runSelector draws the ResultSelector of a generated Parallel or Map
+// state: none, or one that shows when the state was entered beside its
+// results.
+func runSelector(t *rapid.T, label string) string {
+	return rapid.SampledFrom([]string{
+		``, `"ResultSelector":{"at.$":"$$.State.EnteredTime","k.$":"States.ArrayLength($)","results.$":"$"},`,
+	}).Draw(t, label+"resultSelector")
 }
 
 // scopeOf draws a machine, a branch or a processor: states in a chain, each
@@ -731,11 +828,9 @@ func scopeOf(t *rapid.T, label, prefix string, depth int) string {
 	return fmt.Sprintf(`{"StartAt":%q,"States":{%s}}`, names[0], strings.Join(states, ","))
 }
 
-// Every generated machine, loops, failing paths, retries, timeouts and
-// nested Parallel and Map states included, is accepted by Parse, runs to an
-// outcome with a well-formed history (checkRun), and runs the same when its
-// execution is saved and loaded part way (ADR 0009).
-func TestGeneratedMachinesRunToAnOutcome(t *testing.T) {
+// generatedMachineRuns is the property of
+// TestGeneratedMachinesRunToAnOutcome and FuzzMachines.
+func generatedMachineRuns(t *rapid.T) {
 	inputs := []string{
 		`{"k":1,"items":[1,2,3],"o":{"k":true},"s":"E2","t":"2024-01-02T03:04:07Z"}`,
 		`{"k":0,"items":[],"o":{},"s":"","t":"then"}`,
@@ -743,22 +838,234 @@ func TestGeneratedMachinesRunToAnOutcome(t *testing.T) {
 		`{"k":"1","items":[{"k":1,"items":[1]}]}`,
 		`{}`,
 	}
+	def := scopeOf(t, "machine", "", 2)
+	if rapid.Bool().Draw(t, "timeout") {
+		def = strings.Replace(def, `{"StartAt"`, fmt.Sprintf(`{"TimeoutSeconds":%d,"StartAt"`, rapid.IntRange(1, 10).Draw(t, "seconds")), 1)
+	}
+	in := rapid.SampledFrom(inputs).Draw(t, "input")
+	input := decode(t, in)
+	script := rapid.SliceOfN(rapid.Byte(), 0, 6).Draw(t, "script")
+	whole := drive(t, def, input, script, false)
+	checkRun(t, def, in, whole)
+	checkReload(t, def, input, script, whole)
+}
+
+// Every generated machine, loops, failing paths, retries, timeouts and
+// nested Parallel and Map states included, is accepted by Parse, keeps its
+// execution sound at every step (stepSound), runs to an outcome with a
+// well-formed history (checkRun), and runs the same when its execution is
+// saved and loaded on the way (checkReload). A machine that loops past
+// quickSteps steps is checked as far as that; FuzzMachines runs it on.
+func TestGeneratedMachinesRunToAnOutcome(t *testing.T) {
+	rapid.Check(t, generatedMachineRuns)
+}
+
+// parallelOfWaits is a Parallel whose branch b waits its own number of
+// seconds and then gives b.
+func parallelOfWaits(waits []int) string {
+	branches := make([]string, len(waits))
+	for b, w := range waits {
+		branches[b] = fmt.Sprintf(`{"StartAt":"W%d","States":{"W%d":{"Type":"Wait","Seconds":%d,"Next":"R%d"},"R%d":{"Type":"Pass","Result":%d,"End":true}}}`, b, b, w, b, b, b)
+	}
+	return `{"StartAt":"P","States":{"P":{"Type":"Parallel","Branches":[` + strings.Join(branches, ",") + `],"End":true}}}`
+}
+
+// A Parallel's result holds one element per branch in Branches order,
+// whatever the order the branches finish in, and the state ends when its
+// slowest branch does (stepfunctions-asl.md 9.1).
+func TestParallelResultKeepsBranchOrder(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
-		def := scopeOf(t, "machine", "", 2)
-		if rapid.Bool().Draw(t, "timeout") {
-			def = strings.Replace(def, `{"StartAt"`, fmt.Sprintf(`{"TimeoutSeconds":%d,"StartAt"`, rapid.IntRange(1, 10).Draw(t, "seconds")), 1)
+		waits := rapid.SliceOfN(rapid.IntRange(0, 4), 1, 5).Draw(t, "waits")
+		def := parallelOfWaits(waits)
+		d := newDriver(t, def, rules())
+		d.start(`{}`)
+		want := make(document.List, len(waits))
+		for b := range waits {
+			want[b] = document.Number(strconv.Itoa(b))
 		}
-		input := decode(t, rapid.SampledFrom(inputs).Draw(t, "input"))
-		script := rapid.SliceOfN(rapid.Byte(), 0, 6).Draw(t, "script")
-		whole := drive(t, def, input, script, -1)
-		if whole.abandoned {
+		if s, ok := d.runToEnd(100).(asl.Succeeded); !ok || !equal(s.Output, want) {
+			t.Fatalf("%s ended %#v, want the output %s", def, s, encode(want))
+		}
+		if got, slowest := d.event("ParallelStateExited").Timestamp.Sub(t0), time.Duration(slices.Max(waits))*time.Second; got != slowest {
+			t.Fatalf("%s left its Parallel after %v, want %v, when its slowest branch ends", def, got, slowest)
+		}
+	})
+}
+
+// mapOfWaits is a Map whose iteration i waits $.items[i] seconds and gives
+// its index and that number.
+const mapOfWaits = `{"StartAt":"M","States":{"M":{"Type":"Map","ItemsPath":"$.items","MaxConcurrency":%d,
+	"ItemSelector":{"i.$":"$$.Map.Item.Index","w.$":"$$.Map.Item.Value"},
+	"ItemProcessor":{"StartAt":"W","States":{"W":{"Type":"Wait","SecondsPath":"$.w","End":true}}},"End":true}}}`
+
+// mapSchedule is when each iteration of a Map over waits starts and ends,
+// in seconds from the Map's start, when limit may run at once: iterations
+// start in item order, the first limit at once and each later one at the
+// instant the earliest running one ends (stepfunctions-asl.md 9.2).
+func mapSchedule(waits []int, limit int) (starts, ends []int) {
+	starts, ends = make([]int, len(waits)), make([]int, len(waits))
+	var running []int
+	for i, w := range waits {
+		if len(running) == limit {
+			slices.Sort(running)
+			starts[i], running = running[0], running[1:]
+		}
+		ends[i] = starts[i] + w
+		running = append(running, ends[i])
+	}
+	return starts, ends
+}
+
+// iterationTimes reads from d's history when each Map iteration wrote its
+// event of type typ, in seconds from t0, by the index in its details.
+func iterationTimes(t *rapid.T, d *driver, typ string, n int) []int {
+	times := make([]int, n)
+	seen := 0
+	for _, e := range d.events(typ) {
+		v, _ := detail(e, "index")
+		index, err := strconv.Atoi(strings.Trim(encode(v), `"`))
+		if err != nil || index < 0 || index >= n {
+			t.Fatalf("%s has the details %s, want an index below %d", typ, encode(e.Details), n)
+		}
+		times[index] = int(e.Timestamp.Sub(t0) / time.Second)
+		seen++
+	}
+	if seen != n {
+		t.Fatalf("the history has %d %s events, want %d:\n%s", seen, typ, n, d.shape())
+	}
+	return times
+}
+
+// An inline Map gives each iteration its item and index, runs at most
+// MaxConcurrency at once (0 for the 40 Inline mode allows), starting the
+// next waiting item the instant one ends, and returns the outputs in item
+// order whatever the finishing order (stepfunctions-asl.md 9.2).
+func TestMapRunsItemsInOrderWithinMaxConcurrency(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		waits := rapid.SliceOfN(rapid.IntRange(0, 4), 0, 7).Draw(t, "waits")
+		concurrency := rapid.IntRange(0, 8).Draw(t, "maxConcurrency")
+		limit := concurrency
+		if limit == 0 {
+			limit = 40
+		}
+		items, want := make(document.List, len(waits)), make(document.List, len(waits))
+		for i, w := range waits {
+			items[i] = document.Number(strconv.Itoa(w))
+			want[i] = document.Map{{Key: "i", Value: document.Number(strconv.Itoa(i))}, {Key: "w", Value: items[i]}}
+		}
+		def := fmt.Sprintf(mapOfWaits, concurrency)
+		d := newDriver(t, def, rules())
+		d.start(encode(document.Map{{Key: "items", Value: items}}))
+		if s, ok := d.runToEnd(100).(asl.Succeeded); !ok || !equal(s.Output, want) {
+			t.Fatalf("%s over %s ended %#v, want the output %s", def, encode(items), s, encode(want))
+		}
+		starts, ends := mapSchedule(waits, limit)
+		if got := iterationTimes(t, d, "MapIterationStarted", len(waits)); !slices.Equal(got, starts) {
+			t.Fatalf("%s over %s started its iterations at %v s, want %v s", def, encode(items), got, starts)
+		}
+		if got := iterationTimes(t, d, "MapIterationSucceeded", len(waits)); !slices.Equal(got, ends) {
+			t.Fatalf("%s over %s ended its iterations at %v s, want %v s", def, encode(items), got, ends)
+		}
+	})
+}
+
+// errorLists draws the ErrorEquals lists of a state's retriers or
+// catchers: one or two names each, and now and then States.ALL, alone in
+// the last (stepfunctions-asl.md 8.1).
+func errorLists(t *rapid.T, label string) [][]string {
+	names := rapid.SampledFrom([]string{"E", "F", "States.TaskFailed", "States.Timeout"})
+	lists := rapid.SliceOfN(rapid.SliceOfNDistinct(names, 1, 2, rapid.ID[string]), 0, 3).Draw(t, label)
+	if rapid.Bool().Draw(t, label+"All") {
+		lists = append(lists, []string{"States.ALL"})
+	}
+	return lists
+}
+
+// firstNaming is the index of the first list that names the error name, -1
+// when none does: its own name, States.ALL for any error, States.TaskFailed
+// for any but States.Timeout (stepfunctions-asl.md 8.1, 8.2).
+func firstNaming(lists [][]string, name string) int {
+	return slices.IndexFunc(lists, func(list []string) bool {
+		return slices.Contains(list, name) || slices.Contains(list, "States.ALL") ||
+			(slices.Contains(list, "States.TaskFailed") && name != "States.Timeout")
+	})
+}
+
+// quoted writes names as the elements of a JSON array.
+func quoted(names []string) string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = strconv.Quote(n)
+	}
+	return strings.Join(out, ",")
+}
+
+// handledTask draws a Task with a 5 s timeout whose retrier i waits
+// 10*(i+1) s, so a delay tells which retrier ran, and whose catcher j goes
+// to a Pass state that gives j. It returns the definition, the retriers'
+// and catchers' ErrorEquals lists and the retriers' MaxAttempts.
+func handledTask(t *rapid.T) (def string, retried, caught [][]string, attempts []int) {
+	retried, caught = errorLists(t, "retriers"), errorLists(t, "catchers")
+	retriers, catchers := make([]string, len(retried)), make([]string, len(caught))
+	states := ""
+	attempts = make([]int, len(retried))
+	for i, names := range retried {
+		attempts[i] = rapid.IntRange(0, 2).Draw(t, fmt.Sprintf("maxAttempts%d", i))
+		retriers[i] = fmt.Sprintf(`{"ErrorEquals":[%s],"IntervalSeconds":%d,"MaxAttempts":%d,"BackoffRate":1.0}`, quoted(names), 10*(i+1), attempts[i])
+	}
+	var statesSb974 strings.Builder
+	for j, names := range caught {
+		catchers[j] = fmt.Sprintf(`{"ErrorEquals":[%s],"Next":"C%d"}`, quoted(names), j)
+		fmt.Fprintf(&statesSb974, `,"C%d":{"Type":"Pass","Result":%d,"End":true}`, j, j)
+	}
+	states += statesSb974.String()
+	def = fmt.Sprintf(`{"StartAt":"T","States":{"T":{"Type":"Task","Resource":%q,"TimeoutSeconds":5,"Retry":[%s],"Catch":[%s],"End":true}%s}}`,
+		functionArn, strings.Join(retriers, ","), strings.Join(catchers, ","), states)
+	return def, retried, caught, attempts
+}
+
+// A Task whose function fails the same way every time is retried by the
+// first retrier naming the error, MaxAttempts times at that retrier's
+// interval, and no later retrier takes over when its attempts run out; the
+// error then goes to the first catcher naming it, or fails the execution
+// (stepfunctions-asl.md 8.1, 8.2, 8.4).
+func TestFirstRetrierAndCatcherNamingTheErrorApply(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		def, retried, caught, attempts := handledTask(t)
+		name := rapid.SampledFrom([]string{"E", "F", "G", "States.Timeout"}).Draw(t, "error")
+		d := newDriver(t, def, rules())
+		// A task that gets no answer times out after its 5 s.
+		lasts := 5 * time.Second
+		d.answer = func(asl.InvokeLambda, time.Time) asl.Event { return nil }
+		if name != "States.Timeout" {
+			lasts = 0
+			d.answer = func(inv asl.InvokeLambda, at time.Time) asl.Event {
+				return asl.LambdaFailed{At: at, Task: inv.Task, Err: asl.StateError{Name: name, Cause: "always"}}
+			}
+		}
+		d.start(`{}`)
+		outcome := d.runToEnd(100)
+		retries, wait := 0, time.Duration(0)
+		if r := firstNaming(retried, name); r >= 0 {
+			retries, wait = attempts[r], time.Duration(10*(r+1))*time.Second
+		}
+		if len(d.invokes) != retries+1 {
+			t.Fatalf("%s failing with %s invoked its function %d times, want %d", def, name, len(d.invokes), retries+1)
+		}
+		for k := 1; k <= retries; k++ {
+			if got := d.invokes[k].Sub(d.invokes[k-1]); got != lasts+wait {
+				t.Fatalf("%s failing with %s made retry %d after %v, want %v", def, name, k, got, lasts+wait)
+			}
+		}
+		c := firstNaming(caught, name)
+		if c < 0 {
+			if f, ok := outcome.(asl.Failed); !ok || f.Error != name {
+				t.Fatalf("%s failing with %s ended %#v, want it failed with that error: no catcher names it", def, name, outcome)
+			}
 			return
 		}
-		checkRun(t, def, whole)
-		reloadAt := rapid.IntRange(0, 30).Draw(t, "reloadAt")
-		reloaded := drive(t, def, input, script, reloadAt)
-		if got, want := fingerprint(reloaded.d.history), fingerprint(whole.d.history); got != want {
-			t.Fatalf("saving and loading the execution of %s before step %d changed its history:\n%s\nwant\n%s", def, reloadAt, got, want)
+		if s, ok := outcome.(asl.Succeeded); !ok || !equal(s.Output, document.Number(strconv.Itoa(c))) {
+			t.Fatalf("%s failing with %s ended %#v, want the output of catcher %d", def, name, outcome, c)
 		}
 	})
 }
