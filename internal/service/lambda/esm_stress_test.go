@@ -1,6 +1,7 @@
 package lambda_test
 
 import (
+	"bytes"
 	"slices"
 	"strconv"
 	"sync"
@@ -9,59 +10,103 @@ import (
 
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/api/sqsapi"
+	"github.com/sustinbebustin/understudy/internal/journal"
 )
 
+// givenBack counts the times a poller released the pins of a batch it held
+// without invoking it (giveBack): its HoldVisibility calls in RELEASE mode.
+// A batch whose invocation succeeded is deleted, which needs no release.
+func givenBack(h *execHarness) int {
+	calls := esmCalls(h, sqsapi.OpHoldVisibility.Descriptor().ID)
+	n := 0
+	for i := range calls {
+		if call, ok := calls[i].Detail.(journal.APICall); ok && bytes.Contains(call.Input.JSON(), []byte(`"`+sqsapi.HoldVisibilityModeRelease+`"`)) {
+			n++
+		}
+	}
+	return n
+}
+
 // An SQS event source mapping that is disabled, enabled and resized again
-// and again while senders fill its queue loses nothing: once it is left
-// enabled the function has received every message sent, and the queue is
-// empty. The function succeeds every time, so each invoked batch is
-// deleted; a batch a disable made the poller give back returns to the
-// queue and is invoked later. Lambda delivers at least once
-// (lambda-events.md 3), so a message may reach the function again; none
-// may be invented.
+// and again while senders fill its queue loses nothing. A round is a burst
+// of sends and one update, then a second of emulator time, half the
+// batching window, so batches wait in their window across rounds. A
+// disable that finds a batch held has the poller give it back to the queue
+// for a later invocation, not delete it. Once the mapping is left enabled the
+// function has received every message sent, and the queue is empty. The
+// function succeeds every time, so each invoked batch is deleted. Lambda
+// delivers at least once (lambda-events.md 3), so a message may reach the
+// function again; none may be invented.
+//
+// The races between a step and an update that re-enables the mapping or
+// asks for another step have windows a few instructions wide, which this
+// schedule does not reach: TestESMReenabledDuringDisablingStepKeepsPolling
+// and TestStepEndFollowsARequestMadeWhileItRan hold them open.
 func TestStressSQSMappingKeepsEveryMessageWhileItChurns(t *testing.T) {
-	const senders, perSender, updates = 6, 40, 60
+	const cycles, senders, perRound, batchSize = 6, 4, 3, 10
 	rec := &recorder{}
 	runESM(t, rec, func(h *execHarness) {
 		url, arn := h.queue("orders", map[sqsapi.QueueAttributeName]string{sqsapi.QueueAttributeNameVisibilityTimeout: "30"})
-		m := h.mapQueue(arn, lambdaapi.CreateEventSourceMappingInput{BatchSize: new(int32(10))})
+		m := h.mapQueue(arn, lambdaapi.CreateEventSourceMappingInput{BatchSize: new(int32(batchSize)), MaximumBatchingWindowInSeconds: new(int32(2))})
 		h.quiesce()
-		// update changes the mapping; a mapping still in a transition
-		// refuses it with ResourceInUseException.
-		update := func(in *lambdaapi.UpdateEventSourceMappingInput) bool {
+		update := func(in *lambdaapi.UpdateEventSourceMappingInput) {
 			in.UUID = *m.UUID
-			_, err := h.Invoke(h.Context(), lambdaapi.OpUpdateEventSourceMapping, in)
-			if err != nil && err.ID.Shape != lambdaapi.IdentityResourceInUseException().Shape {
+			if _, err := h.Invoke(h.Context(), lambdaapi.OpUpdateEventSourceMapping, in); err != nil {
 				h.Errorf("UpdateEventSourceMapping = %s: %s", err.ID.JSONType, err.Message)
 			}
-			return err == nil
 		}
-		var wg sync.WaitGroup
-		for s := range senders {
-			wg.Go(func() {
-				for i := range perSender {
-					in := &sqsapi.SendMessageInput{QueueUrl: url, MessageBody: strconv.Itoa(s) + "-" + strconv.Itoa(i)}
-					if _, err := h.Invoke(h.Context(), sqsapi.OpSendMessage, in); err != nil {
-						h.Errorf("SendMessage = %s: %s", err.ID.JSONType, err.Message)
+		body := func(round, s, i int) string {
+			return strconv.Itoa(round) + "-" + strconv.Itoa(s) + "-" + strconv.Itoa(i)
+		}
+		// round sends a burst from every sender while change, when not nil,
+		// updates the mapping, then lets a second pass.
+		round := func(n int, change *lambdaapi.UpdateEventSourceMappingInput) {
+			var wg sync.WaitGroup
+			for s := range senders {
+				wg.Go(func() {
+					for i := range perRound {
+						in := &sqsapi.SendMessageInput{QueueUrl: url, MessageBody: body(n, s, i)}
+						if _, err := h.Invoke(h.Context(), sqsapi.OpSendMessage, in); err != nil {
+							h.Errorf("SendMessage = %s: %s", err.ID.JSONType, err.Message)
+						}
 					}
+				})
+			}
+			if change != nil {
+				wg.Go(func() { update(change) })
+			}
+			wg.Wait()
+			h.quiesce()
+			h.advancePolled(time.Second)
+		}
+		for c := range cycles {
+			// A batch size the burst overfills several times, so the poller
+			// invokes while the senders run.
+			round(4*c, &lambdaapi.UpdateEventSourceMappingInput{BatchSize: new(int32(1 + c%5))})
+			// The full size again, set before the burst: of its messages and
+			// the few the last round left, the poller invokes one batch and
+			// holds the rest in a window that outlasts the round.
+			update(&lambdaapi.UpdateEventSourceMappingInput{BatchSize: new(int32(batchSize))})
+			round(4*c+1, nil)
+			disable := &lambdaapi.UpdateEventSourceMappingInput{Enabled: new(false)}
+			if c%2 == 0 {
+				// Every other disable comes before its round's burst, when
+				// it is sure to find that batch held; the others race the
+				// burst, which may fill the batch and have it invoked first.
+				before := givenBack(h)
+				update(disable)
+				h.quiesce()
+				if givenBack(h) == before {
+					h.Errorf("cycle %d: the disable gave no batch back; the round before should leave one held", c)
 				}
-			})
-		}
-		wg.Go(func() {
-			for i := range updates {
-				update(&lambdaapi.UpdateEventSourceMappingInput{Enabled: new(i%2 == 1), BatchSize: new(int32(1 + i%10))})
+				disable = nil
 			}
-		})
-		wg.Wait()
-		// Leave it enabled, then let what a disable gave back return.
-		for range 100 {
-			h.quiesce()
-			if update(&lambdaapi.UpdateEventSourceMappingInput{Enabled: new(true)}) {
-				break
-			}
+			round(4*c+2, disable)
+			round(4*c+3, &lambdaapi.UpdateEventSourceMappingInput{Enabled: new(true)})
 		}
+		// The last round left it enabled; what a disable gave back returns
+		// when its visibility timeout ends.
 		for range 10 {
-			h.quiesce()
 			if visible, inFlight := h.depth(url); visible+inFlight == 0 {
 				break
 			}
@@ -72,25 +117,27 @@ func TestStressSQSMappingKeepsEveryMessageWhileItChurns(t *testing.T) {
 		}
 		got := map[string]int{}
 		for _, batch := range rec.bodies() {
-			if len(batch) == 0 || len(batch) > 10 {
-				h.Errorf("an invocation carried %d records, want 1 to 10", len(batch))
+			if len(batch) == 0 || len(batch) > batchSize {
+				h.Errorf("an invocation carried %d records, want 1 to %d", len(batch), batchSize)
 			}
-			for _, body := range batch {
-				got[body]++
+			for _, b := range batch {
+				got[b]++
 			}
 		}
 		var missing []string
-		for s := range senders {
-			for i := range perSender {
-				body := strconv.Itoa(s) + "-" + strconv.Itoa(i)
-				if got[body] == 0 {
-					missing = append(missing, body)
+		for n := range 4 * cycles {
+			for s := range senders {
+				for i := range perRound {
+					b := body(n, s, i)
+					if got[b] == 0 {
+						missing = append(missing, b)
+					}
+					delete(got, b)
 				}
-				delete(got, body)
 			}
 		}
 		if len(missing) > 0 {
-			h.Errorf("the function never received %d of the %d messages sent: %v", len(missing), senders*perSender, missing)
+			h.Errorf("the function never received %d of the %d messages sent: %v", len(missing), 4*cycles*senders*perRound, missing)
 		}
 		if len(got) > 0 {
 			h.Errorf("the function received messages nobody sent: %v", slices.Sorted(func(yield func(string) bool) {
