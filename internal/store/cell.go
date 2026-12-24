@@ -37,13 +37,14 @@ func Update[S, R any](c *Cell[S], fn func(s *S) (r R, mutated bool)) R {
 }
 
 // Read runs fn under the gate's shared side and the cell mutex without
-// changing the revision. fn must not mutate the state, and R must never alias
-// S: return values or explicit clones.
+// changing the revision. fn must not change what the state holds for a
+// snapshot or a later call to observe, and R must never alias S: return
+// values or explicit clones.
 //
-// The mutex excludes every other Read and Update of the cell, so fn may
-// fill in data that is derived from the state and that no snapshot holds,
-// as S3 does with a bucket's key order. A cell that let reads run together
-// would have to build such data elsewhere.
+// fn may still fill in data that is derived from the state and that no
+// snapshot holds, as S3 does with a bucket's key order: the mutex excludes
+// every other Read and Update of the cell. A cell that let reads run
+// together would have to build such data elsewhere.
 func Read[S, R any](c *Cell[S], fn func(s *S) R) R {
 	var r R
 	locked(c.gate, &c.mu, func() { r = fn(&c.s) })
