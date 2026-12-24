@@ -24,9 +24,12 @@ func allOptions() []Options {
 // FuzzCompileMatch checks that no pattern or message panics, that a
 // rejection has a message, that every option set accepts the same patterns,
 // and that compiling again, or with blanks around the pattern, answers the
-// same. Seeds are the documented patterns, each beside
-// its own message.
+// same. Seeds are the documented patterns, each beside its own message, and
+// patterns that end inside an escape.
 func FuzzCompileMatch(f *testing.F) {
+	for _, p := range []string{`"a\`, `%a\`, `{ $.k = "a\`, `{ $.k = %a\`, `[f="a\`} {
+		f.Add(p, "a")
+	}
 	for _, v := range corpus {
 		f.Add(v.pattern, v.message())
 	}
@@ -94,11 +97,47 @@ func FuzzQuotedTerm(f *testing.F) {
 	})
 }
 
+// globRegexp writes a glob as a regular expression, the reference for
+// globMatch.
+func globRegexp(glob string) *regexp.Regexp {
+	parts := strings.Split(glob, "*")
+	for i, p := range parts {
+		parts[i] = regexp.QuoteMeta(p)
+	}
+	return regexp.MustCompile(`(?s)\A` + strings.Join(parts, `.*`) + `\z`)
+}
+
+// Every glob of up to five characters against every text of up to five: a
+// matcher that places a part wrongly fails on one of them.
+func TestGlobMatchOnEveryShortText(t *testing.T) {
+	t.Parallel()
+	// words lists every string over alphabet of at most five characters,
+	// shortest first.
+	words := func(alphabet string) []string {
+		out := []string{""}
+		for i := 0; len(out[i]) < 5; i++ {
+			for _, c := range alphabet {
+				out = append(out, out[i]+string(c))
+			}
+		}
+		return out
+	}
+	texts := words("ab")
+	for _, glob := range words("ab*") {
+		reference := globRegexp(glob)
+		for _, s := range texts {
+			if got, want := globMatch(glob, s), reference.MatchString(s); got != want {
+				t.Fatalf("globMatch(%q, %q) = %t, reference %t", glob, s, got, want)
+			}
+		}
+	}
+}
+
 // FuzzJSONString checks a quoted JSON condition, where * is the wildcard,
 // against a regular expression, and != as its complement on a member that
 // is there.
 func FuzzJSONString(f *testing.F) {
-	for _, g := range []string{"", "*", "a*", "*a", "a*b*c", "**", `a"b`, `a\b`, "\u00e9*", "10"} {
+	for _, g := range []string{"", "*", "a*", "*a", "*a*a", "a*b*c", "a*b*bc", "**", `a"b`, `a\b`, "\u00e9*", "10"} {
 		for _, s := range []string{"", "a", "abc", "aXbYc", `a"b`, `a\b`, "\u00e9t", "10"} {
 			f.Add(g, s)
 		}
@@ -111,11 +150,7 @@ func FuzzJSONString(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		parts := strings.Split(glob, "*")
-		for i, p := range parts {
-			parts[i] = regexp.QuoteMeta(p)
-		}
-		want := regexp.MustCompile(`(?s)\A` + strings.Join(parts, `.*`) + `\z`).MatchString(value)
+		want := globRegexp(glob).MatchString(value)
 		for op, holds := range map[string]bool{"=": want, "!=": !want} {
 			pattern := "{ $.k " + op + " " + quote(glob) + " }"
 			filter, compileErr := Compile(pattern)
