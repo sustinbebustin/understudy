@@ -596,6 +596,7 @@ func (p *Partitioned[K, S]) Delete(k K)              // retires the cell: Cell.R
 func (c *Cell[S]) Retired() bool                      // kernel.Write checks it inside fn and re-resolves with For, so a long poll holding a cell survives reset and load
 func (p *Partitioned[K, S]) Export(kc KeyCodec[K], version int) ([]Section, error) // one Section per non-zero cell; the per-service Export loop lives here
 func (p *Partitioned[K, S]) Import(kc KeyCodec[K], version int, ss []Section) error // refuses a mismatched version
+func (p *Partitioned[K, S]) Each(fn func(k K, s *S)) // visits every cell without the gate: how a service's Import reads what it loaded, where Read would wait for the load that holds the gate
 func (p *Partitioned[K, S]) Reset(keep func(K) bool)
 
 type Section struct{ Path string; Version int; Data []byte; Blobs []string } // Path "000000000000/us-east-1.json", relative to the service; snapshot adds and strips "services/sqs/". Blobs are sha256 hex refs the section pins

@@ -38,14 +38,10 @@ func (o *Outbox) Import(ss []store.Section) error {
 		return err
 	}
 	var last, lastOrder uint64
-	for _, scope := range e.cells.Keys(store.ScopeKeys()) {
-		cell, ok := e.cells.Lookup(scope)
-		if !ok {
-			continue
-		}
-		last = max(last, store.Read(cell, (*State).lastSeq))
-		lastOrder = max(lastOrder, store.Read(cell, (*State).lastOrder))
-	}
+	e.cells.Each(func(_ aws.Scope, st *State) {
+		last = max(last, st.lastSeq())
+		lastOrder = max(lastOrder, st.lastOrder())
+	})
 	e.k.RaiseOrder(lastOrder)
 	for {
 		cur := e.seq.Load()

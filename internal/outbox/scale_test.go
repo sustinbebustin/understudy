@@ -167,8 +167,12 @@ func TestFIFOBurstKeepsOrderAndLosesNothing(t *testing.T) {
 		pending = len(o.Resources(k.Scope))
 
 		saved = true
+		// A load resets and imports under the gate's exclusive side.
+		release := k.Kernel.Gate().Exclusive()
 		o.Reset(kernel.ResetScope{})
-		if err := o.Import(sections); err != nil {
+		err = o.Import(sections)
+		release()
+		if err != nil {
 			k.Fatal(err)
 		}
 		o.Rearm(k.Clock.Now())
