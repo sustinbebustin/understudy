@@ -40,15 +40,22 @@ type Target struct {
 	// amendment 2026-11-11). It runs on the call's goroutine and must not
 	// block. Calls the handler makes do not inherit it.
 	OnLatency func()
-	// Withdrawn, when set, is asked each time a request-phase latency hold
-	// of the call ends, before the rules after it and the handler run. True
-	// says the caller no longer wants the call, which then answers
-	// RequestAborted without reaching its handler, as a call whose client
-	// left during the hold does. The outbox uses it to stop the call of a
-	// delivery that a reset or snapshot load dropped during the hold. It
-	// runs on the call's goroutine, which holds no cell lock and no side of
-	// the gate then, so it may read a cell. Calls the handler makes do not
-	// inherit it.
+	// Withdrawn, when set, reports whether the caller no longer wants the
+	// call. It is asked each time a request-phase latency hold of the call
+	// ends, before the rules after it and the handler run, and at every
+	// Write the call makes, before the write's function runs. A withdrawn
+	// call answers RequestAborted there and changes nothing, as a call whose
+	// client left during a hold does. The outbox uses it to stop the call of
+	// a delivery that a reset or snapshot load dropped after the attempt
+	// last checked.
+	//
+	// A Write asks under the gate's shared side and the cell's lock, so a
+	// reset or load, which retire cells under the exclusive side, cannot
+	// land between the answer and the write. Withdrawn must therefore take
+	// no lock: an atomic read, such as store.Cell.Retired. A handler that
+	// writes nothing, or does its work outside a Write (a function it waits
+	// for, a request on the network), is not stopped once it has started.
+	// Calls the handler makes do not inherit it.
 	Withdrawn func() bool
 }
 

@@ -254,11 +254,12 @@ func (k *Kernel) before(ctx context.Context, c *Call, items int) (Result, *fault
 }
 
 // withdrawal is the answer of an internal call whose caller withdrew it
-// during a latency hold (Target.Withdrawn): RequestAborted, as for a client
-// that left, in words the journal reader can tell from that.
+// (Target.Withdrawn), when a latency hold ended or at a Write:
+// RequestAborted, as for a client that left, in words the journal reader
+// can tell from that.
 func withdrawal() *awserr.Error {
 	err := awserr.RequestAborted()
-	err.Message = "The caller withdrew the call during a latency hold, before it was handled."
+	err.Message = "The caller withdrew the call before it took effect."
 	return err
 }
 

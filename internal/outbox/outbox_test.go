@@ -3,6 +3,7 @@ package outbox_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -1350,6 +1351,57 @@ func TestResetDuringARequestPhaseDelayStopsTheCalls(t *testing.T) {
 		}
 		if r := o.Resources(k.Scope); len(r) != 0 {
 			k.Errorf("Resources = %v, want nothing pending after the reset", r)
+		}
+	})
+}
+
+// The attempt's check and its target's write are two steps, and a reset can
+// land between them, with the call already in its handler. The kernel asks
+// again at the handler's write, under the gate (kernel.Target.Withdrawn),
+// so the write is refused: nothing of a dropped delivery is committed after
+// the reset, in a queue created since under the same name, and no dead
+// letter follows the refusal.
+func TestResetBetweenTheCheckAndTheTargetsWriteCommitsNothing(t *testing.T) {
+	run(t, func(k *kerneltest.K, o *outbox.Outbox) {
+		release := make(chan struct{})
+		var handled, committed recorder[string]
+		// messages stands in for the target's state: SendMessage commits to
+		// it with a kernel.Write, as SQS does to a queue's cell.
+		messages := store.NewPartitioned(k.Kernel.Gate(), store.Codec{Marshal: json.Marshal, Unmarshal: json.Unmarshal}, func(aws.Scope) int { return 0 })
+		k.Stub(sqsapi.OpSendMessage, func(_ context.Context, c *kernel.Call, in *sqsapi.SendMessageInput) (*sqsapi.SendMessageOutput, *awserr.Error) {
+			queue := queueName(in.QueueUrl)
+			handled.add(queue)
+			<-release
+			if _, err := kernel.Write(c, messages, c.Scope(), func(n *int, _ clock.Instant, _ *kernel.Tx) (int, *awserr.Error) {
+				*n++
+				return *n, nil
+			}); err != nil {
+				return nil, err
+			}
+			committed.add(queue)
+			return &sqsapi.SendMessageOutput{MessageId: new("m")}, nil
+		})
+		dlq := arn("sqs", "orders-dlq")
+		req := toQueue("orders-queue", delivery.SNSManaged{})
+		req.DLQ = &dlq
+		enqueue(k, o, req, source(k))
+		synctest.Wait()
+		if got := handled.all(); !slices.Equal(got, []string{"orders-queue"}) {
+			k.Fatalf("SendMessage calls in their handler = %v, want the one to orders-queue, past the attempt's check", got)
+		}
+		o.Reset(kernel.ResetScope{})
+		close(release)
+		settled(k)
+		advance(k, time.Hour)
+
+		if got := committed.all(); len(got) != 0 {
+			k.Errorf("SendMessage calls committed after the reset = %v, want none: the reset dropped the delivery", got)
+		}
+		if got := handled.all(); !slices.Equal(got, []string{"orders-queue"}) {
+			k.Errorf("SendMessage calls = %v, want no dead letter and no retry after the refused write", got)
+		}
+		if events := deliveries(k); len(events) != 0 {
+			k.Errorf("delivery events = %+v, want none after the reset", events)
 		}
 	})
 }

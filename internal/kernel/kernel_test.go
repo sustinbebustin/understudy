@@ -534,6 +534,50 @@ func TestAWithdrawnCallLeavesItsLatencyHoldUnhandled(t *testing.T) {
 	}
 }
 
+// TestAWithdrawnCallWritesNothing: Target.Withdrawn is asked again at each
+// Write the call makes, under the gate's shared side, so a reset or
+// snapshot load cannot land between the answer and the write. A call
+// withdrawn after its handler started, as by a reset during it, changes
+// nothing and answers RequestAborted; one not withdrawn writes.
+func TestAWithdrawnCallWritesNothing(t *testing.T) {
+	for _, withdraw := range []bool{true, false} {
+		run(t, func(k *kerneltest.K) {
+			t := k.T
+			counts := cells(k)
+			withdrawn := false
+			k.Stub(sqsapi.OpSendMessage, func(_ context.Context, c *kernel.Call, _ *sqsapi.SendMessageInput) (*sqsapi.SendMessageOutput, *awserr.Error) {
+				withdrawn = withdraw
+				if _, err := kernel.Write(c, counts, c.Scope(), func(n *int, _ clock.Instant, _ *kernel.Tx) (int, *awserr.Error) {
+					*n++
+					return *n, nil
+				}); err != nil {
+					return nil, err
+				}
+				return &sqsapi.SendMessageOutput{}, nil
+			})
+			target := kernel.Target{
+				Scope: k.Scope, As: kernel.AsPlatform{Name: "sns.amazonaws.com"}, Via: ref.SNSDelivery,
+				Withdrawn: func() bool { return withdrawn },
+			}
+			parent := k.Call(sqsapi.OpListQueues.Descriptor())
+			_, ierr := kernel.Invoke(t.Context(), k.Kernel, parent, sqsapi.OpSendMessage, target, &sqsapi.SendMessageInput{QueueUrl: "u", MessageBody: "b"})
+			written := store.View(counts, k.Scope, func(n *int) int { return *n })
+			if !withdraw {
+				if ierr != nil || written != 1 {
+					t.Errorf("a call not withdrawn answered %+v and wrote %d times, want one write", ierr, written)
+				}
+				return
+			}
+			if ierr == nil || ierr.ID != awserr.RequestAborted().ID || !strings.Contains(ierr.Message, "withdrew") {
+				t.Errorf("a call withdrawn before its write answered %+v, want RequestAborted saying its caller withdrew it", ierr)
+			}
+			if written != 0 {
+				t.Errorf("a call withdrawn before its write wrote %d times, want 0", written)
+			}
+		})
+	}
+}
+
 // TestTheCallEventKeepsTheTraceHeader: ADR 0007 journals the X-Amzn-Trace-Id
 // a request carried.
 func TestTheCallEventKeepsTheTraceHeader(t *testing.T) {

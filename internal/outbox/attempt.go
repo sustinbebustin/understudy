@@ -306,12 +306,13 @@ func (a *attempt) release() {
 // delivery that is gone or will be made again.
 //
 // The answer does not hold across the call that follows: the call takes
-// the gate itself, so the gate cannot be held over it, and a reset that
-// lands between this check and the call's handler cannot recall it. That
-// is the one call in progress of each attempt already running; the attempts
-// queued behind it are stopped here. A call a request-phase latency rule
-// holds has not reached its handler, however long the hold: the kernel asks
-// again when the hold ends (as, kernel.Target.Withdrawn).
+// the gate itself, so the gate cannot be held over it. The kernel therefore
+// asks again on the attempt's behalf (as, kernel.Target.Withdrawn): when a
+// request-phase latency rule's hold on the call ends, and at the write its
+// handler makes, under the gate, where no reset can come between the
+// answer and the write. What a reset cannot recall is a call doing its work
+// outside a write when the reset lands: a function a synchronous invoke
+// waits for, a POST to an HTTP endpoint.
 func (a *attempt) overtaken(ctx context.Context) bool {
 	return ctx.Err() != nil || a.retired()
 }
@@ -617,10 +618,11 @@ func (a *attempt) advise(ctx context.Context) {
 // EventBridge dead letter (iam-enforcement-surfaces.md 8.1), so its
 // aws:SourceAccount following the delivery's is inferred. A request-phase
 // latency on any of these calls, the dead letter's included, hands the
-// sequencer on (sequencer), and when the hold ends the call is withdrawn
-// if a reset or load retired the attempt's cell meanwhile (retired): held
-// before its handler, it has not reached the target, and the attempt
-// records no outcome for the answer it gets (finish).
+// sequencer on (sequencer). Every call is withdrawn once a reset or load
+// has retired the attempt's cell (kernel.Target.Withdrawn): the kernel
+// asks when such a hold ends and again at the handler's write, under the
+// gate, so the target commits nothing for a delivery that is gone, and
+// the attempt records no outcome for the answer it gets (finish).
 func (a *attempt) as(scope aws.Scope) kernel.Target {
 	req := a.entry.Request
 	var as kernel.PrincipalMode = kernel.AsService{Name: servicePrincipal(req.Mechanism), Source: req.Source, SourceAccount: req.SourceAccount}
@@ -639,7 +641,8 @@ func (a *attempt) as(scope aws.Scope) kernel.Target {
 		At:        a.due,
 		Resume:    a.entry.Cause,
 		OnLatency: a.onLatency,
-		Withdrawn: a.retired,
+		// The atomic flag, not retired: the kernel asks under the gate.
+		Withdrawn: a.cell.Retired,
 	}
 }
 
