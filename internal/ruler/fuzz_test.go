@@ -3,7 +3,11 @@ package ruler
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
+	"math"
 	"math/big"
+	"math/rand/v2"
 	"regexp"
 	"slices"
 	"strings"
@@ -61,8 +65,52 @@ func FuzzCompileMatch(f *testing.F) {
 	})
 }
 
+// jsonTokens reads one JSON text with encoding/json, the reference for the
+// package's own lexer. A number is held as reserialize must keep it: an
+// integer as its digits, any other as its float64, and one beyond binary64
+// as the string Jackson writes for it.
+func jsonTokens(t *testing.T, src []byte) []json.Token {
+	t.Helper()
+	d := json.NewDecoder(bytes.NewReader(src))
+	d.UseNumber()
+	var out []json.Token
+	for {
+		tok, err := d.Token()
+		if errors.Is(err, io.EOF) {
+			return out
+		}
+		if err != nil {
+			t.Fatalf("encoding/json reads %q: %v", src, err)
+		}
+		if n, ok := tok.(json.Number); ok {
+			tok = numberToken(t, n)
+		}
+		out = append(out, tok)
+	}
+}
+
+func numberToken(t *testing.T, n json.Number) json.Token {
+	t.Helper()
+	if !strings.ContainsAny(n.String(), ".eE") {
+		if n == "-0" {
+			return json.Number("0")
+		}
+		return n
+	}
+	v, err := n.Float64()
+	switch {
+	case math.IsInf(v, 1):
+		return "Infinity"
+	case math.IsInf(v, -1):
+		return "-Infinity"
+	case err != nil:
+		t.Fatalf("encoding/json reads %q as a number: %v", n, err)
+	}
+	return v
+}
+
 // FuzzReserialize checks the one printer the package has: the text it
-// writes parses again and prints as itself.
+// writes parses again, holds the tokens of its source, and prints as itself.
 func FuzzReserialize(f *testing.F) {
 	for _, c := range diffCases() {
 		f.Add([]byte(c.pattern))
@@ -70,6 +118,7 @@ func FuzzReserialize(f *testing.F) {
 	for _, n := range slices.Concat(comparableNumbers, incomparableNumbers) {
 		f.Add([]byte(`{"n":[` + n + `]}`))
 	}
+	f.Add([]byte(`{"n":[-1.5,-1e-7,-2.5e10,-0.0,-1e309]}`))
 	f.Fuzz(func(t *testing.T, src []byte) {
 		// SyntaxError allows a sequence of values, and a policy is one.
 		if _, malformed := SyntaxError(src); malformed || !json.Valid(src) {
@@ -78,6 +127,9 @@ func FuzzReserialize(f *testing.F) {
 		once := reserialize(src)
 		if message, malformed := SyntaxError(once); malformed {
 			t.Fatalf("reserialize(%q) = %q, which is not JSON: %s", src, once, message)
+		}
+		if got, want := jsonTokens(t, once), jsonTokens(t, src); !slices.Equal(got, want) {
+			t.Fatalf("reserialize(%q) = %q, whose tokens are %v, want %v", src, once, got, want)
 		}
 		if twice := reserialize(once); !bytes.Equal(once, twice) {
 			t.Fatalf("reserialize(%q) = %q, then %q", src, once, twice)
@@ -109,6 +161,10 @@ func FuzzNumericComparison(f *testing.F) {
 		f.Add(a, all[(i+1)%len(all)])
 		f.Add(a, a)
 	}
+	// 2^53 and 2^53+1 share a float64.
+	f.Add("9007199254740992", "9007199254740993")
+	f.Add("9007199254740993", "9007199254740992")
+	f.Add("10000000000000000", "10000000000000001")
 	holds := map[string]func(cmp int) bool{
 		"=": func(c int) bool { return c == 0 }, "<": func(c int) bool { return c < 0 }, "<=": func(c int) bool { return c <= 0 },
 		">": func(c int) bool { return c > 0 }, ">=": func(c int) bool { return c >= 0 },
@@ -169,8 +225,8 @@ func globRegexp(t *testing.T, pattern string) *regexp.Regexp {
 // FuzzWildcard checks wildcard matching against a regular expression, and
 // that the complexity measure of an accepted operand stays within its cap.
 func FuzzWildcard(f *testing.F) {
-	for _, p := range []string{"", "*", "a*b", "*a*a*", `a\*b`, `\\*`, "*\u00e9*", "*.png", "/Users/*/dir/doc.txt"} {
-		for _, s := range []string{"", "ab", "aab", "a*b", `\`, "x\u00e9y", "a.png", "/Users/me/dir/doc.txt"} {
+	for _, p := range []string{"", "*", "a*b", "*b", "*ab", "*a*a*", `a\*b`, `\\*`, "*\u00e9*", "*.png", "/Users/*/dir/doc.txt"} {
+		for _, s := range []string{"", "ab", "bb", "aab", "abab", "a*b", `\`, "x\u00e9y", "a.png", "/Users/me/dir/doc.txt"} {
 			f.Add(p, s)
 		}
 	}
@@ -193,9 +249,50 @@ func FuzzWildcard(f *testing.F) {
 	})
 }
 
+// Every operand of up to five characters against every value of up to five:
+// a matcher that backtracks wrongly fails on one of them.
+func TestWildcardOnEveryShortText(t *testing.T) {
+	t.Parallel()
+	// words lists every string over alphabet of at most five characters,
+	// shortest first.
+	words := func(alphabet string) []string {
+		out := []string{""}
+		for i := 0; len(out[i]) < 5; i++ {
+			for _, c := range alphabet {
+				out = append(out, out[i]+string(c))
+			}
+		}
+		return out
+	}
+	values := words("ab")
+	for _, pattern := range words("ab*") {
+		g, rejected := parseGlob(pattern)
+		if (rejected != "") != strings.Contains(pattern, "**") {
+			t.Fatalf("parseGlob(%q) = %q; only consecutive wildcards are refused here", pattern, rejected)
+		}
+		if rejected != "" {
+			continue
+		}
+		reference := globRegexp(t, pattern)
+		for _, value := range values {
+			if got, want := g.matches(value), reference.MatchString(value); got != want {
+				t.Fatalf("wildcard %q on %q = %t, reference %t", pattern, value, got, want)
+			}
+		}
+	}
+}
+
 // FuzzMatcherAlgebra lets the fuzzer drive the draws of the matcher
-// properties in algebra_test.go.
+// properties in algebra_test.go. Its seeds are random draws, long enough
+// for the longest property to finish.
 func FuzzMatcherAlgebra(f *testing.F) {
+	for seed := range byte(32) {
+		draws := make([]byte, 4096)
+		if _, err := rand.NewChaCha8([32]byte{seed}).Read(draws); err != nil {
+			f.Fatal(err)
+		}
+		f.Add(draws)
+	}
 	f.Fuzz(rapid.MakeFuzz(func(t *rapid.T) {
 		properties := []func(*rapid.T){checkUnion, checkComplement, checkUnrelatedBranch, checkFromEvent}
 		rapid.SampledFrom(properties).Draw(t, "property")(t)
