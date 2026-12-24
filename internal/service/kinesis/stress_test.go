@@ -103,6 +103,12 @@ func TestStressShardsKeepEveryRecordInOrderUnderConcurrentProducers(t *testing.T
 						}
 						read[s][c] = append(read[s][c], out.Records...)
 						it = *out.NextShardIterator
+						if len(read[s][c]) > producers*perProducer {
+							// An iterator that does not advance would never
+							// reach an empty page.
+							h.Errorf("%s consumer %d read %d records, more than the %d put to the whole stream", shardID(s), c, len(read[s][c]), producers*perProducer)
+							return
+						}
 						if len(out.Records) > 0 {
 							continue
 						}
@@ -162,12 +168,16 @@ func TestStressShardsKeepEveryRecordInOrderUnderConcurrentProducers(t *testing.T
 		if total != producers*perProducer {
 			h.Fatalf("the consumers read %d records, want the %d put", total, producers*perProducer)
 		}
+		// Every record's data differs, so each is a blob of its own.
 		if n := h.heldBlobs(); n != total {
 			h.Errorf("a snapshot holds %d records' data, want %d", n, total)
 		}
+		if n := len(h.blobs.Refs()); n != total {
+			h.Errorf("the blob store holds %d blobs, want one for each of the %d records", n, total)
+		}
 		call(h, kinesisapi.OpDeleteStream, &kinesisapi.DeleteStreamInput{StreamName: new("s")})
-		if n := h.heldBlobs(); n != 0 {
-			h.Errorf("after DeleteStream a snapshot holds %d records' data, want none", n)
+		if refs := h.blobs.Refs(); len(refs) != 0 {
+			h.Errorf("after DeleteStream the blob store still holds %d blobs, want none: the stream's records, the readers' pins and the snapshots' are all released", len(refs))
 		}
 	})
 }
