@@ -14,8 +14,9 @@ import (
 
 // stressWrite records rounds nested calls and timer events from each of
 // writers goroutines, three events a round, and returns each inner call's
-// id with its outer call's.
-func stressWrite(t *testing.T, j *Journal, writers, rounds int) map[ref.EventID]ref.EventID {
+// id with its outer call's. A writer calls pace, when it is not nil, before
+// each round.
+func stressWrite(t *testing.T, j *Journal, writers, rounds int, pace func()) map[ref.EventID]ref.EventID {
 	t.Helper()
 	var (
 		mu      sync.Mutex
@@ -25,6 +26,9 @@ func stressWrite(t *testing.T, j *Journal, writers, rounds int) map[ref.EventID]
 	for range writers {
 		wg.Go(func() {
 			for range rounds {
+				if pace != nil {
+					pace()
+				}
 				parent, err := j.Begin(callEvent(0))
 				if err != nil {
 					t.Error(err)
@@ -81,11 +85,48 @@ func follow(t *testing.T, ch <-chan Event, total uint64) (got []ref.EventID, mis
 	return got, missed
 }
 
+// resuming starts a consumer of j that reconnects again and again: the
+// returned func reads one event from a stream that is live from now, then a
+// few events per connection, each resumed after the last event read, until
+// it has total, and returns their ids. Before each connection it tells
+// want, when not nil, how many events it will have read once that
+// connection has brought its share.
+func resuming(ctx context.Context, t *testing.T, j *Journal, total uint64, want func(events uint64)) func() []ref.EventID {
+	t.Helper()
+	first, drop := context.WithCancel(ctx)
+	live := j.Stream(first, Filter{}, 0)
+	return func() []ref.EventID {
+		if want != nil {
+			want(1)
+		}
+		got, missed := follow(t, live, 1)
+		drop()
+		for chunk := uint64(1); missed == 0 && len(got) > 0 && uint64(len(got)) < total && !t.Failed(); chunk = chunk%7 + 1 {
+			n := min(chunk, total-uint64(len(got)))
+			if want != nil {
+				want(uint64(len(got)) + n)
+			}
+			conn, hangUp := context.WithCancel(ctx)
+			var part []ref.EventID
+			part, missed = follow(t, j.Stream(conn, Filter{}, got[len(got)-1]), n)
+			hangUp()
+			got = append(got, part...)
+		}
+		if missed > 0 {
+			t.Errorf("a resumed stream missed %d events after reading %d", missed, len(got))
+		}
+		return got
+	}
+}
+
 // Under concurrent writers every stream delivers the same sequence, the
 // recording order, with each event once and an inner call before the call
 // that made it; a consumer that reconnects again and again, resuming after
 // the last event it read, receives that same sequence with nothing lost
-// and nothing repeated. Queries and traces read the journal meanwhile.
+// and nothing repeated. Queries and traces read the journal meanwhile. The
+// writers run far ahead of the reconnecting consumer here, so its resumes
+// replay; TestStressResumedStreamsLoseNothingBesideWriters has them land
+// beside the writers.
 func TestStressStreamsAgreeOnRecordingOrderUnderConcurrentWriters(t *testing.T) {
 	const writers, rounds, followers = 8, 120, 4
 	const total = writers * rounds * 3
@@ -100,25 +141,8 @@ func TestStressStreamsAgreeOnRecordingOrderUnderConcurrentWriters(t *testing.T) 
 			ch := j.Stream(ctx, Filter{}, 0)
 			wg.Go(func() { seqs[f], _ = follow(t, ch, total) })
 		}
-		// The reconnecting consumer reads a few events per connection,
-		// the first one live like the others.
-		first, drop := context.WithCancel(ctx)
-		live := j.Stream(first, Filter{}, 0)
-		wg.Go(func() {
-			got, missed := follow(t, live, 1)
-			drop()
-			for chunk := uint64(1); missed == 0 && len(got) > 0 && len(got) < total; chunk = chunk%7 + 1 {
-				conn, hangUp := context.WithCancel(ctx)
-				var part []ref.EventID
-				part, missed = follow(t, j.Stream(conn, Filter{}, got[len(got)-1]), min(chunk, total-uint64(len(got))))
-				hangUp()
-				got = append(got, part...)
-			}
-			if missed > 0 {
-				t.Errorf("a resumed stream missed %d events after reading %d", missed, len(got))
-			}
-			seqs[followers] = got
-		})
+		reconnecting := resuming(ctx, t, j, total, nil)
+		wg.Go(func() { seqs[followers] = reconnecting() })
 		var writing atomic.Bool
 		writing.Store(true)
 		wg.Go(func() {
@@ -131,7 +155,7 @@ func TestStressStreamsAgreeOnRecordingOrderUnderConcurrentWriters(t *testing.T) 
 			}
 		})
 
-		parents := stressWrite(t, j, writers, rounds)
+		parents := stressWrite(t, j, writers, rounds, nil)
 		writing.Store(false)
 		wg.Wait()
 		if t.Failed() {
@@ -193,7 +217,80 @@ func TestStressSlowStreamsAccountForEveryEventInGaps(t *testing.T) {
 				}
 			})
 		}
-		stressWrite(t, j, writers, rounds)
+		stressWrite(t, j, writers, rounds, nil)
 		wg.Wait()
+	})
+}
+
+// Consumers that reconnect again and again while the writers record,
+// resuming after the last event they read, receive the recording order
+// with nothing lost and nothing repeated. The writers are paced by the
+// first consumer: they record the events a connection of its will read
+// only once it is about to connect, so each resume replays little and
+// subscribes beside the writers. An event recorded between a resume's
+// replay and its subscription would be lost there. Readers keep the
+// journal's lock busy around each connection: a resume that let go of the
+// lock between the two would then stand in line for it behind a writer.
+func TestStressResumedStreamsLoseNothingBesideWriters(t *testing.T) {
+	const writers, rounds, consumers, readers, reads = 4, 120, 3, 4, 200
+	const total = writers * rounds * 3
+	synctest.Test(t, func(t *testing.T) {
+		j := newTestJournal(t, Options{StreamBuffer: total})
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		// A credit lets a writer record one round of three events, and has
+		// each reader take the journal's lock reads times. Before each
+		// connection the first consumer grants the rounds that hold the
+		// events it will read; once it ends, the writers run free. Readers
+		// wait for a credit, not spin, so the bubble's clock can still run
+		// out a stream that stalls.
+		credits := make(chan struct{}, total)
+		busy := make(chan struct{}, readers*total)
+		defer close(busy)
+		for range readers {
+			go func() {
+				for range busy {
+					for range reads {
+						j.NextID()
+					}
+				}
+			}()
+		}
+		granted := uint64(0)
+		grant := func(events uint64) {
+			for range readers {
+				busy <- struct{}{}
+			}
+			for ; 3*granted < events; granted++ {
+				credits <- struct{}{}
+			}
+		}
+		seqs := make([][]ref.EventID, consumers+1)
+		var wg sync.WaitGroup
+		reference := j.Stream(ctx, Filter{}, 0)
+		wg.Go(func() { seqs[consumers], _ = follow(t, reference, total) })
+		for c := range consumers {
+			if c > 0 {
+				consume := resuming(ctx, t, j, total, nil)
+				wg.Go(func() { seqs[c] = consume() })
+				continue
+			}
+			consume := resuming(ctx, t, j, total, grant)
+			wg.Go(func() {
+				defer close(credits)
+				seqs[c] = consume()
+			})
+		}
+		stressWrite(t, j, writers, rounds, func() { <-credits })
+		wg.Wait()
+		if t.Failed() {
+			return
+		}
+		order := seqs[consumers]
+		for c, seq := range seqs[:consumers] {
+			if !slices.Equal(seq, order) {
+				t.Fatalf("resuming consumer %d read a different sequence than a stream that never reconnected (%d and %d events)", c, len(seq), len(order))
+			}
+		}
 	})
 }
