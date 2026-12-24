@@ -24,19 +24,19 @@ func (r RuntimeImage) Ref() string { return r.Repository + "@" + r.Digest }
 
 // RuntimeImages is the pinned table of the runtimes understudy supports
 // (lambda-api.md 4.2): each tag's multi-architecture index digest as
-// public.ecr.aws served it on 2026-11-13. scripts/repin-runtime-images
+// public.ecr.aws served it on 2026-12-24. scripts/repin-runtime-images
 // rewrites the digests and that date when a release is prepared.
 func RuntimeImages() []RuntimeImage {
 	const repo = "public.ecr.aws/lambda/"
 	return []RuntimeImage{
-		{Runtime: "provided.al2023", Repository: repo + "provided", Tag: "al2023", Digest: "sha256:75c00eca722a6a3c14ad4586777e701f2edcae65deffb86cc1edb398ac2d5ee1"},
-		{Runtime: "python3.13", Repository: repo + "python", Tag: "3.13", Digest: "sha256:6465169ec9334097b25b291e98fa704c522bd0f84622d56e43117f629cc8f5af"},
-		{Runtime: "python3.12", Repository: repo + "python", Tag: "3.12", Digest: "sha256:c453db4acf023dc6882576cc792d3f908a12d2e450580e536e3421fb24bb9e88"},
-		{Runtime: "nodejs22.x", Repository: repo + "nodejs", Tag: "22", Digest: "sha256:d95b861c8139eb5229f9703ff217e3cf0ca040430bfa090fee47fac5096a530f"},
+		{Runtime: "provided.al2023", Repository: repo + "provided", Tag: "al2023", Digest: "sha256:a1413faebf7e769ee4f70e8dbb1ba45a2902add1362b230086bb3b1a6d2821fb"},
+		{Runtime: "python3.13", Repository: repo + "python", Tag: "3.13", Digest: "sha256:52dd585ea7dcaf2f13d7fc3c8413472c9afac1747dd56177e37bdaa94852c23a"},
+		{Runtime: "python3.12", Repository: repo + "python", Tag: "3.12", Digest: "sha256:ac81fb445707cc12a7779355c6665683dbe1b52df528b67d87965cce11726fc1"},
+		{Runtime: "nodejs22.x", Repository: repo + "nodejs", Tag: "22", Digest: "sha256:18cfc8420afe1eab075764dbca56f9694fcd7ddbe717161db3ef581f65227fec"},
 		{Runtime: "nodejs20.x", Repository: repo + "nodejs", Tag: "20", Digest: "sha256:a4440274d6f0fb4e6cb92cd5f2a97254efe6612f631d9974b197ecbd4a61fcab"},
-		{Runtime: "java21", Repository: repo + "java", Tag: "21", Digest: "sha256:d0cf7e06ca58e73efe356ca97e30d1b3f45b96e945ebf6bcf6bef99a80005fff"},
-		{Runtime: "dotnet8", Repository: repo + "dotnet", Tag: "8", Digest: "sha256:66395d6489d41ba2e7e3d649183c2e31291d9212227c9f3da526cdb4993b0d9b"},
-		{Runtime: "ruby3.3", Repository: repo + "ruby", Tag: "3.3", Digest: "sha256:39e51a8c7e06f5203e0848fd46c17c1bfcc3423885a3b2624635f2f5a45e3f2a"},
+		{Runtime: "java21", Repository: repo + "java", Tag: "21", Digest: "sha256:11fbda777b26755274f32528b4a76e7c964bca43c08a0131621e70ca058c8b7b"},
+		{Runtime: "dotnet8", Repository: repo + "dotnet", Tag: "8", Digest: "sha256:e3d227d43c61349381826f0ca57f9f76fa16252542439e99dd476366ad6e7310"},
+		{Runtime: "ruby3.3", Repository: repo + "ruby", Tag: "3.3", Digest: "sha256:e7f7fe8b57c4bdc7926640398f03af5e866ab2b9eeb8ad9292dca4cd47111f75"},
 	}
 }
 
