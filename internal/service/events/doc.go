@@ -2,7 +2,9 @@
 // buses (docs/research/eventbridge-buses.md), rules with event patterns on
 // any of them and schedule expressions on the default bus, PutEvents, the
 // Lambda, SQS and SNS targets (docs/research/secrets-logs-events-alarms.md
-// 4; ARCHITECTURE.md 16) and event bus targets (eventbridge-buses.md 6.2).
+// 4; ARCHITECTURE.md 16), Step Functions state machine targets
+// (stepfunctions-api.md 10.1) and event bus targets (eventbridge-buses.md
+// 6.2).
 //
 // A rule's schedule is a timer on the emulator clock (TimerSchedule, keyed by
 // the rule ARN). Each fire sends the scheduled event, stamped with the due
@@ -97,8 +99,10 @@
 //     it leaves a seeded run's later ids where they were.
 //   - A target must be a Lambda function, SQS queue or SNS topic in the
 //     rule's region and a served account (AWS delivers to these across
-//     accounts, not regions), or an event bus in any served account and
-//     region, and must not set a parameters member understudy does not
+//     accounts, not regions), a state machine in the rule's account and
+//     region (Step Functions is not among AWS's cross-account targets,
+//     eb-service-cross-account.html), or an event bus in any served account
+//     and region, and must not set a parameters member understudy does not
 //     model (HttpParameters, KinesisParameters and the like); any other
 //     fails its PutTargets entry with NotImplemented instead of being
 //     stored and never delivered or acted on.
@@ -114,6 +118,18 @@
 //     is delivered as a session of that role, which under iam.enforce must
 //     trust events.amazonaws.com and be allowed events:PutEvents on the bus
 //     (iam-enforcement-surfaces.md 8.4).
+//   - A state machine target starts one execution per matched event or
+//     fire, as an events-to-states delivery run as a session of its RoleArn,
+//     which under iam.enforce must trust events.amazonaws.com and be allowed
+//     states:StartExecution. The execution is named
+//     <event id>_<uuid-shaped id> (sfn.events.target-execution-name) and
+//     its input is the target's payload, by default the whole event (SFN-09;
+//     stepfunctions-api.md 10.1). A target without a RoleArn refuses the
+//     whole call, as AWS does (SFN-09). Inferred, since no recording shows
+//     them: a retry names the same execution, a put without a RoleArn on a
+//     target with the same Id and Arn keeps its stored role, PutTargets does
+//     not look the state machine up, and an event for a missing one is
+//     dead-lettered with ERROR_CODE NO_RESOURCE.
 //   - An event that arrived through an event bus target matches the
 //     receiving bus's rules as usual and reaches their other targets, but
 //     no bus target: each is journaled as a dropped delivery and not

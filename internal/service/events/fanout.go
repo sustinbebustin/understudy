@@ -22,8 +22,8 @@ import (
 )
 
 // deliveryTarget is a target ARN understudy delivers to, parsed: a Lambda
-// function, an SQS queue, an SNS topic or an event bus. Each kind fixes its
-// mechanism.
+// function, an SQS queue, an SNS topic, a Step Functions state machine or an
+// event bus. Each kind fixes its mechanism.
 type deliveryTarget interface {
 	arn() aws.ARN
 	// mechanism is how the outbox delivers to the target.
@@ -37,21 +37,26 @@ type deliveryTarget interface {
 }
 
 // payloadTarget is a deliveryTarget that receives the payload the stored
-// target's input shapes from the event: a function, a queue or a topic. An
-// event bus receives the event itself (fanOut.forward).
+// target's input shapes from the event: a function, a queue, a topic or a
+// state machine. An event bus receives the event itself (fanOut.forward).
 type payloadTarget interface {
 	deliveryTarget
 	// receiver is the delivery of body, the payload for event ev, to the
-	// target for stored target t. An error is a target parameter ev
-	// cannot fill, and the target receives nothing.
-	receiver(body []byte, t *Target, ev envelope.Event) (delivery.Target, error)
+	// target for stored target t; mint draws an id the delivery carries. An
+	// error is a target parameter ev cannot fill, and the target receives
+	// nothing.
+	receiver(body []byte, t *Target, ev envelope.Event, mint mintID) (delivery.Target, error)
 }
+
+// mintID draws the next id of a kind.
+type mintID func(ids.Kind) string
 
 // The payload targets. busTarget is none: it receives the event itself.
 var (
 	_ payloadTarget = functionTarget{}
 	_ payloadTarget = queueTarget{}
 	_ payloadTarget = topicTarget{}
+	_ payloadTarget = stateMachineTarget{}
 )
 
 // functionTarget is a Lambda function, with or without a qualifier, which
@@ -64,19 +69,26 @@ type queueTarget struct{ queue aws.ARN }
 // topicTarget is an SNS topic.
 type topicTarget struct{ topic aws.ARN }
 
+// stateMachineTarget is a Step Functions state machine, or one of its
+// versions or aliases, of the rule's account and region, of which the rule
+// starts an execution as the target's RoleArn (stepfunctions-api.md 10.1).
+type stateMachineTarget struct{ machine aws.ARN }
+
 // busTarget is an event bus of any served account and region, to which
 // the rule forwards the matched event (eventbridge-buses.md 6.2, 10.4.12).
 type busTarget struct{ bus aws.ARN }
 
-func (f functionTarget) arn() aws.ARN { return f.function }
-func (q queueTarget) arn() aws.ARN    { return q.queue }
-func (t topicTarget) arn() aws.ARN    { return t.topic }
-func (b busTarget) arn() aws.ARN      { return b.bus }
+func (f functionTarget) arn() aws.ARN     { return f.function }
+func (q queueTarget) arn() aws.ARN        { return q.queue }
+func (t topicTarget) arn() aws.ARN        { return t.topic }
+func (m stateMachineTarget) arn() aws.ARN { return m.machine }
+func (b busTarget) arn() aws.ARN          { return b.bus }
 
-func (functionTarget) mechanism() delivery.Mechanism { return delivery.EventsToLambda }
-func (queueTarget) mechanism() delivery.Mechanism    { return delivery.EventsToSQS }
-func (topicTarget) mechanism() delivery.Mechanism    { return delivery.EventsToSNS }
-func (busTarget) mechanism() delivery.Mechanism      { return delivery.EventsToEvents }
+func (functionTarget) mechanism() delivery.Mechanism     { return delivery.EventsToLambda }
+func (queueTarget) mechanism() delivery.Mechanism        { return delivery.EventsToSQS }
+func (topicTarget) mechanism() delivery.Mechanism        { return delivery.EventsToSNS }
+func (stateMachineTarget) mechanism() delivery.Mechanism { return delivery.EventsToStates }
+func (busTarget) mechanism() delivery.Mechanism          { return delivery.EventsToEvents }
 
 // crossAccount reports whether the bus is in another account than scope,
 // the rule's: a target that needs a RoleArn and takes no input form
@@ -93,11 +105,16 @@ func (topicTarget) sendsSourceAccount() bool    { return true }
 // resource policy about an events-to-events delivery.
 func (busTarget) sendsSourceAccount() bool { return false }
 
-func (f functionTarget) receiver(body []byte, _ *Target, _ envelope.Event) (delivery.Target, error) {
+// A state machine has no resource policy for aws:SourceAccount to meet: the
+// target's RoleArn session starts the execution
+// (iam-enforcement-surfaces.md 8.4).
+func (stateMachineTarget) sendsSourceAccount() bool { return false }
+
+func (f functionTarget) receiver(body []byte, _ *Target, _ envelope.Event, _ mintID) (delivery.Target, error) {
 	return delivery.LambdaFunction{ARN: f.function, Event: body, Invocation: delivery.InvocationEvent}, nil
 }
 
-func (q queueTarget) receiver(body []byte, t *Target, ev envelope.Event) (delivery.Target, error) {
+func (q queueTarget) receiver(body []byte, t *Target, ev envelope.Event, _ mintID) (delivery.Target, error) {
 	out := delivery.SQSQueue{ARN: q.queue, Body: string(body)}
 	if t.SQS != nil && t.SQS.MessageGroupID != nil {
 		group, err := messageGroup(*t.SQS.MessageGroupID, ev)
@@ -109,9 +126,21 @@ func (q queueTarget) receiver(body []byte, t *Target, ev envelope.Event) (delive
 	return out, nil
 }
 
-func (t topicTarget) receiver(body []byte, _ *Target, _ envelope.Event) (delivery.Target, error) {
+func (t topicTarget) receiver(body []byte, _ *Target, _ envelope.Event, _ mintID) (delivery.Target, error) {
 	return delivery.SNSTopic{ARN: t.topic, Message: string(body)}, nil
 }
+
+// receiver starts an execution named executionNameForm, body its input
+// (aws-recorded, SFN-09; stepfunctions-api.md 10.1). The name is drawn with
+// the delivery, so a retry names the same execution and StartExecution
+// starts it once. That is inferred: SFN-09 recorded no retry.
+func (m stateMachineTarget) receiver(body []byte, _ *Target, ev envelope.Event, mint mintID) (delivery.Target, error) {
+	return delivery.StateMachine{ARN: m.machine, Input: string(body), Name: ev.ID + "_" + mint(ids.KindSFNExecutionName)}, nil
+}
+
+// executionNameForm is the name EventBridge gives the execution a rule
+// starts (executionName).
+const executionNameForm = "<event id>_<uuid>"
 
 // messageGroup is the message group of an SQS target whose
 // SqsParameters.MessageGroupId is id, for event ev. An id that is a JSON
@@ -152,12 +181,15 @@ func (q queueTarget) fifo() bool { return strings.HasSuffix(q.queue.Resource, ".
 
 // targetOf parses the ARN of a target of a rule in scope: a Lambda function
 // (with or without a qualifier), an SQS queue or an SNS topic in the rule's
-// partition and region, or an event bus in the rule's partition and any
-// region, in an account understudy serves. AWS delivers to the first three
-// across accounts but not across regions (eb-targets.html), and to a bus
-// across both (eventbridge-buses.md 6.3, 6.4). A bus need not exist yet: a
-// delivery to a missing bus is dropped as PutEvents drops one
-// (eventbridge-buses.md 10.4.14, events.bus-target.missing-bus).
+// partition and region, a state machine in the rule's account and region,
+// or an event bus in the rule's partition and any region, in an account
+// understudy serves. AWS delivers to the first three across accounts but
+// not across regions (eb-targets.html), to a bus across both
+// (eventbridge-buses.md 6.3, 6.4), and lists no state machine among its
+// cross-account targets (eb-service-cross-account.html). A bus need not
+// exist yet: a delivery to a missing bus is dropped as PutEvents drops one
+// (eventbridge-buses.md 10.4.14, events.bus-target.missing-bus). Nor must a
+// state machine: whether PutTargets looks one up is unrecorded.
 func targetOf(scope aws.Scope, s string) (deliveryTarget, bool) {
 	arn, err := aws.ParseARN(s)
 	if err != nil {
@@ -184,8 +216,21 @@ func targetOf(scope aws.Scope, s string) (deliveryTarget, bool) {
 		return queueTarget{queue: arn}, true
 	case arn.Service == "sns" && !strings.ContainsAny(arn.Resource, ":/"):
 		return topicTarget{topic: arn}, true
+	case arn.Service == "states" && at.Account == scope.Account:
+		return stateMachineOf(arn)
 	}
 	return nil, false
+}
+
+// stateMachineOf reads a states ARN as a state machine target:
+// stateMachine:<name> with at most one qualifier, a version or alias, each
+// part non-empty, the forms StartExecution takes (stepfunctions-api.md 6.1).
+func stateMachineOf(arn aws.ARN) (deliveryTarget, bool) {
+	rest, ok := strings.CutPrefix(arn.Resource, "stateMachine:")
+	if !ok || !named(rest) {
+		return nil, false
+	}
+	return stateMachineTarget{machine: arn}, true
 }
 
 // functionOf reads a Lambda ARN as a function target: function:<name> with
@@ -194,14 +239,17 @@ func targetOf(scope aws.Scope, s string) (deliveryTarget, bool) {
 // so every delivery to it would fail.
 func functionOf(arn aws.ARN) (deliveryTarget, bool) {
 	rest, ok := strings.CutPrefix(arn.Resource, "function:")
-	if !ok {
-		return nil, false
-	}
-	name, qualifier, qualified := strings.Cut(rest, ":")
-	if name == "" || qualified && (qualifier == "" || strings.Contains(qualifier, ":")) {
+	if !ok || !named(rest) {
 		return nil, false
 	}
 	return functionTarget{function: arn}, true
+}
+
+// named reports whether s is <name> or <name>:<qualifier>, each part
+// non-empty.
+func named(s string) bool {
+	name, qualifier, qualified := strings.Cut(s, ":")
+	return name != "" && (!qualified || qualifier != "" && !strings.Contains(qualifier, ":"))
 }
 
 // deadLetterQueue parses the DeadLetterConfig Arn of a target of a rule in
@@ -247,9 +295,10 @@ func retryPolicy(p *RetryPolicy) delivery.EventBridgeTarget {
 // receive nothing, the stored targets understudy cannot deliver to and the
 // stored dead-letter queues it cannot use.
 type fanOut struct {
-	// newID draws an event id, for an event forwarded to another region's
-	// bus (eventbridge-buses.md 6.4).
-	newID func() string
+	// mint draws an event id for an event forwarded to another region's bus
+	// (eventbridge-buses.md 6.4), and an execution's own id for a state
+	// machine target.
+	mint mintID
 	// forwarded is set when the events arrived through an event bus target:
 	// they make their one hop, so no bus target receives them
 	// (eventbridge-buses.md 6.5, 10.4.13).
@@ -263,7 +312,7 @@ type fanOut struct {
 // newFanOut is the fan-out of a scheduled fire or a PutEvents call, whose
 // events arrived through an event bus target when forwarded is set.
 func (s *Service) newFanOut(forwarded bool) fanOut {
-	return fanOut{newID: func() string { return s.ids.UUID(ids.KindEventID).String() }, forwarded: forwarded}
+	return fanOut{mint: func(k ids.Kind) string { return s.ids.UUID(k).String() }, forwarded: forwarded}
 }
 
 // skip is a matched target that receives nothing, which the journal
@@ -308,14 +357,12 @@ func (f *fanOut) resolve(r ruleRef, t *Target) (deliveryTarget, bool) {
 // target's parameters or ev already made its one hop.
 func (f *fanOut) send(r ruleRef, t *Target, dt deliveryTarget, ev envelope.Event, ingested clock.Instant) {
 	var receiver delivery.Target
-	var as delivery.Principal
 	var why string
 	switch dt := dt.(type) {
 	case busTarget:
 		receiver, why = f.forward(dt, t, ev)
-		as = targetRole(t)
 	case payloadTarget:
-		receiver, why = shape(r, t, dt, ev, ingested)
+		receiver, why = f.shape(r, t, dt, ev, ingested)
 	default:
 		why = "understudy has no delivery for a " + dt.mechanism().String() + " target; this is a bug in understudy, please report it"
 	}
@@ -323,7 +370,10 @@ func (f *fanOut) send(r ruleRef, t *Target, dt deliveryTarget, ev envelope.Event
 		f.skipped = append(f.skipped, skip{rule: r.arn(), target: dt, reason: why})
 		return
 	}
-	req := delivery.Request{Source: r.arn(), Mechanism: dt.mechanism(), Policy: retryPolicy(t.Retry), Target: receiver, As: as}
+	req := delivery.Request{Source: r.arn(), Mechanism: dt.mechanism(), Policy: retryPolicy(t.Retry), Target: receiver}
+	if needsRole(dt) {
+		req.As = targetRole(t)
+	}
 	if dt.sendsSourceAccount() {
 		req.SourceAccount = r.scope.Account
 	}
@@ -337,13 +387,27 @@ func (f *fanOut) send(r ruleRef, t *Target, dt deliveryTarget, ev envelope.Event
 	f.requests = append(f.requests, req)
 }
 
-// targetRole is whom an event bus target t is delivered as: a session of
-// its RoleArn, whose trust must allow events.amazonaws.com and whose policy
-// events:PutEvents on the bus (iam-enforcement-surfaces.md 8.4;
+// needsRole reports whether a target of kind dt needs a RoleArn, as whose
+// session EventBridge delivers to it (targetRole): an event bus
+// (eventbridge-buses.md 6.2) and a state machine (aws-recorded, SFN-09;
+// stepfunctions-api.md 10.1). A function, queue or topic is delivered to as
+// events.amazonaws.com, by its resource policy.
+func needsRole(dt deliveryTarget) bool {
+	switch dt.(type) {
+	case busTarget, stateMachineTarget:
+		return true
+	}
+	return false
+}
+
+// targetRole is whom a target t that needs a role (needsRole) is delivered
+// as: a session of its RoleArn, whose trust must allow events.amazonaws.com
+// and whose policy events:PutEvents on the bus or states:StartExecution on
+// the state machine (iam-enforcement-surfaces.md 8.4;
 // eb-event-bus-perms.html, eventbridge-buses.md 6.2), or nil, the service
 // principal, when it has none. A RoleArn that names no IAM role (PutTargets
 // checks only its length) is delivered as the service principal too, so
-// the event still reaches the bus or its dead-letter queue: a deviation
+// the event still reaches the target or its dead-letter queue: a deviation
 // the PutTargets coverage note states, since AWS would fail the delivery
 // with FAILED_TO_ASSUME_ROLE (eb-rule-dlq.html). The session name is the
 // kernel's (UNVERIFIED: the name EventBridge uses is unrecorded), and no
@@ -363,12 +427,12 @@ func targetRole(t *Target) delivery.Principal {
 // shape is the delivery of ev to target t of rule r, parsed as dt: the
 // payload its input shapes. A nil delivery comes with why the target
 // receives nothing.
-func shape(r ruleRef, t *Target, dt payloadTarget, ev envelope.Event, ingested clock.Instant) (receiver delivery.Target, why string) {
+func (f *fanOut) shape(r ruleRef, t *Target, dt payloadTarget, ev envelope.Event, ingested clock.Instant) (receiver delivery.Target, why string) {
 	body, why, ok := payload(t.Input, ev, envelope.Context{RuleARN: r.arn().String(), RuleName: r.name, Ingested: ingested.Wire()})
 	if !ok {
 		return nil, why
 	}
-	receiver, err := dt.receiver(body, t, ev)
+	receiver, err := dt.receiver(body, t, ev, f.mint)
 	if err != nil {
 		return nil, err.Error()
 	}
@@ -402,7 +466,7 @@ func (f *fanOut) forward(dt busTarget, t *Target, ev envelope.Event) (receiver d
 	}
 	id := ev.ID
 	if dt.bus.Region != ev.Region {
-		id = f.newID()
+		id = f.mint(ids.KindEventID)
 	}
 	return delivery.EventBus{ARN: dt.bus, Entries: []delivery.EventEntry{{
 		Source: ev.Source, DetailType: ev.DetailType, Detail: string(detail), Resources: slices.Clone(ev.Resources),
@@ -541,7 +605,7 @@ func (s *Service) report(ctx context.Context, c *kernel.Call, scope aws.Scope, f
 	}
 	for _, st := range f.strays {
 		s.k.Log().LogAttrs(ctx, slog.LevelError,
-			"an EventBridge rule's stored target is not a Lambda function, SQS queue or SNS topic in the rule's region, or an event bus, in a served account; "+
+			"an EventBridge rule's stored target is not a Lambda function, SQS queue or SNS topic in the rule's region, or an event bus, in a served account, nor a Step Functions state machine in the rule's account and region; "+
 				"nothing was delivered to it. Remove it with RemoveTargets and add it again with PutTargets",
 			slog.String("rule", st.rule.String()), slog.String("target", st.target))
 	}

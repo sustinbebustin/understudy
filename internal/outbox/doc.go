@@ -27,13 +27,14 @@
 //     policy's grant to the sender account (eventbridge-buses.md 6.2, 6.3),
 //     not a grant to events.amazonaws.com. Nor is a Lambda delivery, which
 //     AWS authorizes as the function's execution role. Before an
-//     events-to-events delivery that runs as its target's RoleArn, the
-//     role's trust in events.amazonaws.com is asked; a refusal is
-//     dead-lettered with FAILED_TO_ASSUME_ROLE (iam-enforcement-surfaces.md
-//     8.4).
+//     events-to-events or events-to-states delivery that runs as its
+//     target's RoleArn, the role's trust in events.amazonaws.com is asked;
+//     a refusal is dead-lettered with FAILED_TO_ASSUME_ROLE
+//     (iam-enforcement-surfaces.md 8.4).
 //  3. The target operation (SQS SendMessage, Lambda Invoke, SNS Publish,
-//     EventBridge PutEvents, S3 PutObject) runs through kernel.Invoke as
-//     the delivering service principal, with the mechanism's Via, admitted
+//     EventBridge PutEvents, Step Functions StartExecution, S3 PutObject)
+//     runs through kernel.Invoke as the delivering service principal, or
+//     the role Request.As names, with the mechanism's Via, admitted
 //     at the due instant. An HTTP endpoint is POSTed to through the
 //     egress client of Options.Egress instead. A Lambda delivery (an
 //     asynchronous invocation's record or dead letter, Request.Sender) runs
@@ -160,8 +161,9 @@
 // 7.4). Any other dead letter is the payload the target would have received: for SQS the
 // body (the SNS envelope, or the raw message with its attributes as SQS
 // message attributes, sns.md 7.4) with group and deduplication ids kept for
-// a FIFO dead-letter queue; a function's event, a topic's message or an
-// HTTP endpoint's body otherwise, with a raw HTTP notification's message
+// a FIFO dead-letter queue; a function's event, a topic's message, a state
+// machine execution's input or an HTTP endpoint's body otherwise, with a
+// raw HTTP notification's message
 // attributes as SQS message attributes, the HTTP form UNVERIFIED
 // (sns.http.dlq-body, sns-http-delivery.md 6.5). An HTTP control message
 // takes no dead-letter queue (sns.http.control-dlq). An events-to-events
