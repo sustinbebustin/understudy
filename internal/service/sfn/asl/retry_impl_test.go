@@ -51,6 +51,40 @@ func TestRetryDelayJitterAfterCapASL10(t *testing.T) {
 	}
 }
 
+// inferred, ASL-21
+// A retrier with IntervalSeconds 0, which AWS accepts (ASL-01, recorded
+// 2026-11-03), retries at once every time: the 8.3 formula gives 0 s for
+// every retry, MaxDelaySeconds or FULL jitter or not, and MaxAttempts may be
+// as large as 99,999,999 (stepfunctions-asl.md 3.7). 1,025 retries is the
+// first count whose BackoffRate 2.0 power is past a float64. AWS running
+// that many is unrecorded (ASL-21); exhausted retries failing the execution
+// with the task's error is ASL-10's.
+func TestZeroIntervalRetriesAtOnce(t *testing.T) {
+	const retries = 1025
+	for _, more := range []string{``, `,"MaxDelaySeconds":1`, `,"JitterStrategy":"FULL"`} {
+		retry := fmt.Sprintf(`"Retry":[{"ErrorEquals":["E"],"IntervalSeconds":0,"MaxAttempts":%d%s}],`, retries, more)
+		d := newDriver(t, fmt.Sprintf(invokeTask, retry, ""), rules())
+		d.answer = failWith("E")
+		d.start(`{}`)
+		for range 4 * retries {
+			if !d.next() {
+				break
+			}
+		}
+		o, _ := d.x.Outcome()
+		if f, ok := o.(asl.Failed); !ok || f.Error != "E" {
+			t.Errorf("retrier %s: outcome = %#v, want Failed with error E once the retries run out", retry, o)
+		}
+		if len(d.invokes) != retries+1 {
+			t.Errorf("retrier %s: invocations = %d, want the try and %d retries", retry, len(d.invokes), retries)
+			continue
+		}
+		if last := d.invokes[retries]; !last.Equal(t0) {
+			t.Errorf("retrier %s: retry %d ran %v after the start, want at once", retry, retries, last.Sub(t0))
+		}
+	}
+}
+
 // inferred, ASL-10
 // $$.State.RetryCount counts the retries of every retrier of the state:
 // errors A then B against [{A}, {B}] give 0, 1, 2.

@@ -38,20 +38,39 @@ const maxRetryDelay = maxExecution
 // and FULL jitter only whole seconds). That the cap applies before jitter
 // and the draw is uniform are understudy's choices (inferred, ASL-10). A
 // delay past maxRetryDelay is maxRetryDelay.
+//
+// The power is past a float64 within the retries AWS accepts: MaxAttempts
+// goes to 99,999,999 (stepfunctions-asl.md 3.7), and the default
+// BackoffRate 2.0 reaches +Inf at retry 1,025. A parsed retrier's
+// BackoffRate is finite and at least 1, so the power is in [1, +Inf] and
+// scaled keeps every step free of NaN. AWS running that many retries is
+// unrecorded (ASL-21): the delays there are the formula's.
 func RetryDelay(r Retrier, attempt int, jitter float64) time.Duration {
-	seconds := float64(r.IntervalSeconds) * math.Pow(r.BackoffRate, float64(max(attempt, 1)-1))
+	seconds := scaled(math.Pow(r.BackoffRate, float64(max(attempt, 1)-1)), float64(r.IntervalSeconds))
 	if r.MaxDelaySeconds > 0 {
 		seconds = math.Min(seconds, float64(r.MaxDelaySeconds))
 	}
 	if r.Jitter == JitterFull {
-		seconds *= min(max(jitter, 0), 1)
+		seconds = scaled(seconds, min(max(jitter, 0), 1))
 	}
-	if math.IsNaN(seconds) || seconds >= maxRetryDelay.Seconds() {
+	if seconds >= maxRetryDelay.Seconds() {
 		return maxRetryDelay
 	}
 	// The half millisecond absorbs float error just below a whole second,
 	// such as 3 * 1.1^2.
 	return time.Duration(math.Floor(seconds+0.0005)) * time.Second
+}
+
+// scaled is x * factor for a finite factor, and 0 for a factor of 0 even
+// when x has overflowed to +Inf: there float64 answers NaN, where 0 times
+// the number x stands for is 0. A zero factor is an IntervalSeconds of 0,
+// which AWS accepts (ASL-01, recorded 2026-11-03), or a FULL jitter draw
+// of 0.
+func scaled(x, factor float64) float64 {
+	if factor == 0 {
+		return 0
+	}
+	return x * factor
 }
 
 // errTaskFailed matches every error name but States.Timeout
