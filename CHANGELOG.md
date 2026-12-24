@@ -4,6 +4,10 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Added
+
+- An S3 bucket whose notification configuration has an `EventBridgeConfiguration` puts its object events on the default EventBridge bus of the bucket owner's account, in the bucket's Region, where the configuration was stored and sent nothing: source `aws.s3`, the bucket's ARN in `resources`, and detail-types `Object Created` (`reason` `PutObject`, `POST Object`, `CopyObject` or `CompleteMultipartUpload`), `Object Deleted` (`deletion-type` `Permanently Deleted` or `Delete Marker Created`), `Object Tags Added`, `Object Tags Deleted` and `Object Retention Updated`. Every change of the bucket is sent, whatever its key and whatever the bucket's queue, topic and function configurations select, and a refused request sends nothing. No recording of these events exists: the envelope and details follow AWS's documentation, and what it does not show is inferred and listed as the seven `s3.eventbridge.*` fidelity switches. `Object Multipart Upload Part Created` and `Object Multipart Upload Aborted` are not sent, and events start with the next object change where AWS takes about five minutes ([differences](docs/guide/differences.md#s3)).
+
 ## [0.2.1] - 2026-12-24
 
 ### Added

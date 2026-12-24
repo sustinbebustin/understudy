@@ -212,6 +212,81 @@ An error occurred (AccessDenied) when calling the DeleteObject operation: Access
 - **Default retention:** a bucket default from `put-object-lock-configuration` dates each new version from its creation. A `put-object` into such a bucket needs `Content-MD5` or a checksum, which the AWS CLI and current SDKs send by default.
 - **Reset:** `understudy reset` drops locked versions along with everything else, so COMPLIANCE retention never outlives a test run.
 
+## S3 events on EventBridge
+
+A bucket whose notification configuration has an `EventBridgeConfiguration` puts its object events on the default EventBridge bus of the bucket owner's account, in the bucket's Region. A rule on `source` `aws.s3` receives them:
+
+```sh
+aws sqs create-queue --queue-name object-events
+aws events put-rule --name object-events --event-pattern '{"source":["aws.s3"],"detail":{"bucket":{"name":["uploads"]}}}'
+aws events put-targets --rule object-events --targets Id=q,Arn=arn:aws:sqs:us-east-1:000000000000:object-events
+aws s3api create-bucket --bucket uploads
+aws s3api put-bucket-notification-configuration --bucket uploads --notification-configuration '{"EventBridgeConfiguration":{}}'
+aws s3 cp hello.txt s3://uploads/in/hello.txt
+aws s3 rm s3://uploads/in/hello.txt
+aws sqs receive-message --queue-url "$AWS_ENDPOINT_URL/000000000000/object-events" --max-number-of-messages 10 \
+  --wait-time-seconds 5 --query 'Messages[].Body' --output json | jq -r '.[]' | jq .
+```
+
+The queue holds one event per change. The first, with the second's `detail` after it:
+
+```text
+{
+  "version": "0",
+  "id": "eb90a683-818f-4013-bfcc-5d56e12dcdb6",
+  "detail-type": "Object Created",
+  "source": "aws.s3",
+  "account": "000000000000",
+  "time": "2026-12-24T20:29:54Z",
+  "region": "us-east-1",
+  "resources": [
+    "arn:aws:s3:::uploads"
+  ],
+  "detail": {
+    "version": "0",
+    "event-version": "1.3",
+    "bucket": {
+      "name": "uploads"
+    },
+    "object": {
+      "key": "in/hello.txt",
+      "size": 6,
+      "etag": "b1946ac92492d2347c6235b4d2611184",
+      "sequencer": "0018F44A9E4097C3AE"
+    },
+    "request-id": "7VGVDQDGYZDWSMFK",
+    "requester": "000000000000",
+    "source-ip-address": "127.0.0.1",
+    "reason": "PutObject"
+  }
+}
+```
+
+```text
+  "detail-type": "Object Deleted",
+  "detail": {
+    "version": "0",
+    "event-version": "1.3",
+    "bucket": {
+      "name": "uploads"
+    },
+    "object": {
+      "key": "in/hello.txt",
+      "sequencer": "0018F44A9EDFBA748F"
+    },
+    "request-id": "DE2E389KJP1KDTXZ",
+    "requester": "000000000000",
+    "source-ip-address": "127.0.0.1",
+    "reason": "DeleteObject",
+    "deletion-type": "Permanently Deleted"
+  }
+```
+
+- **Which changes:** `Object Created` (`reason` `PutObject`, `POST Object`, `CopyObject` or `CompleteMultipartUpload`), `Object Deleted` (`deletion-type` `Permanently Deleted` or `Delete Marker Created`), `Object Tags Added`, `Object Tags Deleted` and `Object Retention Updated`. A refused request sends nothing. No event type is selected and no key filter applies: every change of the bucket is sent, beside whatever its queue, topic and function configurations deliver.
+- **Not sent:** `Object Multipart Upload Part Created` for `UploadPart` and `UploadPartCopy`, and `Object Multipart Upload Aborted` for `AbortMultipartUpload`, which AWS sends. The other detail-types on AWS's list report operations understudy does not implement ([differences](differences.md#s3)).
+- **Timing:** the event is on the bus before the request answers. AWS starts sending about five minutes after EventBridge is enabled; understudy sends from the next change.
+- **Evidence:** no recording of these events exists. The envelope and the details above follow AWS's documentation; what it does not show is inferred, and `understudy coverage --switches` lists each choice under `s3.eventbridge.`.
+
 ## Accounts in tests
 
 A 12-digit access key id selects that account, so separate test suites can share one server without seeing each other's resources:
