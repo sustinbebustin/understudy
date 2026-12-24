@@ -166,8 +166,13 @@ func lastShowing(m time.Time, loc *time.Location) (time.Time, bool) {
 	if !civilTime(x, loc).Equal(m) {
 		return time.Time{}, false
 	}
-	return x.Add(repeatsIn(x, loc)).UTC(), true
+	return LastPass(x, loc), true
 }
+
+// LastPass is the last instant at which loc shows x's civil time: x, or its
+// second pass when x is in the first pass of a repeated hour. Every fire of
+// NextIn is its own last pass (scheduler.md 14.3.3).
+func LastPass(x time.Time, loc *time.Location) time.Time { return x.Add(repeatsIn(x, loc)).UTC() }
 
 // repeatsIn is how long after x a fall back makes loc show x's civil time
 // again, and 0 when none does.
