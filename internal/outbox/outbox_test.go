@@ -1145,6 +1145,230 @@ func TestSnapshotLoadDuringAnAttemptJournalsNothing(t *testing.T) {
 	})
 }
 
+// queuedBehindOne enqueues deliveries to the queues first, second and
+// third, whose stored policies would deny SNS, so each attempt that runs
+// journals an Advisory. The three fall due together, so all are claimed and
+// join the sequencer: the attempt to first is inside its target call until
+// release is closed, and the other two wait behind it, having made no call.
+// fn runs in that state.
+func queuedBehindOne(t *testing.T, fn func(k *kerneltest.K, o *outbox.Outbox, q *queues, release chan<- struct{})) {
+	t.Helper()
+	names := []string{"first", "second", "third"}
+	locked := policies{}
+	for _, n := range names {
+		locked[arn("sqs", n)] = nil
+	}
+	runWith(t, outbox.Options{Policies: locked}, func(k *kerneltest.K, o *outbox.Outbox) {
+		release := make(chan struct{})
+		q := stubQueues(k, func(n int, _ *sqsapi.SendMessageInput) *awserr.Error {
+			if n == 0 {
+				<-release
+			}
+			return nil
+		})
+		cause := source(k)
+		for _, n := range names {
+			enqueue(k, o, toQueue(n, delivery.SNSManaged{}), cause)
+		}
+		synctest.Wait()
+		if got := q.sent(); len(got) != 1 || got[0].queue != "first" {
+			k.Fatalf("target calls = %+v, want only the attempt to first in progress: the sequencer runs them one at a time", got)
+		}
+		fn(k, o, q, release)
+	})
+}
+
+// sentTo counts the SendMessage calls each queue received.
+func sentTo(q *queues) map[string]int {
+	got := map[string]int{}
+	calls := q.sent()
+	for i := range calls {
+		got[calls[i].queue]++
+	}
+	return got
+}
+
+// advisories returns the Advisory events, in journal order.
+func advisories(k *kerneltest.K) []journal.Event {
+	return k.Journal.Query(journal.Filter{Kind: journal.KindAdvisory}).Events
+}
+
+// A reset drops state (docs/guide/snapshots.md, "Resetting"), the deliveries
+// pending into it included. An attempt still waiting on the sequencer when
+// the reset lands has made no call yet, so it neither advises nor calls its
+// target: a queue created under the same name after the reset receives
+// nothing from before it. Only the call already in progress, which no reset
+// can recall, reaches its queue.
+func TestResetStopsQueuedAttempts(t *testing.T) {
+	queuedBehindOne(t, func(k *kerneltest.K, o *outbox.Outbox, q *queues, release chan<- struct{}) {
+		o.Reset(kernel.ResetScope{})
+		close(release)
+		settled(k)
+		advance(k, time.Hour)
+
+		if got, want := sentTo(q), map[string]int{"first": 1}; !maps.Equal(got, want) {
+			k.Errorf("target calls per queue = %v, want %v: only the call the reset interrupted, none for the deliveries it dropped", got, want)
+		}
+		if a := advisories(k); len(a) != 1 {
+			k.Errorf("advisories = %+v, want only the first attempt's", a)
+		}
+		if events := deliveries(k); len(events) != 0 {
+			k.Errorf("delivery events = %+v, want none after the reset", events)
+		}
+		if r := o.Resources(k.Scope); len(r) != 0 {
+			k.Errorf("Resources = %v, want nothing pending after the reset", r)
+		}
+	})
+}
+
+// A snapshot load replaces state as a reset does, and can bring back the
+// deliveries the queued attempts were claimed for. Those attempts belong to
+// the replaced state, so they make no call, and Rearm attempts each loaded
+// delivery afresh: a queue receives a delivery once, not once from the
+// stale attempt and again after the load. The call in progress at the load
+// cannot be recalled, so its delivery alone is sent twice.
+func TestSnapshotLoadStopsQueuedAttempts(t *testing.T) {
+	queuedBehindOne(t, func(k *kerneltest.K, o *outbox.Outbox, q *queues, release chan<- struct{}) {
+		sections, err := o.Export()
+		if err != nil {
+			k.Fatal(err)
+		}
+		if err := o.Import(sections); err != nil {
+			k.Fatal(err)
+		}
+		close(release)
+		settled(k)
+		if got, want := sentTo(q), map[string]int{"first": 1}; !maps.Equal(got, want) {
+			k.Errorf("target calls per queue = %v, want %v: only the call the load overtook", got, want)
+		}
+		if events := deliveries(k); len(events) != 0 {
+			k.Errorf("delivery events = %+v, want none from the attempts the load overtook", events)
+		}
+		if r := o.Resources(k.Scope); len(r) != 3 {
+			k.Fatalf("Resources = %v, want the three reloaded deliveries pending", r)
+		}
+
+		o.Rearm(k.Clock.Now())
+		settled(k)
+		if got, want := sentTo(q), map[string]int{"first": 2, "second": 1, "third": 1}; !maps.Equal(got, want) {
+			k.Errorf("target calls per queue = %v, want %v: the overtaken call, then each loaded delivery once", got, want)
+		}
+		if events := deliveries(k); len(events) != 3 {
+			k.Errorf("delivery events = %+v, want three, from the attempts after Rearm", events)
+		}
+		if r := o.Resources(k.Scope); len(r) != 0 {
+			k.Errorf("Resources = %v, want nothing pending once delivered", r)
+		}
+	})
+}
+
+// An attempt a Delivery-phase latency rule holds waits on its own
+// goroutine, off the sequencer. A reset during the wait drops its delivery,
+// so the attempt makes no target call when the wait ends. The rule's hit was
+// journaled before the wait and stays.
+func TestResetDuringADeliveryPhaseDelayStopsTheAttempt(t *testing.T) {
+	run(t, func(k *kerneltest.K, o *outbox.Outbox) {
+		q := stubQueues(k, func(int, *sqsapi.SendMessageInput) *awserr.Error { return nil })
+		if _, rerr := k.Faults.Add(fault.Rule{Phase: fault.Delivery, Action: fault.Latency{Wall: 2 * time.Second}, Trigger: fault.Always{}}); rerr != nil {
+			k.Fatal(rerr)
+		}
+		enqueue(k, o, toQueue("orders-queue", delivery.SNSManaged{}), source(k))
+		synctest.Wait()
+		if got := q.sent(); len(got) != 0 {
+			k.Fatalf("target calls = %+v while the rule holds the attempt, want none", got)
+		}
+		o.Reset(kernel.ResetScope{})
+		settled(k)
+
+		if got := q.sent(); len(got) != 0 {
+			k.Errorf("target calls = %+v, want none: the reset dropped the delivery during the wait", got)
+		}
+		if hits := k.Journal.Query(journal.Filter{Kind: journal.KindFaultInjected}).Events; len(hits) != 1 {
+			k.Errorf("fault events = %+v, want the one hit journaled before the wait", hits)
+		}
+		if events := deliveries(k); len(events) != 0 {
+			k.Errorf("delivery events = %+v, want none after the reset", events)
+		}
+	})
+}
+
+// The call in progress when a reset lands can fail because the reset
+// dropped its target. Its delivery was dropped too, so no dead letter
+// follows: a dead-letter queue created under the same name after the reset
+// receives nothing from before it.
+func TestResetDuringAnAttemptSendsNoDeadLetter(t *testing.T) {
+	run(t, func(k *kerneltest.K, o *outbox.Outbox) {
+		release := make(chan struct{})
+		q := stubQueues(k, func(_ int, in *sqsapi.SendMessageInput) *awserr.Error {
+			if queueName(in.QueueUrl) == "orders-queue" {
+				<-release
+				return sqsapi.ErrQueueDoesNotExist("The specified queue does not exist.")
+			}
+			return nil
+		})
+		dlq := arn("sqs", "orders-dlq")
+		req := toQueue("orders-queue", delivery.SNSManaged{})
+		req.DLQ = &dlq
+		enqueue(k, o, req, source(k))
+		synctest.Wait()
+		if n := len(q.sent()); n != 1 {
+			k.Fatalf("%d attempts in progress, want 1", n)
+		}
+		o.Reset(kernel.ResetScope{})
+		close(release)
+		settled(k)
+
+		if got, want := sentTo(q), map[string]int{"orders-queue": 1}; !maps.Equal(got, want) {
+			k.Errorf("target calls per queue = %v, want %v: no dead letter for a delivery the reset dropped", got, want)
+		}
+		if events := deliveries(k); len(events) != 0 {
+			k.Errorf("delivery events = %+v, want none after the reset", events)
+		}
+	})
+}
+
+// The Delivery-phase rules are evaluated when an attempt falls due, so a
+// queued attempt has spent its rule's budget before a reset stops it, and a
+// reset keeps the fault rules (docs/guide/snapshots.md, "Resetting"). The
+// hit is journaled all the same, as for an attempt a stop finds queued, so
+// the journal accounts for every hit the rule counts.
+func TestResetJournalsTheFaultHitsOfQueuedAttempts(t *testing.T) {
+	run(t, func(k *kerneltest.K, o *outbox.Outbox) {
+		release := make(chan struct{})
+		q := stubQueues(k, func(int, *sqsapi.SendMessageInput) *awserr.Error {
+			<-release
+			return nil
+		})
+		rule, rerr := k.Faults.Add(fault.Rule{
+			Match:   fault.Match{Resource: fault.NewARNGlob(arn("sqs", "dropped").String())},
+			Phase:   fault.Delivery,
+			Action:  fault.DropDelivery{},
+			Trigger: fault.NextN{N: 1},
+		})
+		if rerr != nil {
+			k.Fatal(rerr)
+		}
+		cause := source(k)
+		enqueue(k, o, toQueue("held", delivery.SNSManaged{}), cause)
+		enqueue(k, o, toQueue("dropped", delivery.SNSManaged{}), cause)
+		synctest.Wait()
+		if n := len(q.sent()); n != 1 {
+			k.Fatalf("%d attempts in progress, want 1", n)
+		}
+		o.Reset(kernel.ResetScope{})
+		close(release)
+		settled(k)
+
+		hits := k.Journal.Query(journal.Filter{Kind: journal.KindFaultInjected}).Events
+		if len(hits) != 1 || hits[0].Detail != (journal.FaultInjected{Rule: rule, Hit: 1, Of: 1}) {
+			k.Errorf("fault events = %+v, want the one hit of %s the queued attempt spent", hits, rule)
+		}
+		if events := deliveries(k); len(events) != 0 {
+			k.Errorf("delivery events = %+v, want none after the reset", events)
+		}
+	})
+}
+
 // stopWithQueuedAttempts enqueues deliveries to the queues first, second and
 // third, whose stored policies would deny SNS, so each attempt that runs
 // journals an Advisory. The attempt to first holds the sequencer until the

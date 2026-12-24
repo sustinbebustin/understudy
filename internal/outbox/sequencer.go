@@ -91,7 +91,9 @@ func (e *engine) startDrain(s *sequencer) {
 // an attempt hands the queue to a new drain. Once the kernel stopped, ctx
 // is done and each remaining attempt neither advises nor calls its target:
 // it records no outcome and releases its claim, leaving its delivery
-// pending for the next Rearm.
+// pending for the next Rearm. An attempt whose cell a reset or snapshot
+// load retired while it was queued makes no call either
+// (attempt.overtaken).
 func (e *engine) drain(ctx context.Context, s *sequencer) {
 	for {
 		a, ok := s.pop()

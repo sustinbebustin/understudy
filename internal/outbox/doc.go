@@ -154,6 +154,19 @@
 // no second attempt. The claim is never saved; an entry a snapshot load
 // brings back is attempted afresh.
 //
+// A reset or snapshot load retires the cells it replaces, and an attempt
+// asks whether its cell was retired (attempt.overtaken) before it advises
+// or calls its target, after an injected delay and before its dead letter.
+// An attempt still queued on the sequencer, or waiting out a delay, when
+// the reset lands therefore makes no call: nothing of a dropped delivery
+// reaches a resource created after the reset, and a loaded delivery is
+// sent by the attempt Rearm arms, not by the stale one as well. It still
+// journals the fault hits decided for it, whose budgets are spent. The
+// question and the call are not one step, because the call takes the gate
+// the reset holds: a call already in progress when the reset lands, one
+// for each running attempt, is not recalled. It runs against the state the
+// reset left, and its outcome is discarded.
+//
 // An SNS-to-Lambda dead letter is the SQS notification envelope, which only
 // SNS can write: SNS builds it and hands it over as
 // delivery.Request.DLQMessage, and the outbox sends it as it is (sns.md

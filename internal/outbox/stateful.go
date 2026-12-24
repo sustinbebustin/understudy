@@ -56,7 +56,9 @@ func (o *Outbox) Import(ss []store.Section) error {
 }
 
 // Reset drops the pending deliveries into the scopes rs covers. Their armed
-// attempts find nothing when they fire.
+// attempts find nothing when they fire, and their attempts already claimed,
+// queued on the sequencer or waiting out a delay, make no call
+// (attempt.overtaken).
 func (o *Outbox) Reset(rs kernel.ResetScope) {
 	if e := o.e.Load(); e != nil {
 		e.cells.Reset(func(k aws.Scope) bool { return !rs.Covers(k) })

@@ -26,7 +26,8 @@ import (
 )
 
 // send makes the attempt's target call and returns its outcome; false when
-// the kernel stopped first. Every target but an HTTP endpoint is called
+// the kernel stopped first, or a reset or load overtook the attempt before
+// its dead letter (overtaken). Every target but an HTTP endpoint is called
 // through the kernel.
 func (a *attempt) send(ctx context.Context, t delivery.Target) (journal.DeliveryOutcome, bool) {
 	switch t := t.(type) {
