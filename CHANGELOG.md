@@ -4,6 +4,10 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Fixed
+
+- A reset of everything (`understudy reset`, `POST /_understudy/v1/reset`), or one that names `outbox`, stops the deliveries accepted before it: a delivery whose attempt had fallen due but was still waiting its turn, or was held by a delivery-phase latency rule, is no longer made after the reset. Before, a burst that left attempts waiting, such as one `PublishBatch` of 10 messages to a topic with 20 SQS subscriptions, put messages published before the reset into queues created after it under the same names, 4 to 54 of the 200 in 7 of 15 rounds measured, and a test suite that resets between tests without settling saw one test's messages in the next. A failed call the reset interrupted no longer sends a dead letter either. A snapshot load stops them the same way, where each such delivery the archive also held was sent twice. A target call already in progress when the reset arrives is still not recalled, and a reset that names services without `outbox`, such as `--service sqs`, leaves pending deliveries as before. Fault hits already counted for a stopped attempt are still journaled.
+
 ## [0.2.1] - 2026-12-24
 
 ### Added

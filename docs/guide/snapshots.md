@@ -106,6 +106,28 @@ understudy reset --clock --faults
 
 A reset drops state, all of it or for the services, accounts and regions named, and keeps the clock and fault rules unless `--clock` or `--faults` is given. It is faster than a restart: pulled images stay, and DynamoDB Local keeps running with its tables dropped.
 
+The deliveries understudy accepted and has not made yet, such as an SNS fan-out still on its way to its queues or a delivery waiting for a retry, are state too, held under the service name `outbox`. A reset of everything drops them and none is attempted afterwards, so a queue created after the reset under a name used before it receives nothing from before it. You do not need to settle first:
+
+```sh
+aws sns publish --topic-arn arn:aws:sns:us-east-1:000000000000:orders --message before-the-reset
+understudy reset
+aws sqs create-queue --queue-name work
+understudy settle
+aws sqs get-queue-attributes --queue-url http://127.0.0.1:4566/000000000000/work --attribute-names ApproximateNumberOfMessages
+```
+
+```json
+{
+    "Attributes": {
+        "ApproximateNumberOfMessages": "0"
+    }
+}
+```
+
+Two limits. A target call already in progress when the reset arrives is not recalled: it runs against the state the reset left, where its queue or function is normally gone, and nothing is retried or dead-lettered for it. And `--service` resets only the services named: `understudy reset --service sqs` leaves the deliveries pending into SQS, which are then attempted against the queues that exist when they fall due. Name `outbox` as well, `understudy reset --service sqs --service outbox`, to drop them. `understudy resources --service outbox` lists what is pending.
+
+A snapshot load replaces state the same way: the deliveries pending before the load are not attempted after it, and those the archive holds are.
+
 ## Treat archives as secrets
 
 A snapshot or a `--persist` directory holds everything needed to read every secret and object understudy stores, including KMS key material. Keep them out of public places when they hold real-looking data.
