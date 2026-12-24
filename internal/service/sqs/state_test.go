@@ -31,17 +31,81 @@ func queuedBodies(ms *Messages) []string {
 	return out
 }
 
+// drawInstant draws one of the instants of drawMessage's messages.
+func drawInstant(t *rapid.T, label string) clock.Instant {
+	return clock.FromWire(time.Date(2026, 1, 1, 0, 0, rapid.IntRange(0, 9).Draw(t, label), 0, time.UTC))
+}
+
+// drawMessage draws the n-th message of a test.
+func drawMessage(t *rapid.T, n int) Message {
+	return Message{
+		ID: ids.MessageID("m" + strconv.Itoa(n)), Body: "sent", GroupID: "g" + strconv.Itoa(rapid.IntRange(0, 9).Draw(t, "group")),
+		RetentionStart: drawInstant(t, "retentionStart"), VisibleAt: drawInstant(t, "visibleAt"),
+	}
+}
+
+// checkDerived compares what ms answers from what it derives from its
+// messages, the messages past a retention, the receivable ones and the
+// message groups, with what reading all of want says.
+func checkDerived(t *rapid.T, ms *Messages, want []Message) {
+	const retention = time.Second
+	now := drawInstant(t, "now")
+	var expired, receivable, gotReceivable []int
+	var names []string
+	groups := map[string][]int{}
+	for i := range want {
+		m := &want[i]
+		if m.expired(retention, now) {
+			expired = append(expired, i)
+		}
+		if m.visible(now) {
+			receivable = append(receivable, i)
+		}
+		if _, ok := groups[m.GroupID]; !ok {
+			names = append(names, m.GroupID)
+		}
+		groups[m.GroupID] = append(groups[m.GroupID], i)
+	}
+	if got := ms.expired(retention, now); !slices.Equal(got, expired) {
+		t.Fatalf("expired at %s = %v, want %v", now, got, expired)
+	}
+	for i, m := range ms.receivable(now) {
+		if m.ID != want[i].ID {
+			t.Fatalf("receivable message %d is %s, want %s", i, m.ID, want[i].ID)
+		}
+		gotReceivable = append(gotReceivable, i)
+	}
+	if !slices.Equal(gotReceivable, receivable) {
+		t.Fatalf("receivable at %s = %v, want %v", now, gotReceivable, receivable)
+	}
+	got := ms.byGroup()
+	if len(got) != len(names) {
+		t.Fatalf("%d message groups, want %q", len(got), names)
+	}
+	for k, name := range names {
+		var at []int
+		for _, p := range got[k].at {
+			at = append(at, ms.indexOf(ms.seek(p)))
+		}
+		if !slices.Equal(at, groups[name]) {
+			t.Fatalf("message group %d holds messages %v, want those of %s, %v", k, at, name, groups[name])
+		}
+	}
+}
+
 // A working copy's changes (Queue.clone) reach the stored record only when
 // the write stores the copy back: rounds of appends, changes in place and
 // removals, each committed or discarded, leave the stored messages exactly
-// as a plain slice model says, and a discarded round changes nothing.
+// as a plain slice model says, and a discarded round changes nothing. What
+// a working copy derives from its messages agrees with them throughout,
+// though it shares some of it with the stored record.
 func TestWorkingCopiesNeverChangeTheStoredQueue(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		var stored Queue
 		var model []Message
 		next := 0
 		for range rapid.IntRange(0, 4*messageChunkSize).Draw(t, "backlog") {
-			m := Message{ID: ids.MessageID("m" + strconv.Itoa(next)), Body: "sent"}
+			m := drawMessage(t, next)
 			next++
 			stored.Messages.push(m)
 			model = append(model, m)
@@ -50,17 +114,20 @@ func TestWorkingCopiesNeverChangeTheStoredQueue(t *testing.T) {
 			before := queuedBodies(&stored.Messages)
 			work, want := stored.clone(), slices.Clone(model)
 			for range rapid.IntRange(0, 3*messageChunkSize).Draw(t, "ops") {
-				switch op := rapid.IntRange(0, 2).Draw(t, "op"); {
+				switch op := rapid.IntRange(0, 3).Draw(t, "op"); {
 				case op == 0 || len(want) == 0:
-					m := Message{ID: ids.MessageID("m" + strconv.Itoa(next)), Body: "sent"}
+					m := drawMessage(t, next)
 					next++
 					work.Messages.push(m)
 					want = append(want, m)
 				case op == 1:
 					i := rapid.IntRange(0, len(want)-1).Draw(t, "change")
-					body := "changed in round " + strconv.Itoa(round)
-					work.Messages.change(i).Body = body
-					want[i].Body = body
+					body, visibleAt := "changed in round "+strconv.Itoa(round), drawInstant(t, "changedVisibleAt")
+					m := work.Messages.change(i)
+					m.Body, m.VisibleAt = body, visibleAt
+					want[i].Body, want[i].VisibleAt = body, visibleAt
+				case op == 2:
+					checkDerived(t, &work.Messages, want)
 				default:
 					// Sparse removals let the queue grow past a chunk.
 					var at []int

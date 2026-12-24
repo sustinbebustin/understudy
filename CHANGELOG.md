@@ -4,6 +4,10 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Changed
+
+- SQS `ReceiveMessage` no longer reads the queue's whole backlog, so draining a deep queue, or polling one whose messages are all in flight, costs about what a short queue does, and slows the account's other queues far less. The difference is largest on a FIFO queue with many message groups, where each receive from 100,000 messages took tens of milliseconds and allocated about 30 MB.
+
 ## [0.2.1] - 2026-12-24
 
 ### Added

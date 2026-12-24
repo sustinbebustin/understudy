@@ -5,6 +5,10 @@ import (
 	"encoding/json/v2"
 	"iter"
 	"slices"
+	"sort"
+	"time"
+
+	"github.com/sustinbebustin/understudy/internal/clock"
 )
 
 // messageChunkSize is how many messages a chunk of Messages holds when it
@@ -23,6 +27,14 @@ const messageChunkSize = 32
 // the chunk list and the one chunk that holds it, unless the working copy
 // made that chunk itself. Removals shrink chunks and drop empty ones;
 // chunks never merge. Messages persist as one flat JSON array.
+//
+// Three things derived from the messages, and not persisted, keep a receive
+// from reading the backlog: oldest, which tells when a message can first
+// be past the queue's retention (expired); each chunk's hiddenUntil, which
+// tells when one of its messages can first be received (receivable); and
+// groups, the index of a FIFO queue's message groups (byGroup). A queued
+// message keeps its RetentionStart and GroupID, which oldest and groups
+// rely on: change is for its other fields.
 type Messages struct {
 	chunks []*messageChunk
 	tail   []Message
@@ -36,13 +48,29 @@ type Messages struct {
 	// owner is the same token. It is nil until the value is first lent, so
 	// a value never lent owns every chunk it holds, all of them its own.
 	owner *chunkOwner
+	// next is the position the next message gets.
+	next position
+	// oldest is no later than any message's RetentionStart. The message it
+	// was taken from may have left since.
+	oldest clock.Instant
+	// groups is the index byGroup built, shared with the stored record and
+	// its other working copies; nil until a FIFO queue's first receive. It
+	// describes this value only while its revision is groupsRevision.
+	groups         *groupIndex
+	groupsRevision uint64
 }
 
 // messageChunk is one sealed chunk of Messages, never empty.
 type messageChunk struct {
 	owner *chunkOwner
 	msgs  []Message
+	// hiddenUntil is no later than any message's VisibleAt; zero until
+	// hidden works it out, and again after a change to a message.
+	hiddenUntil clock.Instant
 }
+
+// last is the newest message of c.
+func (c *messageChunk) last() *Message { return &c.msgs[len(c.msgs)-1] }
 
 // chunkOwner is a token that names one working copy; it has a size so
 // that each token has its own address.
@@ -64,19 +92,16 @@ func (ms *Messages) MarshalJSONTo(enc *jsontext.Encoder) error {
 	return enc.WriteToken(jsontext.EndArray)
 }
 
-// UnmarshalJSONFrom reads what MarshalJSONTo writes, in sealed chunks
-// and a tail.
+// UnmarshalJSONFrom reads what MarshalJSONTo writes.
 func (ms *Messages) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	var flat []Message
 	if err := json.UnmarshalDecode(dec, &flat); err != nil {
 		return err
 	}
 	*ms = Messages{}
-	for len(flat) >= messageChunkSize {
-		ms.chunks = append(ms.chunks, &messageChunk{msgs: flat[:messageChunkSize:messageChunkSize]})
-		flat = flat[messageChunkSize:]
+	for i := range flat {
+		ms.push(flat[i])
 	}
-	ms.tail = flat
 	return nil
 }
 
@@ -129,7 +154,7 @@ func (ms *Messages) pick(at []int) iter.Seq2[int, *Message] {
 				}
 			}
 			start += len(msgs)
-			return true
+			return next < len(at)
 		}
 		for _, c := range ms.chunks {
 			if !segment(c.msgs) {
@@ -162,13 +187,138 @@ func (ms *Messages) locate(i int) (chunk, at int) {
 	return len(ms.chunks), i
 }
 
-// at returns message i for reading.
-func (ms *Messages) at(i int) *Message {
-	k, j := ms.locate(i)
-	if k == len(ms.chunks) {
-		return &ms.tail[j]
+// indexOf is the inverse of locate: the index of message at of chunk.
+func (ms *Messages) indexOf(chunk, at int) int {
+	for _, c := range ms.chunks[:chunk] {
+		at += len(c.msgs)
 	}
-	return &ms.chunks[k].msgs[j]
+	return at
+}
+
+// message returns message at of chunk, as locate names them, for reading.
+func (ms *Messages) message(chunk, at int) *Message {
+	if chunk == len(ms.chunks) {
+		return &ms.tail[at]
+	}
+	return &ms.chunks[chunk].msgs[at]
+}
+
+// at returns message i for reading.
+func (ms *Messages) at(i int) *Message { return ms.message(ms.locate(i)) }
+
+// seek returns the chunk holding the message at position p, which must be
+// in the queue, and its index there, as locate does for an index.
+func (ms *Messages) seek(p position) (chunk, at int) {
+	msgs := ms.tail
+	chunk = sort.Search(len(ms.chunks), func(k int) bool { return ms.chunks[k].last().pos >= p })
+	if chunk < len(ms.chunks) {
+		msgs = ms.chunks[chunk].msgs
+	}
+	return chunk, sort.Search(len(msgs), func(j int) bool { return msgs[j].pos >= p })
+}
+
+// expired returns the indices of the messages past retention at now. It
+// reads the messages only when oldest says one may be, and then makes
+// oldest exact.
+func (ms *Messages) expired(retention time.Duration, now clock.Instant) []int {
+	if now.Before(ms.oldest.Add(retention)) {
+		return nil
+	}
+	var out []int
+	for i, m := range ms.all() {
+		if m.expired(retention, now) {
+			out = append(out, i)
+		}
+		if i == 0 || m.RetentionStart.Before(ms.oldest) {
+			ms.oldest = m.RetentionStart
+		}
+	}
+	return out
+}
+
+// receivable yields the messages visible at now with their indices, oldest
+// first, for reading. It passes a hidden chunk without reading its
+// messages again, so polling a queue whose backlog is in flight does not
+// read the backlog each time. The caller holds the cell's lock for a write
+// (messageChunk.hidden).
+func (ms *Messages) receivable(now clock.Instant) iter.Seq2[int, *Message] {
+	return func(yield func(int, *Message) bool) {
+		start := 0
+		segment := func(msgs []Message) bool {
+			for j := range msgs {
+				if msgs[j].visible(now) && !yield(start+j, &msgs[j]) {
+					return false
+				}
+			}
+			start += len(msgs)
+			return true
+		}
+		for _, c := range ms.chunks {
+			if c.hidden(now) {
+				start += len(c.msgs)
+				continue
+			}
+			if !segment(c.msgs) {
+				return
+			}
+		}
+		segment(ms.tail)
+	}
+}
+
+// hidden reports whether every message of c is certainly hidden at now; a
+// chunk whose only messages past their VisibleAt are pinned is not told
+// apart. It keeps the instant that decides on c, though other values may
+// share c, as it follows from the messages alone; so the caller holds the
+// cell's lock for a write.
+func (c *messageChunk) hidden(now clock.Instant) bool {
+	if c.hiddenUntil.IsZero() {
+		c.hiddenUntil = c.msgs[0].VisibleAt
+		for j := range c.msgs {
+			if c.msgs[j].VisibleAt.Before(c.hiddenUntil) {
+				c.hiddenUntil = c.msgs[j].VisibleAt
+			}
+		}
+	}
+	return now.Before(c.hiddenUntil)
+}
+
+// byGroup returns the positions of the messages by message group, the
+// groups in the order their first messages were sent. It reads the
+// messages only the first time; push and remove keep the index after that.
+// The caller holds the cell's lock for a write and does not keep the
+// result past a change.
+func (ms *Messages) byGroup() []*messageGroup {
+	if !ms.indexed() {
+		ms.groups = &groupIndex{groups: map[string]*messageGroup{}}
+		for _, m := range ms.all() {
+			ms.groups.add(m)
+		}
+		ms.groupsRevision = ms.groups.revision
+	}
+	return ms.groups.order
+}
+
+// indexed reports whether groups describes ms.
+func (ms *Messages) indexed() bool {
+	return ms.groups != nil && ms.groups.revision == ms.groupsRevision
+}
+
+// unindex takes the messages at the ascending indices at, about to leave
+// ms, out of groups. Many at once drop the index instead, as taking them
+// out one by one could cost their number squared; the next receive builds
+// it again.
+func (ms *Messages) unindex(at []int) {
+	switch {
+	case !ms.indexed():
+	case len(at) > messageChunkSize:
+		ms.groups = nil
+	default:
+		for _, m := range ms.pick(at) {
+			ms.groups.remove(m)
+		}
+		ms.groupsRevision = ms.groups.revision
+	}
 }
 
 // change returns message i of a working copy for a change in place,
@@ -185,13 +335,23 @@ func (ms *Messages) change(i int) *Message {
 		c = &messageChunk{owner: ms.owner, msgs: slices.Clone(c.msgs)}
 		ms.chunks[k] = c
 	}
+	c.hiddenUntil = clock.Instant{}
 	return &c.msgs[j]
 }
 
 // push appends m and returns it, as stored, for reading.
 func (ms *Messages) push(m Message) *Message {
+	if ms.IsZero() || m.RetentionStart.Before(ms.oldest) {
+		ms.oldest = m.RetentionStart
+	}
+	m.pos = ms.next
+	ms.next++
 	ms.tail = append(ms.tail, m)
 	last := &ms.tail[len(ms.tail)-1]
+	if ms.indexed() {
+		ms.groups.add(last)
+		ms.groupsRevision = ms.groups.revision
+	}
 	if len(ms.tail) == messageChunkSize {
 		ms.seal()
 	}
@@ -237,6 +397,7 @@ func (ms *Messages) remove(at []int) {
 	if len(at) == 0 {
 		return
 	}
+	ms.unindex(at)
 	start := 0
 	// in returns the indices of at that fall in the next n messages,
 	// relative to the first of them, and moves past them.
