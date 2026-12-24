@@ -37,7 +37,7 @@ func schedulerEntry() Entry {
 func TestSchedulerEntryRoundTrip(t *testing.T) {
 	c := codec()
 	st := newState(aws.Scope{})
-	st.Entries["d-1"] = schedulerEntry()
+	st.put(schedulerEntry())
 	data, err := c.Marshal(&st)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
@@ -66,7 +66,7 @@ func TestSchedulerEntryRoundTrip(t *testing.T) {
 func TestLoadRefusesASchedulerDeliveryWithoutItsRoleOrInvocation(t *testing.T) {
 	c := codec()
 	st := newState(aws.Scope{})
-	st.Entries["d-1"] = schedulerEntry()
+	st.put(schedulerEntry())
 	data, err := c.Marshal(&st)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)

@@ -113,7 +113,7 @@ func (o *Outbox) Resources(scope aws.Scope) []kernel.Resource {
 		return nil
 	}
 	return store.Read(cell, func(st *State) []kernel.Resource {
-		out := make([]kernel.Resource, 0, len(st.Entries))
+		out := make([]kernel.Resource, 0, len(st.entries))
 		for _, en := range st.sorted() {
 			req := en.Request
 			res := kernel.Resource{

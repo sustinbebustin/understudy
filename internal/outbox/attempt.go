@@ -53,7 +53,7 @@ func (e *engine) onAttempt(c *kernel.Call, key clock.TimerKey, due clock.Instant
 	}
 	var handOver <-chan struct{}
 	entry := store.Update(cell, func(st *State) (*Entry, bool) {
-		en, ok := st.Entries[id]
+		en, ok := st.entries[id]
 		if cell.Retired() || !ok || en.Running || en.NextAt.Compare(due) != 0 {
 			return nil, false
 		}
@@ -69,7 +69,7 @@ func (e *engine) onAttempt(c *kernel.Call, key clock.TimerKey, due clock.Instant
 			}
 		}
 		en.Running = true
-		st.Entries[id] = en
+		st.update(en)
 		return &en, false
 	})
 	if handOver != nil {
@@ -102,7 +102,7 @@ func (e *engine) awaitHandOver(ctx context.Context, changed <-chan struct{}, cel
 		return
 	}
 	store.Read(cell, func(st *State) struct{} {
-		if en, ok := st.Entries[id]; ok && !cell.Retired() && !en.Running && en.NextAt.Compare(due) == 0 {
+		if en, ok := st.entries[id]; ok && !cell.Retired() && !en.Running && en.NextAt.Compare(due) == 0 {
 			e.k.Timers().Scheduler().Arm(key, due)
 		}
 		return struct{}{}
@@ -286,12 +286,12 @@ func (a *attempt) fifoRefusal() (string, bool) {
 func (a *attempt) release() {
 	id := a.entry.ID
 	store.Update(a.cell, func(st *State) (struct{}, bool) {
-		cur, ok := st.Entries[id]
+		cur, ok := st.entries[id]
 		if a.cell.Retired() || !ok || !cur.Running || cur.Attempt != a.entry.Attempt {
 			return struct{}{}, false
 		}
 		cur.Running = false
-		st.Entries[id] = cur
+		st.update(cur)
 		return struct{}{}, false
 	})
 }
@@ -677,7 +677,7 @@ func (a *attempt) finish(ctx context.Context, outcome journal.DeliveryOutcome) b
 	changed, err := kernel.Write(a.c, a.e.cells, a.scope, func(st *State, _ clock.Instant, tx *kernel.Tx) (bool, *awserr.Error) {
 		// Import and Reset retire cells under the gate's exclusive side and
 		// Write holds its shared side, so the check cannot race them.
-		cur, ok := st.Entries[id]
+		cur, ok := st.entries[id]
 		if a.cell.Retired() || !ok || cur.Attempt != a.entry.Attempt {
 			tx.Unchanged()
 			return false, nil
@@ -689,16 +689,16 @@ func (a *attempt) finish(ctx context.Context, outcome journal.DeliveryOutcome) b
 			cur.Attempt++
 			cur.NextAt = r.Next
 			cur.Running = false
-			st.Entries[id] = cur
+			st.update(cur)
 			tx.Arm(a.e.attempt, timerID(a.scope, id), r.Next)
 			return true, nil
 		}
-		delete(st.Entries, id)
+		st.remove(id)
 		if l, ok := laneOf(&cur); ok {
 			if next, ok := st.nextInLane(l); ok {
 				if next.NextAt.Compare(a.due) < 0 {
 					next.NextAt = a.due
-					st.Entries[next.ID] = next
+					st.update(next)
 				}
 				tx.Arm(a.e.attempt, timerID(a.scope, next.ID), next.NextAt)
 			}

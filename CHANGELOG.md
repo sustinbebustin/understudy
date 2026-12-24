@@ -4,6 +4,10 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Fixed
+
+- A delivery into a message group of an SQS FIFO queue, from an SNS FIFO topic, EventBridge or EventBridge Scheduler, costs the same however many deliveries are pending. Each one sorted every delivery pending in its account and Region, so a burst through a FIFO topic slowed with the square of its size, `Publish` calls included. Order within a group is unchanged.
+
 ## [0.2.1] - 2026-12-24
 
 ### Added

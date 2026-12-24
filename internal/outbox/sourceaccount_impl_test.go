@@ -24,7 +24,7 @@ func TestStateRoundTripKeepsTheSourceAccount(t *testing.T) {
 			e.Request.SourceAccount = account
 		}
 		st := newState(aws.Scope{})
-		st.Entries[e.ID] = e
+		st.put(e)
 		data, err := c.Marshal(&st)
 		if err != nil {
 			t.Fatalf("Marshal: %v", err)
