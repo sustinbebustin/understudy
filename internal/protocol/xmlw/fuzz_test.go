@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -52,6 +53,40 @@ func writeNode(b *strings.Builder, n *xmlw.Node) {
 	b.WriteString("</" + name + ">")
 }
 
+// refusedMarkup finds in a well-formed document what Decode must not accept:
+// a directive (<!DOCTYPE ...>), or a reference to an entity XML does not
+// define itself. It passes over comments, CDATA sections and processing
+// instructions, whose text is neither.
+func refusedMarkup(doc string) (string, bool) {
+	for {
+		i := strings.IndexAny(doc, "<&")
+		if i < 0 {
+			return "", false
+		}
+		doc = doc[i:]
+		if doc[0] == '&' {
+			name, _, _ := strings.Cut(doc[1:], ";")
+			if !strings.HasPrefix(name, "#") && !slices.Contains([]string{"amp", "lt", "gt", "quot", "apos"}, name) {
+				return "&" + name, true
+			}
+			doc = doc[1:]
+			continue
+		}
+		start, end := "<", ""
+		switch {
+		case strings.HasPrefix(doc, "<!--"):
+			start, end = "<!--", "-->"
+		case strings.HasPrefix(doc, "<![CDATA["):
+			start, end = "<![CDATA[", "]]>"
+		case strings.HasPrefix(doc, "<?"):
+			start, end = "<?", "?>"
+		case strings.HasPrefix(doc, "<!"):
+			return doc, true
+		}
+		_, doc, _ = strings.Cut(doc[len(start):], end)
+	}
+}
+
 // FuzzDecode decodes arbitrary bytes: no panic, no DOCTYPE or entity
 // accepted, nesting and memory bounded, and an accepted tree written out
 // plainly decodes to itself.
@@ -62,7 +97,8 @@ func FuzzDecode(f *testing.F) {
 	for _, s := range []string{
 		"", "<a/>", "<a", "<a></b>", "<a/><b/>", "<a>&lt;&#x41;&#0;</a>", "<a>&bogus;</a>", `<?xml version="1.0" encoding="UTF-16"?><a/>`, `<?xml version="1.1"?><a/>`,
 		`<!DOCTYPE a [<!ENTITY x "x"><!ENTITY y "&x;&x;">]><a>&y;</a>`, `<!DOCTYPE a SYSTEM "http://localhost/"><a/>`, "<a><!-- -- --></a>", "<a><![CDATA[]]>]]></a>",
-		strings.Repeat("<a>", 40), strings.Repeat("<a>", 32) + strings.Repeat("</a>", 32), `<a b="1" b="2"/>`, `<a x:b="1" y:b="2"/>`, "<a:b:c/>", "<a:0/>", "<:a/>", "\xef\xbb\xbf<a/>", "\xff\xfe<a/>",
+		`<!DOCTYPE a [<!ENTITY x "x">]><a>ok</a>`, "<!-- <!DOCTYPE a> &x; --><a><![CDATA[<!DOCTYPE a>&x;]]></a><?p <!a> &x;?>",
+		strings.Repeat("<a>", 40), strings.Repeat("<a>", 32) + strings.Repeat("</a>", 32), strings.Repeat("<a>", 33) + strings.Repeat("</a>", 33), `<a b="1" b="2"/>`, `<a x:b="1" y:b="2"/>`, "<a:b:c/>", "<a:0/>", "<:a/>", "\xef\xbb\xbf<a/>", "\xff\xfe<a/>",
 	} {
 		f.Add([]byte(s))
 	}
@@ -78,6 +114,9 @@ func FuzzDecode(f *testing.F) {
 				t.Fatalf("Decode(%q) error = %v, want a *MalformedXMLError", doc, err)
 			}
 			return
+		}
+		if markup, found := refusedMarkup(string(doc)); found {
+			t.Fatalf("Decode accepts %q, which holds %q", doc, markup)
 		}
 		if d := xmlDepth(root); d > xmlw.MaxDepth {
 			t.Fatalf("Decode accepts %d levels, over %d", d, xmlw.MaxDepth)

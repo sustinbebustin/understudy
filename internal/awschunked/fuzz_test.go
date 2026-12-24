@@ -25,6 +25,8 @@ const (
 func FuzzReader(f *testing.F) {
 	const sig = ";chunk-signature=" + seed
 	f.Add(uint8(0), int64(5), "", []byte("5\r\nhello\r\n0\r\n\r\n"))
+	f.Add(uint8(0), int64(4), "", []byte("5\r\nhello\r\n0\r\n\r\n"))
+	f.Add(uint8(0), int64(6), "", []byte("5\r\nhello\r\n0\r\n\r\n"))
 	f.Add(uint8(1), int64(5), "x-amz-checksum-crc32", []byte("5\r\nhello\r\n0\r\nx-amz-checksum-crc32:NhCmhg==\r\n\r\n"))
 	f.Add(uint8(1), int64(5), "x-amz-checksum-crc32", []byte("5\r\nhello\r\n0\r\nx-amz-checksum-crc32:NhCmhg==\n\r\n\r\n"))
 	f.Add(uint8(2), int64(5), "", []byte("5"+sig+"\r\nhello\r\n0"+sig+"\r\n\r\n"))
