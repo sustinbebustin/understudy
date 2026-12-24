@@ -169,6 +169,16 @@ func enqueue(k *kerneltest.K, o *outbox.Outbox, req delivery.Request, cause ref.
 	return id
 }
 
+// load loads sections into o as a snapshot load does
+// (snapshot.Coordinator's importCut): a reset of everything, then the
+// import, both under the gate's exclusive side, where no cell can be read.
+func load(k *kerneltest.K, o *outbox.Outbox, sections []store.Section) error {
+	release := k.Kernel.Gate().Exclusive()
+	defer release()
+	o.Reset(kernel.ResetScope{})
+	return o.Import(sections)
+}
+
 func settled(k *kerneltest.K) {
 	k.Helper()
 	if p, err := k.Kernel.Settle(k.Context(), settle); err != nil {
@@ -953,7 +963,7 @@ func TestSnapshotThenRearmFiresAtTheRightInstants(t *testing.T) {
 	})
 	run(t, func(k *kerneltest.K, o *outbox.Outbox) {
 		q := stubQueues(k, func(int, *sqsapi.SendMessageInput) *awserr.Error { return nil })
-		if err := o.Import(sections); err != nil {
+		if err := load(k, o, sections); err != nil {
 			k.Fatal(err)
 		}
 		if k.Clock.Now() != t0 {
@@ -1119,7 +1129,7 @@ func TestSnapshotLoadDuringAnAttemptJournalsNothing(t *testing.T) {
 		if err != nil {
 			k.Fatal(err)
 		}
-		if err := o.Import(sections); err != nil {
+		if err := load(k, o, sections); err != nil {
 			k.Fatal(err)
 		}
 		close(release)
@@ -1233,7 +1243,7 @@ func TestSnapshotLoadStopsQueuedAttempts(t *testing.T) {
 		if err != nil {
 			k.Fatal(err)
 		}
-		if err := o.Import(sections); err != nil {
+		if err := load(k, o, sections); err != nil {
 			k.Fatal(err)
 		}
 		close(release)
@@ -1288,6 +1298,58 @@ func TestResetDuringADeliveryPhaseDelayStopsTheAttempt(t *testing.T) {
 		}
 		if events := deliveries(k); len(events) != 0 {
 			k.Errorf("delivery events = %+v, want none after the reset", events)
+		}
+	})
+}
+
+// A request-phase latency rule holds a target call inside the kernel,
+// before its handler, and the held attempt hands the sequencer on, so every
+// attempt due can be held at once. A reset during the holds drops their
+// deliveries, and none of the calls reaches its target when its hold ends:
+// the kernel asks the attempt first (kernel.Target.Withdrawn). No dead
+// letter follows a withdrawn call, which would be one more held
+// SendMessage. Each rule hit was journaled before its wait and stays.
+func TestResetDuringARequestPhaseDelayStopsTheCalls(t *testing.T) {
+	run(t, func(k *kerneltest.K, o *outbox.Outbox) {
+		q := stubQueues(k, func(int, *sqsapi.SendMessageInput) *awserr.Error { return nil })
+		if _, rerr := k.Faults.Add(fault.Rule{
+			Match:   fault.Match{Operations: []ref.OperationID{sqsapi.OpSendMessage.Descriptor().ID}},
+			Phase:   fault.Request,
+			Action:  fault.Latency{Wall: 2 * time.Second},
+			Trigger: fault.Always{},
+		}); rerr != nil {
+			k.Fatal(rerr)
+		}
+		cause := source(k)
+		dlq := arn("sqs", "orders-dlq")
+		for _, name := range []string{"first", "second", "third"} {
+			req := toQueue(name, delivery.SNSManaged{})
+			req.DLQ = &dlq
+			enqueue(k, o, req, cause)
+		}
+		synctest.Wait()
+		if got := q.sent(); len(got) != 0 {
+			k.Fatalf("target calls = %+v while the rule holds them, want none", got)
+		}
+		hits := func() int { return len(k.Journal.Query(journal.Filter{Kind: journal.KindFaultInjected}).Events) }
+		if n := hits(); n != 3 {
+			k.Fatalf("%d fault hits, want 3: every attempt held at once, each having handed the sequencer on", n)
+		}
+		o.Reset(kernel.ResetScope{})
+		settled(k)
+		advance(k, time.Hour)
+
+		if got := q.sent(); len(got) != 0 {
+			k.Errorf("target calls = %+v, want none: the reset dropped the deliveries during the holds", got)
+		}
+		if n := hits(); n != 3 {
+			k.Errorf("%d fault hits, want the 3 journaled before the waits and no dead letter's", n)
+		}
+		if events := deliveries(k); len(events) != 0 {
+			k.Errorf("delivery events = %+v, want none after the reset", events)
+		}
+		if r := o.Resources(k.Scope); len(r) != 0 {
+			k.Errorf("Resources = %v, want nothing pending after the reset", r)
 		}
 	})
 }
@@ -1450,7 +1512,7 @@ func TestRearmAfterStopDeliversQueuedAttemptsOnce(t *testing.T) {
 			committed.add(in.QueueUrl[strings.LastIndexByte(in.QueueUrl, '/')+1:])
 			return nil
 		})
-		if err := o.Import(sections); err != nil {
+		if err := load(k, o, sections); err != nil {
 			k.Fatal(err)
 		}
 		o.Rearm(k.Clock.Now())
@@ -1722,7 +1784,7 @@ func TestFIFOGroupSurvivesRearm(t *testing.T) {
 	// another seed keeps g3's delivery id clear of the loaded ones.
 	run(t, func(k *kerneltest.K, o *outbox.Outbox) {
 		q := stubQueues(k, failFirst(1))
-		if err := o.Import(sections); err != nil {
+		if err := load(k, o, sections); err != nil {
 			k.Fatal(err)
 		}
 		o.Rearm(k.Clock.Now())
@@ -1734,6 +1796,42 @@ func TestFIFOGroupSurvivesRearm(t *testing.T) {
 		}
 		if want := []string{"g1", "g1", "g2", "g3"}; !slices.Equal(bodies, want) {
 			k.Errorf("SendMessage bodies = %v, want %v", bodies, want)
+		}
+	}, kerneltest.Seed(2))
+}
+
+// A load raises the Seq counter past the loaded entries', so a delivery
+// accepted after it orders after them even at the same instant, as on a
+// frozen clock: Resources lists the pending deliveries oldest first.
+func TestADeliveryAcceptedAfterALoadOrdersAfterTheLoaded(t *testing.T) {
+	var sections []store.Section
+	run(t, func(k *kerneltest.K, o *outbox.Outbox) {
+		stubQueues(k, func(int, *sqsapi.SendMessageInput) *awserr.Error { return throttled("") })
+		cause := source(k)
+		enqueue(k, o, toQueue("loaded-1", delivery.SNSManaged{}), cause)
+		enqueue(k, o, toQueue("loaded-2", delivery.SNSManaged{}), cause)
+		settled(k)
+		var err error
+		if sections, err = o.Export(); err != nil {
+			k.Fatal(err)
+		}
+	})
+	// Another seed keeps the new delivery's id clear of the loaded ones, as
+	// in TestFIFOGroupSurvivesRearm.
+	run(t, func(k *kerneltest.K, o *outbox.Outbox) {
+		stubQueues(k, func(int, *sqsapi.SendMessageInput) *awserr.Error { return throttled("") })
+		if err := load(k, o, sections); err != nil {
+			k.Fatal(err)
+		}
+		enqueue(k, o, toQueue("accepted-after", delivery.SNSManaged{}), source(k))
+		settled(k)
+		pending := o.Resources(k.Scope)
+		got := make([]string, len(pending))
+		for i, r := range pending {
+			got[i] = r.ARN.Resource
+		}
+		if want := []string{"loaded-1", "loaded-2", "accepted-after"}; !slices.Equal(got, want) {
+			k.Errorf("pending deliveries, oldest first = %v, want %v", got, want)
 		}
 	}, kerneltest.Seed(2))
 }

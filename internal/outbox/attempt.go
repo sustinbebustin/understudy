@@ -305,15 +305,24 @@ func (a *attempt) release() {
 // its outcome would be discarded (finish), so a call would commit for a
 // delivery that is gone or will be made again.
 //
-// Retired is read under the gate's shared side, whose exclusive side Reset
-// and Import retire cells under, so an attempt that asks during a reset or
-// load waits for it and sees the retirement. The answer does not hold
-// across the call that follows: the call takes the gate itself, so the gate
-// cannot be held over it, and a reset that lands between this check and
-// that call cannot recall it. That is the one call in progress of each
-// attempt already running; the attempts queued behind it are stopped here.
+// The answer does not hold across the call that follows: the call takes
+// the gate itself, so the gate cannot be held over it, and a reset that
+// lands between this check and the call's handler cannot recall it. That
+// is the one call in progress of each attempt already running; the attempts
+// queued behind it are stopped here. A call a request-phase latency rule
+// holds has not reached its handler, however long the hold: the kernel asks
+// again when the hold ends (as, kernel.Target.Withdrawn).
 func (a *attempt) overtaken(ctx context.Context) bool {
-	return ctx.Err() != nil || store.Read(a.cell, func(*State) bool { return a.cell.Retired() })
+	return ctx.Err() != nil || a.retired()
+}
+
+// retired reports whether a reset or snapshot load retired the cell the
+// attempt's entry was read from. It reads Retired under the gate's shared
+// side, whose exclusive side Reset and Import retire cells under, so an
+// attempt that asks during a reset or load waits for it and sees the
+// retirement.
+func (a *attempt) retired() bool {
+	return store.Read(a.cell, func(*State) bool { return a.cell.Retired() })
 }
 
 // run makes the attempt and returns how it ended; false when the attempt
@@ -608,7 +617,10 @@ func (a *attempt) advise(ctx context.Context) {
 // EventBridge dead letter (iam-enforcement-surfaces.md 8.1), so its
 // aws:SourceAccount following the delivery's is inferred. A request-phase
 // latency on any of these calls, the dead letter's included, hands the
-// sequencer on (sequencer).
+// sequencer on (sequencer), and when the hold ends the call is withdrawn
+// if a reset or load retired the attempt's cell meanwhile (retired): held
+// before its handler, it has not reached the target, and the attempt
+// records no outcome for the answer it gets (finish).
 func (a *attempt) as(scope aws.Scope) kernel.Target {
 	req := a.entry.Request
 	var as kernel.PrincipalMode = kernel.AsService{Name: servicePrincipal(req.Mechanism), Source: req.Source, SourceAccount: req.SourceAccount}
@@ -627,6 +639,7 @@ func (a *attempt) as(scope aws.Scope) kernel.Target {
 		At:        a.due,
 		Resume:    a.entry.Cause,
 		OnLatency: a.onLatency,
+		Withdrawn: a.retired,
 	}
 }
 

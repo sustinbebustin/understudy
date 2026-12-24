@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sustinbebustin/understudy/internal/access"
@@ -374,6 +375,41 @@ func TestLambdaToS3WithoutTheBucketPutsNothing(t *testing.T) {
 		}
 		if reason := dropped(k); !strings.HasSuffix(reason, recordClause) {
 			k.Errorf("reason = %q, want it to end %q", reason, recordClause)
+		}
+	}, kerneltest.Services(eventbridgeapi.Service(), s3api.Service()))
+}
+
+// A record for an S3 destination makes two calls. A reset during the
+// HeadBucket drops the delivery, so the attempt puts no object: a bucket
+// created under the same name after the reset receives nothing from before
+// it.
+func TestResetDuringALambdaToS3HeadBucketPutsNothing(t *testing.T) {
+	run(t, func(k *kerneltest.K, o *outbox.Outbox) {
+		release := make(chan struct{})
+		var made recorder[string]
+		k.Stub(s3api.OpHeadBucket, func(context.Context, *kernel.Call, *s3api.HeadBucketInput) (*s3api.HeadBucketOutput, *awserr.Error) {
+			made.add("HeadBucket")
+			<-release
+			return &s3api.HeadBucketOutput{}, nil
+		})
+		k.Stub(s3api.OpPutObject, func(context.Context, *kernel.Call, *s3api.PutObjectInput) (*s3api.PutObjectOutput, *awserr.Error) {
+			made.add("PutObject")
+			return &s3api.PutObjectOutput{ETag: new(`"etag"`)}, nil
+		})
+		enqueue(k, o, fromWorker(delivery.LambdaToS3, delivery.S3Object{Bucket: "audit", Key: "aws/lambda/async/worker/k", Body: []byte("{}")}, delivery.DestinationRecord), source(k))
+		synctest.Wait()
+		if got := made.all(); !slices.Equal(got, []string{"HeadBucket"}) {
+			k.Fatalf("S3 calls = %v, want the HeadBucket in progress", got)
+		}
+		o.Reset(kernel.ResetScope{})
+		close(release)
+		settled(k)
+
+		if got := made.all(); !slices.Equal(got, []string{"HeadBucket"}) {
+			k.Errorf("S3 calls = %v, want the HeadBucket the reset interrupted alone: no object for a delivery it dropped", got)
+		}
+		if events := deliveries(k); len(events) != 0 {
+			k.Errorf("delivery events = %+v, want none after the reset", events)
 		}
 	}, kerneltest.Services(eventbridgeapi.Service(), s3api.Service()))
 }

@@ -156,16 +156,20 @@
 //
 // A reset or snapshot load retires the cells it replaces, and an attempt
 // asks whether its cell was retired (attempt.overtaken) before it advises
-// or calls its target, after an injected delay and before its dead letter.
-// An attempt still queued on the sequencer, or waiting out a delay, when
-// the reset lands therefore makes no call: nothing of a dropped delivery
-// reaches a resource created after the reset, and a loaded delivery is
-// sent by the attempt Rearm arms, not by the stale one as well. It still
-// journals the fault hits decided for it, whose budgets are spent. The
-// question and the call are not one step, because the call takes the gate
-// the reset holds: a call already in progress when the reset lands, one
-// for each running attempt, is not recalled. It runs against the state the
-// reset left, and its outcome is discarded.
+// or calls its target, after an injected delay, between the HeadBucket and
+// the PutObject of a Lambda record for S3, and before its dead letter. The
+// kernel asks for it once more when a request-phase latency rule's hold on
+// one of its calls ends (kernel.Target.Withdrawn), and a call withdrawn
+// there never reaches its handler. An attempt still queued on the
+// sequencer, or waiting out a delay of either phase, when the reset lands
+// therefore makes no call: nothing of a dropped delivery reaches a resource
+// created after the reset, and a loaded delivery is sent by the attempt
+// Rearm arms, not by the stale one as well. It still journals the fault
+// hits decided for it, whose budgets are spent. The question and the call
+// are not one step, because the call takes the gate the reset holds: a
+// call whose handler is already running when the reset lands, one for each
+// running attempt, is not recalled. It runs against the state the reset
+// left, and its outcome is discarded.
 //
 // An SNS-to-Lambda dead letter is the SQS notification envelope, which only
 // SNS can write: SNS builds it and hands it over as
