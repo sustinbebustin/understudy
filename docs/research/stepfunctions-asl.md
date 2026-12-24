@@ -191,12 +191,15 @@ Paths "follow JsonPath syntax" ([D] [dg/amazon-states-language-paths](https://do
 | wildcard, flatten | `$[*][*]` | [D] paths page |
 | recursive descent | `$.order..product` | [D] [dg/workflow-variables](https://docs.aws.amazon.com/step-functions/latest/dg/workflow-variables.html) |
 | filter | `$.users[?(@.status == 0)]` -> `[{"year":1997,"status":0}]` | localstack@8b9a79f v2/base/test_base.snapshot.json:L1066 [R 2024-02-07] |
+| filter, bare word after `==` | `$..interests[?(@.category==home)]` gives the elements whose `category` is the string `"home"`, in order | [D] AWS Compute Blog, [Using JSONPath effectively in AWS Step Functions](https://aws.amazon.com/blogs/compute/using-jsonpath-effectively-in-aws-step-functions/): the `InputPath` of its deployed state machine, and a screenshot of the console's data flow simulator with its input and result. Not a recording of an execution |
 | index | `$.items[10]` of 11 items is `{"item_key": 10}` | same file L1360 [R 2024-08-16] |
 | wildcard or slice where the path is missing | `$[*]`, `$.items[*]`, `$.items[1:]`, `$.item.items[1:5].itemValue` on `{}` all give `[]`, no error | same file L1432-L2180 [R 2025-04-01] |
 
 A multi-value result is gathered into an array ([Spec] [spec#using-inputpath-parameters-resultselector-resultpath-and-outputpath](https://states-language.net/spec.html#using-inputpath-parameters-resultselector-resultpath-and-outputpath)). The recorded failure texts (`No results for path: $['x']`, `Missing property in path $['no']`) are those of the Java Jayway JsonPath library; inference only, but a strong hint for edge semantics such as definite versus indefinite paths. Creation accepts `..`, unions, negative indexes, `length()`, `&&` filters and `[*]` (ASL-19, recorded 2026-11-03); `$.a.length()` then fails at run time, unlike Jayway, with `States.Runtime` `The JSONPath '$.a.length()' specified for the field 'len.$' could not be found in the input '...'`. UNVERIFIED: what the other constructs return; the recording's `length()` failure ended the execution first (ASL-19).
 
 UNVERIFIED: a backslash before a single quote, a backslash or any other character in a bracket name, any backslash in a double-quoted name, and any in a filter's quoted string (ASL-19). The one recorded escape fits both "a backslash is never an escape in quotes" and "it escapes only the closing quote and itself". understudy keeps the recorded backslash and drops the others, taking the next character literally.
+
+AWS's sample repositories use the bare word too, reading its result as an array (aws-samples/step-functions-workflows-collection `textract-analyze-expense-tf`: `$.Labels[?(@.Name==Receipt)]`, then a Choice on `$.receipt[0].Confidence`; `parallel-translate`; aws-samples/aws-stepfunctions-examples `app-dataquality-using-lambda`), and two more forms without showing what they return: a path on the right (`parallel-agent-early-stopping`: `$.approaches[?(@.workerId == $.agent_id)].approach`) and several names in a bracket (`s3-glacier-multi-file-restore-sam`: `$.[*].['bucket', 'key']`). UNVERIFIED (ASL-19): that creation accepts these three forms; whether a bare word and a quoted string compare alike; a bare word after another operator, or holding more than letters and `_`; whether a path on the right is resolved, and against which root; what several names project. understudy runs the bare word after `==` and refuses the rest with `UNSUPPORTED_BY_UNDERSTUDY`.
 
 ### 4.6 Runtime path errors (all recorded)
 
@@ -899,7 +902,12 @@ asl_create ASL-19/02-create esc '{"StartAt":"A","States":{"A":{"Type":"Pass","Pa
  "single.$":"$..[\u0027it\\\u0027s\u0027]","pair.$":"$..[\u0027a\\\\b\u0027]","other.$":"$..[\u0027c\\d\u0027]","double.$":"$..[\"e\\\"f\"]",
  "filter.$":"$.q[?(@.b == \u0027x\\\"y\u0027)]"},"End":true}}}'
 asl_run ASL-19/03 esc '{"it\u0027s":1,"it\\\u0027s":2,"a\\b":3,"a\\\\b":4,"cd":5,"c\\d":6,"e\"f":7,"e\\\"f":8,"q":[{"b":"x\"y"},{"b":"x\\\"y"}]}'
-asl_rm jp esc
+# Filters comparing with unquoted text or a path, and several names in a bracket.
+asl_create ASL-19/04-create lit '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{
+ "word.$":"$.o[?(@.s==red)].id","quoted.$":"$.o[?(@.s == \u0027red\u0027)].id","wordNe.$":"$.o[?(@.s != red)].id","hyphen.$":"$.o[?(@.s == us-east-1)].id",
+ "path.$":"$.o[?(@.s == $.pick)].id","current.$":"$.o[?(@.s == @.t)].id","names.$":"$.o[*].[\u0027id\u0027, \u0027s\u0027]"},"End":true}}}'
+asl_run ASL-19/05 lit '{"pick":"red","o":[{"id":1,"s":"red","t":"x"},{"id":2,"s":"blue","t":"blue"},{"id":3,"s":"us-east-1","t":"x"},{"id":4,"s":"$.pick","t":"x"},{"id":5,"s":"@.t","t":"x"}]}'
+asl_rm jp esc lit
 ```
 
 Expected: whether creation accepts each construct (record the create error if not, then remove that key and retry), and each value. The 2026-11-03 run also had `"len.$":"$.a.length()"`: creation accepted it and the run failed on it, `States.Runtime` (4.5), before any other value was written; it is dropped here.

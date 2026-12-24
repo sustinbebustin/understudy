@@ -1,6 +1,7 @@
 package jsonpath_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/sustinbebustin/understudy/internal/protocol/smithy/document"
@@ -29,6 +30,7 @@ func TestPlainPathCanonicalForm(t *testing.T) {
 		{`$.a[?(@['x y'] != "s")]`, `$.a[?(@['x y'] != 's')]`},
 		{"$.a[?(@.b>=1.5)]", "$.a[?(@.b >= 1.5)]"},
 		{"$.a[?(@ == null)]", "$.a[?(@ == null)]"},
+		{"$.a[?(@.b==AMOUNT_PAID)]", "$.a[?(@.b == 'AMOUNT_PAID')]"},
 		{"$$.Execution.Input", "$$.Execution.Input"},
 	}
 	for _, tt := range tests {
@@ -80,14 +82,15 @@ func TestQuotedEscapesUnrecorded(t *testing.T) {
 	}
 }
 
-// Malformed filters and slices do not parse.
+// Malformed filters, slices and name lists do not parse.
 func TestParseRefusesMalformedPlainConstructs(t *testing.T) {
 	for _, s := range []string{
-		"$.a[?(@.b)]", "$.a[?(@.b == )]", "$.a[?(@.b == 1 2)]", "$.a[?(@.b == x)]", "$.a[?(@[*] == 1)]",
-		"$.a[0::0]", "$.a[1,]", "$.a[?@.b == 1]", "$.a[*", "$...a", "$.a b",
+		"$.a[?(@.b)]", "$.a[?(@.b == )]", "$.a[?(@.b == 'x' 2)]", "$.a[?(@[*] == 1)]", `$.a[?(@.b\) == 1)]`,
+		"$.a[0::0]", "$.a[1,]", "$.a['b',]", "$.a['b',0]", "$.a['b','c'", "$.a[?@.b == 1]", "$.a[*", "$...a", "$.a b",
 	} {
-		if p, err := jsonpath.Parse(s, jsonpath.Plain); err == nil {
-			t.Errorf("Parse(%q) = %q, want an error", s, p.String())
+		p, err := jsonpath.Parse(s, jsonpath.Plain)
+		if _, ok := errors.AsType[*jsonpath.SyntaxError](err); !ok {
+			t.Errorf("Parse(%q) = %q, %v; want a *SyntaxError", s, p.String(), err)
 		}
 	}
 }

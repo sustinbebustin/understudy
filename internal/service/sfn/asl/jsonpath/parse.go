@@ -313,9 +313,13 @@ func (p *parser) bracket() (step, error) {
 	c := p.peek()
 	switch {
 	case c == '\'' || c == '"':
+		start := p.pos - 1
 		name, err := p.quotedName(c)
 		if err != nil {
 			return nil, err
+		}
+		if strings.HasPrefix(strings.TrimLeft(p.src[p.pos:], " "), ",") {
+			return nil, p.refuseNames(start)
 		}
 		return child{name: name}, p.close()
 	case c == '*':
@@ -340,6 +344,27 @@ func (p *parser) bracket() (step, error) {
 		return p.indexes()
 	}
 	return nil, p.syntax("unexpected character in brackets at offset " + strconv.Itoa(p.pos))
+}
+
+// refuseNames reads the names after the first of a bracket such as
+// ['bucket', 'key'], whose "[" is at start, and refuses the bracket: AWS
+// publishes a workflow using one, but not what it returns
+// (stepfunctions-asl.md 4.5, ASL-19).
+func (p *parser) refuseNames(start int) error {
+	for p.skipSpace(); p.eat(","); p.skipSpace() {
+		p.skipSpace()
+		q := p.peek()
+		if q != '\'' && q != '"' {
+			return p.syntax("a quoted name is expected after ','")
+		}
+		if _, err := p.quotedName(q); err != nil {
+			return err
+		}
+	}
+	if err := p.close(); err != nil {
+		return err
+	}
+	return p.unsupported(p.src[start:p.pos])
 }
 
 func (p *parser) close() error {
@@ -499,6 +524,11 @@ func (p *parser) filter() (step, error) {
 	}
 	f := filter{ref: ref}
 	p.skipSpace()
+	if p.pos > end {
+		// A backslash took the closing parenthesis into a name.
+		return nil, p.syntax("unterminated filter")
+	}
+	comparison := p.pos
 	for _, op := range []string{"==", "!=", "<=", ">=", "<", ">"} {
 		if p.eat(op) {
 			f.op = op
@@ -509,11 +539,10 @@ func (p *parser) filter() (step, error) {
 		return nil, p.syntax("a filter needs one of == != < <= > >=")
 	}
 	p.skipSpace()
-	lit, err := p.literal()
+	f.literal, err = p.literal(comparison, f.op, end)
 	if err != nil {
 		return nil, err
 	}
-	f.literal = lit
 	p.skipSpace()
 	if p.pos != end {
 		return nil, p.syntax("a filter holds one comparison")
@@ -553,29 +582,44 @@ func (p *parser) current() ([]step, error) {
 	return ref, nil
 }
 
-// literal reads a JSON number, a quoted string, true, false or null.
-func (p *parser) literal() (document.Value, error) {
-	c := p.peek()
-	switch {
-	case c == '\'' || c == '"':
-		s, err := p.quoted(c, 0)
+// literal reads what a filter compares with, up to end, by the op written at
+// start: a quoted string, true, false, null, a JSON number, or after == a
+// bare word, which stands for the string it spells as in AWS's
+// $..interests[?(@.category==home)] (stepfunctions-asl.md 4.5). Any other
+// unquoted text, a path included, is refused: AWS's result is unrecorded
+// (ASL-19).
+func (p *parser) literal(start int, op string, end int) (document.Value, error) {
+	if q := p.peek(); q == '\'' || q == '"' {
+		s, err := p.quoted(q, 0)
 		return document.String(s), err
-	case p.eat("true"):
+	}
+	text := strings.TrimRight(p.src[p.pos:end], " ")
+	p.pos = end
+	switch text {
+	case "":
+		return nil, p.syntax("a filter compares with a value")
+	case "true":
 		return document.Bool(true), nil
-	case p.eat("false"):
+	case "false":
 		return document.Bool(false), nil
-	case p.eat("null"):
+	case "null":
 		return document.Null{}, nil
 	}
-	start := p.pos
-	for p.pos < len(p.src) && strings.IndexByte("+-.eE0123456789", p.src[p.pos]) >= 0 {
-		p.pos++
+	if n, err := document.ParseNumber(text); err == nil {
+		return n, nil
 	}
-	n, err := document.ParseNumber(p.src[start:p.pos])
-	if err != nil {
-		return nil, p.syntax("a filter compares with a number, a string, true, false or null")
+	if op == "==" && bareWord(text) {
+		return document.String(text), nil
 	}
-	return n, nil
+	return nil, p.unsupported(strings.TrimRight(p.src[start:end], " "))
+}
+
+// bareWord reports whether text is of ASCII letters and _ only, as every
+// bare word AWS publishes is.
+func bareWord(text string) bool {
+	return strings.IndexFunc(text, func(r rune) bool {
+		return r != '_' && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z')
+	}) < 0
 }
 
 // matching returns the index of the ")" closing the "(" at open, skipping

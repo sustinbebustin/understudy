@@ -125,6 +125,7 @@ func TestEvalDocumentedAndRecordedResults(t *testing.T) {
 		// part of the key.
 		{"bracket quote escape", `$['Test\""Name"']`, `{"Test\\\"\"Name\"":"found"}`, `"found"`, "aws-recorded, localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L27667"},
 		{"filter", "$.users[?(@.status == 0)]", `{"users":[{"year":1997,"status":0},{"year":1998,"status":1}]}`, `[{"year":1997,"status":0}]`, "aws-recorded, localstack@8b9a79f v2/base/test_base.snapshot.json:L1066"},
+		{"filter with a bare word", "$..interests[?(@.category==home)]", `{"data":{"firstname":"Jane","interests":[{"category":"home","type":"own","yearBuilt":"2004"},{"category":"auto","type":"car","yearBuilt":"2012"},{"category":"boat","type":"snowmobile","yearBuilt":"2020"},{"category":"home","type":"business","yearBuilt":"2009"}]}}`, `[{"category":"home","type":"own","yearBuilt":"2004"},{"category":"home","type":"business","yearBuilt":"2009"}]`, "aws-doc, the data flow simulator in https://aws.amazon.com/blogs/compute/using-jsonpath-effectively-in-aws-step-functions/"},
 		{"index ten of eleven", "$.items[10]", `{"items":[{"item_key":0},{"item_key":1},{"item_key":2},{"item_key":3},{"item_key":4},{"item_key":5},{"item_key":6},{"item_key":7},{"item_key":8},{"item_key":9},{"item_key":10}]}`, `{"item_key":10}`, "aws-recorded, localstack@8b9a79f v2/base/test_base.snapshot.json:L1360"},
 		{"wildcard on missing root items", "$[*]", `{}`, `[]`, "aws-recorded, localstack@8b9a79f v2/base/test_base.snapshot.json:L1432-L2180"},
 		{"wildcard on missing member", "$.items[*]", `{}`, `[]`, "aws-recorded, same lines"},
@@ -205,7 +206,7 @@ func TestEvalMissingDefinitePath(t *testing.T) {
 // dg/amazon-states-language-paths; spec#ref-paths).
 func TestReferencePathRefusesPlainConstructs(t *testing.T) {
 	for _, s := range []string{
-		"$.a[*]", "$.*", "$..a", "$.a[0:1]", "$.a[0,1]", "$.a[?(@.b == 1)]", "$.a[-1]",
+		"$.a[*]", "$.*", "$..a", "$.a[0:1]", "$.a[0,1]", "$.a[?(@.b == 1)]", "$.a[?(@.b == home)]", "$.a[-1]",
 	} {
 		t.Run(s, func(t *testing.T) {
 			if _, err := jsonpath.Parse(s, jsonpath.Plain); err != nil {
@@ -243,20 +244,37 @@ func TestPlainPathFunctionSelectsNothing(t *testing.T) {
 	}
 }
 
-// Multi-clause filters and filter scripts are refused with the construct
-// named; the coverage note declares the refusal (understudy's choice: AWS
-// accepts them at create, but what they evaluate to is unrecorded, ASL-19).
+// Constructs whose value on AWS is unrecorded are refused with the construct
+// named, and the coverage note declares the refusal. AWS accepts a
+// multi-clause filter at create (ASL-19); aws-samples workflows use a path on
+// a filter's right side and several names in one bracket, without showing
+// what they return (stepfunctions-asl.md 4.5). A Reference Path cannot use
+// any of them.
 func TestPlainPathRefusesUnsupportedConstructs(t *testing.T) {
-	for _, s := range []string{
-		"$.a[?(@.b == 1 && @.c == 2)]",
-		"$.a[?(@.b == 1 || @.c == 2)]",
-		"$.a[(@.length-1)]",
+	for _, tt := range []struct{ path, construct string }{
+		{"$.a[?(@.b == 1 && @.c == 2)]", "&&"},
+		{"$.a[?(@.b == 1 || @.c == 2)]", "||"},
+		{"$.a[(@.length-1)]", "(@.length-1)"},
+		{"$.approaches[?(@.workerId == $.agent_id)].approach", "== $.agent_id"},
+		{"$.a[?(@.b==@.c )]", "==@.c"},
+		{"$.[*].['bucket', 'key']", "['bucket', 'key']"},
+		{`$.a["b" ,"c",'d']`, `["b" ,"c",'d']`},
+		{"$.a[?(@['b','c'] == 1)]", "['b','c']"},
+		// A bare word is published after == only, and of letters and "_".
+		{"$.a[?(@.b != home)]", "!= home"},
+		{"$.a[?(@.b < home)]", "< home"},
+		{"$.a[?(@.b == 2026-12-24)]", "== 2026-12-24"},
+		{"$.a[?(@.b == two words)]", "== two words"},
 	} {
-		t.Run(s, func(t *testing.T) {
-			_, err := jsonpath.Parse(s, jsonpath.Plain)
-			var un *jsonpath.UnsupportedError
-			if !errors.As(err, &un) || un.Path != s || un.Construct == "" || !strings.Contains(s, un.Construct) {
-				t.Fatalf("Parse(%q, Plain) = %v, want an *UnsupportedError naming a construct of the path", s, err)
+		t.Run(tt.path, func(t *testing.T) {
+			_, err := jsonpath.Parse(tt.path, jsonpath.Plain)
+			un, ok := errors.AsType[*jsonpath.UnsupportedError](err)
+			if !ok || un.Path != tt.path || un.Construct != tt.construct {
+				t.Errorf("Parse(%q, Plain) = %v, want an *UnsupportedError naming %q", tt.path, err, tt.construct)
+			}
+			_, err = jsonpath.Parse(tt.path, jsonpath.Reference)
+			if _, ok := errors.AsType[*jsonpath.SyntaxError](err); !ok {
+				t.Errorf("Parse(%q, Reference) = %v, want a *SyntaxError", tt.path, err)
 			}
 		})
 	}
