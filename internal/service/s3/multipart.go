@@ -818,7 +818,10 @@ func uploadItems(u Uploads, q listQuery, idMarker string) ([]uploadItem, *awserr
 	if q.limit == 0 {
 		return nil, nil
 	}
-	entries, _ := page(slices.Sorted(maps.Keys(byKey)), listQuery{prefix: q.prefix, delimiter: q.delimiter, after: q.after, limit: q.limit + 1})
+	// The uploads in progress are put in key order for each page: that
+	// costs the uploads, which are few, not the bucket's keys.
+	keys := orderKeys(slices.Collect(maps.Keys(byKey)))
+	entries, _ := page(keys, everyKey, listQuery{prefix: q.prefix, delimiter: q.delimiter, after: q.after, limit: q.limit + 1})
 	for _, e := range entries {
 		if len(items) > q.limit {
 			break

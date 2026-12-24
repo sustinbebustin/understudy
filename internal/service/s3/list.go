@@ -3,7 +3,6 @@ package s3
 import (
 	"context"
 	"encoding/base64"
-	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -47,21 +46,30 @@ type listed struct {
 	prefix bool
 }
 
-// page lists keys, sorted by their bytes, as q asks: each common prefix
-// counts once against the limit and is listed only when it sorts after
-// q.after; truncated reports that another entry would follow. A zero limit
-// is an empty page that is not truncated (s3.md 9.1), so no listing mints
-// a marker or token from an empty page.
-func page(keys []string, q listQuery) (entries []listed, truncated bool) {
+// page lists the keys of keys that listable accepts, in byte order, as q
+// asks: each common prefix counts once against the limit and is listed only
+// when it sorts after q.after; truncated reports that another entry would
+// follow. A zero limit is an empty page that is not truncated (s3.md 9.1),
+// so no listing mints a marker or token from an empty page.
+//
+// The page reads on from q.after and passes the keys under a common prefix
+// without reading them, so it costs the entries it lists and the keys
+// listable refuses between them, not the keys the bucket holds.
+func page(keys *orderedKeys, listable func(key string) bool, q listQuery) (entries []listed, truncated bool) {
 	if q.limit == 0 {
 		return nil, false
 	}
-	for i := 0; i < len(keys); i++ {
-		if k := keys[i]; k <= q.after || !strings.HasPrefix(k, q.prefix) {
+	// The keys under q.prefix are one stretch of the order, which starts no
+	// earlier than q.prefix and ends at the first key not under it.
+	c := keys.from(max(q.prefix, q.after))
+	for k, ok := c.next(); ok && strings.HasPrefix(k, q.prefix); k, ok = c.next() {
+		if k <= q.after || !listable(k) {
 			continue
 		}
-		e, n := q.entry(keys[i:])
-		i += n - 1
+		e := q.entry(k)
+		if e.prefix {
+			c = keys.past(e.key)
+		}
 		if e.key <= q.after {
 			continue
 		}
@@ -73,25 +81,21 @@ func page(keys []string, q listQuery) (entries []listed, truncated bool) {
 	return entries, false
 }
 
-// entry is the entry keys[0], a key under q.prefix, lists as: the key, or
-// with a delimiter the common prefix up to its first delimiter after
-// q.prefix, which stands for keys[0] and every key after it under that
-// prefix. n is how many keys the entry covers.
-func (q listQuery) entry(keys []string) (e listed, n int) {
-	k := keys[0]
+// everyKey is the listable of a listing that reports every key it pages.
+func everyKey(string) bool { return true }
+
+// entry is the entry k, a key under q.prefix, lists as: the key, or with a
+// delimiter the common prefix up to its first delimiter after q.prefix,
+// which stands for every key under that prefix.
+func (q listQuery) entry(k string) listed {
 	if q.delimiter == "" {
-		return listed{key: k}, 1
+		return listed{key: k}
 	}
 	j := strings.Index(k[len(q.prefix):], q.delimiter)
 	if j < 0 {
-		return listed{key: k}, 1
+		return listed{key: k}
 	}
-	common := k[:len(q.prefix)+j+len(q.delimiter)]
-	n = 1
-	for n < len(keys) && strings.HasPrefix(keys[n], common) {
-		n++
-	}
-	return listed{key: common, prefix: true}, n
+	return listed{key: k[:len(q.prefix)+j+len(q.delimiter)], prefix: true}
 }
 
 // last is the key or common prefix a page ended at: the next page starts
@@ -179,17 +183,13 @@ func (p listParams) query(after string) listQuery {
 	return listQuery{prefix: p.prefix, delimiter: p.delimiter, after: after, limit: p.limit}
 }
 
-// liveKeys are the keys whose current version is an object, in byte
-// order: what ListObjects and ListObjectsV2 list.
-func liveKeys(o Objects) []string {
-	keys := make([]string, 0, len(o.Keys))
-	for k := range o.Keys {
-		if _, ok := o.live(k); ok {
-			keys = append(keys, k)
-		}
-	}
-	slices.Sort(keys)
-	return keys
+// pageLive is a page of the keys whose current version is an object, in
+// byte order: what ListObjects and ListObjectsV2 list.
+func (o *Objects) pageLive(q listQuery) (entries []listed, truncated bool) {
+	return page(o.inOrder(), func(key string) bool {
+		_, ok := o.live(key)
+		return ok
+	}, q)
 }
 
 // listedObjects splits a page into the objects and common prefixes a
@@ -237,7 +237,7 @@ func listObjects(in *s3api.ListObjectsInput, b *Bucket) (*s3api.ListObjectsOutpu
 		return nil, err
 	}
 	marker := smithy.Deref(in.Marker)
-	entries, truncated := page(liveKeys(b.Objects), p.query(marker))
+	entries, truncated := b.Objects.pageLive(p.query(marker))
 	contents, prefixes := listedObjects(b, entries, true)
 	out := &s3api.ListObjectsOutput{
 		Name: new(b.Name), Prefix: new(p.prefix), Delimiter: in.Delimiter, Marker: new(marker),
@@ -288,7 +288,7 @@ func listObjectsV2(in *s3api.ListObjectsV2Input, b *Bucket) (*s3api.ListObjectsV
 		}
 		after = key
 	}
-	entries, truncated := page(liveKeys(b.Objects), p.query(after))
+	entries, truncated := b.Objects.pageLive(p.query(after))
 	contents, prefixes := listedObjects(b, entries, in.FetchOwner != nil && *in.FetchOwner)
 	out := &s3api.ListObjectsV2Output{
 		Name: new(b.Name), Prefix: new(p.prefix), Delimiter: in.Delimiter,
@@ -373,7 +373,7 @@ func versionItems(b *Bucket, p listParams, keyMarker, versionMarker string) []ve
 			items = append(items, versionItem{key: keyMarker, version: chain[j], latest: j == 0})
 		}
 	}
-	entries, _ := page(slices.Sorted(maps.Keys(b.Objects.Keys)), listQuery{prefix: p.prefix, delimiter: p.delimiter, after: keyMarker, limit: p.limit + 1})
+	entries, _ := page(b.Objects.inOrder(), everyKey, listQuery{prefix: p.prefix, delimiter: p.delimiter, after: keyMarker, limit: p.limit + 1})
 	for _, e := range entries {
 		if len(items) > p.limit {
 			break

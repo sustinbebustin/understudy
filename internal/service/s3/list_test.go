@@ -2,10 +2,12 @@ package s3
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"pgregory.net/rapid"
 
@@ -58,7 +60,8 @@ func TestListingPagesConcatenate(t *testing.T) {
 		delimiter := rapid.SampledFrom([]string{"", "/", "-", "a/"}).Draw(t, "delimiter")
 		limit := rapid.IntRange(1, 4).Draw(t, "limit")
 
-		whole, truncated := page(keys, listQuery{prefix: prefix, delimiter: delimiter, limit: maxListKeys})
+		ordered := orderKeys(slices.Clone(keys))
+		whole, truncated := page(ordered, everyKey, listQuery{prefix: prefix, delimiter: delimiter, limit: maxListKeys})
 		if truncated {
 			t.Fatalf("a listing under the cap was truncated")
 		}
@@ -68,7 +71,7 @@ func TestListingPagesConcatenate(t *testing.T) {
 		var paged []listed
 		after := ""
 		for {
-			entries, more := page(keys, listQuery{prefix: prefix, delimiter: delimiter, after: after, limit: limit})
+			entries, more := page(ordered, everyKey, listQuery{prefix: prefix, delimiter: delimiter, after: after, limit: limit})
 			if len(entries) > limit {
 				t.Fatalf("page of %d entries over the limit %d", len(entries), limit)
 			}
@@ -82,6 +85,70 @@ func TestListingPagesConcatenate(t *testing.T) {
 			t.Fatalf("pages = %v, unpaginated = %v", paged, whole)
 		}
 	})
+}
+
+// fastest is the least wall time one of five runs of fn takes, which
+// leaves out what the machine was doing besides.
+func fastest(fn func()) time.Duration {
+	least := time.Duration(math.MaxInt64)
+	for range 5 {
+		start := time.Now()
+		fn()
+		least = min(least, time.Since(start))
+	}
+	return least
+}
+
+// TestPageCostDoesNotGrowWithTheKeys: a page seeks to its marker and past
+// each common prefix, so it takes as long near the end of many keys as at
+// their start, and as long over many keys under ten common prefixes as
+// over few. Reading from the first key to the marker, or the keys under a
+// common prefix, takes hundreds of times longer here, far past the 20x
+// margin.
+func TestPageCostDoesNotGrowWithTheKeys(t *testing.T) {
+	const few, many, pages, perPage = 1_000, 100_000, 100, 10
+	dirs := func(n int) []string {
+		keys := make([]string, n)
+		for i := range keys {
+			keys[i] = fmt.Sprintf("dir-%d/object-%07d", i%10, i)
+		}
+		return keys
+	}
+	keys := dirs(many)
+	large, small := orderKeys(keys), orderKeys(dirs(few))
+
+	walk := func(marker string) func() {
+		return func() {
+			after := marker
+			for range pages {
+				entries, _ := page(large, everyKey, listQuery{after: after, limit: perPage})
+				if len(entries) != perPage {
+					t.Fatalf("a page after %q lists %d keys, want %d", after, len(entries), perPage)
+				}
+				after = last(entries)
+			}
+		}
+	}
+	// orderKeys sorted keys, so the marker leaves just the pages walked.
+	early, late := fastest(walk("")), fastest(walk(keys[many-pages*perPage-1]))
+	if late > 20*early {
+		t.Errorf("%d pages at the end of %d keys take %s, at the start %s: a page reads the keys before its marker", pages, many, late, early)
+	}
+
+	grouped := func(ordered *orderedKeys) func() {
+		return func() {
+			for range pages {
+				entries, _ := page(ordered, everyKey, listQuery{delimiter: "/", limit: perPage})
+				if len(entries) != 10 {
+					t.Fatalf("a page with a delimiter lists %d common prefixes, want 10", len(entries))
+				}
+			}
+		}
+	}
+	under, over := fastest(grouped(small)), fastest(grouped(large))
+	if over > 20*under {
+		t.Errorf("%d pages of ten common prefixes over %d keys take %s, over %d keys %s: a page reads the keys under a common prefix", pages, many, over, few, under)
+	}
 }
 
 // liveBucket is a bucket whose keys each hold one object.
@@ -276,7 +343,7 @@ func TestVersionIDsCarryTheirSeq(t *testing.T) {
 // TestZeroMaxKeysListsNothing: max-keys=0 is an empty page, not truncated
 // (s3.md 9.1).
 func TestZeroMaxKeysListsNothing(t *testing.T) {
-	entries, truncated := page([]string{"a", "b"}, listQuery{limit: 0})
+	entries, truncated := page(orderKeys([]string{"a", "b"}), everyKey, listQuery{limit: 0})
 	if len(entries) != 0 || truncated {
 		t.Fatalf("page = %v, truncated %v; want no entries, not truncated", entries, truncated)
 	}
