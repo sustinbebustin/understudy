@@ -313,7 +313,7 @@ func (p *parser) bracket() (step, error) {
 	c := p.peek()
 	switch {
 	case c == '\'' || c == '"':
-		name, err := p.quoted(c)
+		name, err := p.quotedName(c)
 		if err != nil {
 			return nil, err
 		}
@@ -349,9 +349,21 @@ func (p *parser) close() error {
 	return nil
 }
 
-// quoted reads a quoted name; a backslash takes the next character
-// literally ($['Test\\\"\"Name\"'], stepfunctions-asl.md 4.5 recorded).
-func (p *parser) quoted(q byte) (string, error) {
+// quotedName reads a bracket name quoted with q. A backslash before a double
+// quote is part of a single-quoted name: AWS finds the key Test\""Name" at
+// $['Test\""Name"'] (stepfunctions-asl.md 4.5 recorded). No other escape is
+// recorded; those read as quoted has them.
+func (p *parser) quotedName(q byte) (string, error) {
+	if q == '\'' {
+		return p.quoted(q, '"')
+	}
+	return p.quoted(q, 0)
+}
+
+// quoted reads text quoted with q. A backslash takes the next character
+// literally and is dropped, by understudy's choice (ASL-19), but stays before
+// kept, when that is not 0.
+func (p *parser) quoted(q, kept byte) (string, error) {
 	p.pos++
 	var b strings.Builder
 	for p.pos < len(p.src) {
@@ -363,7 +375,10 @@ func (p *parser) quoted(q byte) (string, error) {
 		case '\\':
 			r, size := utf8.DecodeRuneInString(p.src[p.pos+1:])
 			if size == 0 {
-				return "", p.syntax("unterminated quoted name")
+				return "", p.syntax("unterminated quoted text")
+			}
+			if kept != 0 && r == rune(kept) {
+				b.WriteByte(c)
 			}
 			b.WriteRune(r)
 			p.pos += 1 + size
@@ -373,7 +388,7 @@ func (p *parser) quoted(q byte) (string, error) {
 			p.pos += size
 		}
 	}
-	return "", p.syntax("unterminated quoted name")
+	return "", p.syntax("unterminated quoted text")
 }
 
 // integer reads an optional sign and digits.
@@ -543,7 +558,7 @@ func (p *parser) literal() (document.Value, error) {
 	c := p.peek()
 	switch {
 	case c == '\'' || c == '"':
-		s, err := p.quoted(c)
+		s, err := p.quoted(c, 0)
 		return document.String(s), err
 	case p.eat("true"):
 		return document.Bool(true), nil

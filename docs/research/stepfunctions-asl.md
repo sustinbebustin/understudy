@@ -185,7 +185,7 @@ Paths "follow JsonPath syntax" ([D] [dg/amazon-states-language-paths](https://do
 | Construct | Example | Evidence |
 |---|---|---|
 | bracket for non-shorthand names | `$.abc.['def ghi']`; escapes `$.store\.book`, `$.foo\@bar` | [D] paths page; [Spec] [spec#ref-paths](https://states-language.net/spec.html#ref-paths) |
-| quote escapes in brackets | `$['Test\\\"\"Name\"']` read the key `Test\""Name"` | localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L27682-L27703 [R 2025-02-02] |
+| backslash before `"` in a single-quoted bracket name | `$['Test\""Name"']`, as decoded from the definition's JSON (one backslash), read the key `Test\""Name"` (one backslash): the backslash is part of the name | localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L27667, templates/scenarios/statemachines/escape_sequences_jsonpath.json5 [R 2025-02-02] |
 | index, negative slice, union | `$.vals[0]`, `$.vals[-3:]` -> `[30,40,50]`, `$.a[0,1]` -> `[1,2]` | [Spec] [spec#payload-template](https://states-language.net/spec.html#payload-template), [spec#using-inputpath-parameters-resultselector-resultpath-and-outputpath](https://states-language.net/spec.html#using-inputpath-parameters-resultselector-resultpath-and-outputpath) |
 | slice | `$.a[0:2]` -> `[1,2]` | [D] [dg/input-output-inputpath-params](https://docs.aws.amazon.com/step-functions/latest/dg/input-output-inputpath-params.html) |
 | wildcard, flatten | `$[*][*]` | [D] paths page |
@@ -195,6 +195,8 @@ Paths "follow JsonPath syntax" ([D] [dg/amazon-states-language-paths](https://do
 | wildcard or slice where the path is missing | `$[*]`, `$.items[*]`, `$.items[1:]`, `$.item.items[1:5].itemValue` on `{}` all give `[]`, no error | same file L1432-L2180 [R 2025-04-01] |
 
 A multi-value result is gathered into an array ([Spec] [spec#using-inputpath-parameters-resultselector-resultpath-and-outputpath](https://states-language.net/spec.html#using-inputpath-parameters-resultselector-resultpath-and-outputpath)). The recorded failure texts (`No results for path: $['x']`, `Missing property in path $['no']`) are those of the Java Jayway JsonPath library; inference only, but a strong hint for edge semantics such as definite versus indefinite paths. Creation accepts `..`, unions, negative indexes, `length()`, `&&` filters and `[*]` (ASL-19, recorded 2026-11-03); `$.a.length()` then fails at run time, unlike Jayway, with `States.Runtime` `The JSONPath '$.a.length()' specified for the field 'len.$' could not be found in the input '...'`. UNVERIFIED: what the other constructs return; the recording's `length()` failure ended the execution first (ASL-19).
+
+UNVERIFIED: a backslash before a single quote, a backslash or any other character in a bracket name, any backslash in a double-quoted name, and any in a filter's quoted string (ASL-19). The one recorded escape fits both "a backslash is never an escape in quotes" and "it escapes only the closing quote and itself". understudy keeps the recorded backslash and drops the others, taking the next character literally.
 
 ### 4.6 Runtime path errors (all recorded)
 
@@ -891,7 +893,13 @@ Expected: codes, messages and locations; whether 05 and 06 are definition errors
 asl_create ASL-19/00-create jp '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{
  "desc.$":"$..id","union.$":"$.a[0,2]","neg.$":"$.a[-1]","and.$":"$.o[?(@.x > 1 && @.y == 2)]","star.$":"$.o[*].x"},"End":true}}}'
 asl_run ASL-19/01 jp '{"a":[1,2,3],"o":[{"id":1,"x":1,"y":2},{"id":2,"x":2,"y":2}]}'
-asl_rm jp
+# Backslashes in quotes: each path is indefinite, so a key it does not find is [] and not a failure.
+# \u0027 is a single quote; the input holds both keys each path may name.
+asl_create ASL-19/02-create esc '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{
+ "single.$":"$..[\u0027it\\\u0027s\u0027]","pair.$":"$..[\u0027a\\\\b\u0027]","other.$":"$..[\u0027c\\d\u0027]","double.$":"$..[\"e\\\"f\"]",
+ "filter.$":"$.q[?(@.b == \u0027x\\\"y\u0027)]"},"End":true}}}'
+asl_run ASL-19/03 esc '{"it\u0027s":1,"it\\\u0027s":2,"a\\b":3,"a\\\\b":4,"cd":5,"c\\d":6,"e\"f":7,"e\\\"f":8,"q":[{"b":"x\"y"},{"b":"x\\\"y"}]}'
+asl_rm jp esc
 ```
 
 Expected: whether creation accepts each construct (record the create error if not, then remove that key and retry), and each value. The 2026-11-03 run also had `"len.$":"$.a.length()"`: creation accepted it and the run failed on it, `States.Runtime` (4.5), before any other value was written; it is dropped here.

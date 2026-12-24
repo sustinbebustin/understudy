@@ -183,6 +183,34 @@ func TestSFNStateMachineLifecycle(t *testing.T) {
 	wantMessage(t, err, "DescribeStateMachine after delete", "State Machine Does Not Exist: '"+machine+"'")
 }
 
+// Paths AWS is recorded or published evaluating (stepfunctions-asl.md 4.5):
+// each Pass state gives AWS's output for AWS's own path and input.
+func TestSFNJSONPath(t *testing.T) {
+	ctx := t.Context()
+	client := sfn.NewFromConfig(awsCfg)
+	role := statesRole(t)
+	tests := []struct{ name, fields, input, want string }{
+		{
+			// The path is $['Test\""Name"'] once decoded: its backslash is part
+			// of the key.
+			"backslash before a double quote", `"Parameters":{"value.$":"$['Test\\\"\"Name\"']"}`,
+			`{"Test\\\"\"Name\"":"Value\"\\"}`, `{"value":"Value\"\\"}`,
+		},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			machine := createMachine(t, client, name(t, fmt.Sprintf("sfn-path-%d", i)), `{"StartAt":"P","States":{"P":{"Type":"Pass",`+tt.fields+`,"End":true}}}`, role)
+			started, err := client.StartExecution(ctx, &sfn.StartExecutionInput{StateMachineArn: aws.String(machine), Input: aws.String(tt.input)})
+			ok(t, err, "StartExecution")
+			settleEmulator(t)
+			d := describeExecution(t, client, *started.ExecutionArn)
+			if d.Status != types.ExecutionStatusSucceeded || !sameJSON(t, aws.ToString(d.Output), tt.want) {
+				t.Errorf("execution = %s %s %s, want SUCCEEDED %s", d.Status, aws.ToString(d.Output), aws.ToString(d.Cause), tt.want)
+			}
+		})
+	}
+}
+
 // disableHostPrefix keeps StartSyncExecution on the configured endpoint:
 // the SDK otherwise sends it to sync-<host> (stepfunctions-api.md 3.3).
 func disableHostPrefix(stack *middleware.Stack) error {

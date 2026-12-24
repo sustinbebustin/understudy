@@ -4,6 +4,10 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Fixed
+
+- Step Functions keeps a backslash before a double quote in a single-quoted bracket name of a JSONPath, as AWS does: `$['a\"b']` reads the key `a\"b`, where the backslash was dropped and the execution failed with `States.Runtime` when no key `a"b` existed. The other backslashes in quoted names and filter strings, which are unrecorded, read as before.
+
 ## [0.2.1] - 2026-12-24
 
 ### Added

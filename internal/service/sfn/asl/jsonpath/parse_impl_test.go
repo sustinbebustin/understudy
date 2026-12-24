@@ -3,6 +3,7 @@ package jsonpath_test
 import (
 	"testing"
 
+	"github.com/sustinbebustin/understudy/internal/protocol/smithy/document"
 	"github.com/sustinbebustin/understudy/internal/service/sfn/asl/jsonpath"
 )
 
@@ -53,6 +54,29 @@ func TestIsContext(t *testing.T) {
 		if err != nil || p.IsContext() != want {
 			t.Errorf("Parse(%q).IsContext() = %v, %v; want %v", s, p.IsContext(), err, want)
 		}
+	}
+}
+
+// Only a backslash before a double quote in a single-quoted name is recorded
+// (stepfunctions-asl.md 4.5). Every other backslash in quotes is dropped and
+// the character after it taken literally, by understudy's choice (ASL-19).
+func TestQuotedEscapesUnrecorded(t *testing.T) {
+	for _, tt := range []struct{ path, input string }{
+		{`$['it\'s']`, `{"it's":"found"}`},
+		{`$['a\\b']`, `{"a\\b":"found"}`},
+		{`$['a\b']`, `{"ab":"found"}`},
+		{`$["a\"b"]`, `{"a\"b":"found"}`},
+		{`$["a\'b"]`, `{"a'b":"found"}`},
+	} {
+		got, err := parse(t, tt.path, jsonpath.Reference).Eval(decode(t, tt.input), nil)
+		if err != nil || !equal(got, document.String("found")) {
+			t.Errorf("Eval(%s) on %s = %v, %v; want \"found\"", tt.path, tt.input, got, err)
+		}
+	}
+	filter := `$[?(@.b == 'x\"y')]`
+	got, err := parse(t, filter, jsonpath.Plain).Eval(decode(t, `[{"b":"x\"y"}]`), nil)
+	if err != nil || !equal(got, decode(t, `[{"b":"x\"y"}]`)) {
+		t.Errorf("Eval(%s) = %v, %v; want the element whose b is x\"y", filter, got, err)
 	}
 }
 

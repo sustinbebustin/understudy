@@ -83,7 +83,8 @@ const (
 		"a Task or Map leaves a wider margin before the 25,000-event history limit than the recorded Pass and Choice steps (ASL-16); " +
 		"FULL jitter is drawn uniformly from understudy's seeded stream (ASL-10); " +
 		"IsTimestamp follows the documented RFC 3339 profile (ASL-07); " +
-		"a JSONPath function other than length() fails at run time as length() does (ASL-19). " +
+		"a JSONPath function other than length() fails at run time as length() does (ASL-19); " +
+		"a backslash in a quoted JSONPath name or filter string is dropped, except before a double quote in a single-quoted name, where AWS keeps it (ASL-19). " +
 		"Known differences from AWS: a runtime error's cause quotes the state's input as compact JSON, where AWS quotes the input as sent (ASL-04). " +
 		"A lambda:invoke InvocationType that resolves to anything but RequestResponse or Event fails with States.Runtime (SFN-13). " +
 		"InvocationType Event invokes the function through Lambda's asynchronous invoke and succeeds at once with StatusCode 202, Payload null and no ExecutedVersion, as recorded (SFN-13). " +

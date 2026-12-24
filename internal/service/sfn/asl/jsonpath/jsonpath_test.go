@@ -121,7 +121,9 @@ func TestEvalDocumentedAndRecordedResults(t *testing.T) {
 		{"bracket name with space", "$.abc.['def ghi']", `{"abc":{"def ghi":7}}`, `7`, "stepfunctions-asl.md 4.5, aws-doc paths page"},
 		{"escaped dot", `$.store\.book`, `{"store.book":1,"store":{"book":2}}`, `1`, "stepfunctions-asl.md 4.5, aws-doc paths page"},
 		{"escaped at", `$.foo\@bar`, `{"foo@bar":3}`, `3`, "stepfunctions-asl.md 4.5, aws-doc paths page"},
-		{"bracket quote escapes", `$['Test\\\"\"Name\"']`, `{"Test\\\"\"Name\"":"found"}`, `"found"`, "aws-recorded, localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L27682-L27703"},
+		// The path as AWS got it, after JSON decoding: one backslash, which is
+		// part of the key.
+		{"bracket quote escape", `$['Test\""Name"']`, `{"Test\\\"\"Name\"":"found"}`, `"found"`, "aws-recorded, localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L27667"},
 		{"filter", "$.users[?(@.status == 0)]", `{"users":[{"year":1997,"status":0},{"year":1998,"status":1}]}`, `[{"year":1997,"status":0}]`, "aws-recorded, localstack@8b9a79f v2/base/test_base.snapshot.json:L1066"},
 		{"index ten of eleven", "$.items[10]", `{"items":[{"item_key":0},{"item_key":1},{"item_key":2},{"item_key":3},{"item_key":4},{"item_key":5},{"item_key":6},{"item_key":7},{"item_key":8},{"item_key":9},{"item_key":10}]}`, `{"item_key":10}`, "aws-recorded, localstack@8b9a79f v2/base/test_base.snapshot.json:L1360"},
 		{"wildcard on missing root items", "$[*]", `{}`, `[]`, "aws-recorded, localstack@8b9a79f v2/base/test_base.snapshot.json:L1432-L2180"},
