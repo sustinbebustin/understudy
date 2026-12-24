@@ -4,6 +4,10 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Added
+
+- An EventBridge rule, with an event pattern or a schedule, starts a Step Functions state machine: `PutTargets` takes a state machine ARN of the rule's account and region, where it failed the entry with `NotImplemented`, so `aws_cloudwatch_event_target` on an `aws_sfn_state_machine` applies. Each matched event starts one execution as AWS recorded it, named `<event id>_<uuid>` with the whole event as its input, or what `Input`, `InputPath` or `InputTransformer` makes of it. A target without a `RoleArn` refuses the call with AWS's `ValidationException` `RoleArn is required for target <state machine ARN>.`; under `--iam-enforce enforce` the role must trust `events.amazonaws.com` and allow `states:StartExecution`. The target's retry policy and dead-letter queue apply. The new delivery mechanism is `events-to-states`, in the journal and in fault rules. That a retry names the same execution, that a missing state machine is found out at delivery and dead-lettered with `NO_RESOURCE`, and that a put without `RoleArn` keeps the stored role are inferred.
+
 ## [0.2.1] - 2026-12-24
 
 ### Added

@@ -1380,7 +1380,7 @@ type SQSQueue struct{ ARN aws.ARN; Body string; Attributes []MessageAttribute; G
 type LambdaFunction struct{ ARN aws.ARN; Qualifier string; Event []byte; Invocation InvocationType } // Event | RequestResponse (ESM uses Invoke directly, not the outbox)
 type SNSTopic struct{ ARN aws.ARN; Message string; Attributes []MessageAttribute; Subject, GroupID, DedupID string }
 type EventBus struct{ ARN aws.ARN; Entries []EventEntry }           // events:PutEvents, exactly 1 entry; EventEntry.Forwarded is the envelope and hop mark of an event a bus target forwards; DLQ under EventsToEvents and SchedulerToEvents only
-type StateMachine struct{ ARN aws.ARN; Input, Name string }        // states:StartExecution of a state machine, version or alias; SchedulerToStates only
+type StateMachine struct{ ARN aws.ARN; Input, Name string }        // states:StartExecution of a state machine, version or alias; SchedulerToStates and EventsToStates only
 type S3Object struct{ Bucket, Key string; Body []byte }             // s3:PutObject; takes no DLQ
 type HTTPEndpoint struct { // POST through internal/egress
 	URL                  url.URL
@@ -1390,7 +1390,7 @@ type HTTPEndpoint struct { // POST through internal/egress
 	DeadLetterAttributes []MessageAttribute // a raw notification's attributes, sent with its dead letter only
 }
 
-type Mechanism uint8 // closed: SNSToSQS | SNSToLambda | S3ToSQS | S3ToSNS | S3ToLambda | EventsToLambda | EventsToSQS | EventsToSNS | EventsToEvents | SNSToHTTP | LambdaToSQS | LambdaToSNS | LambdaToLambda | LambdaToEvents | LambdaToS3 | ESMToSQS | ESMToSNS | CloudWatchToSNS | CloudWatchToLambda | SchedulerToLambda | SchedulerToSQS | SchedulerToEvents | SchedulerToSNS | SchedulerToStates; EventsToEvents, LambdaToEvents and SchedulerToEvents deliver to EventBus, LambdaToS3 alone to S3Object, SchedulerToStates alone to StateMachine, SNSToHTTP alone to HTTPEndpoint
+type Mechanism uint8 // closed: SNSToSQS | SNSToLambda | S3ToSQS | S3ToSNS | S3ToLambda | EventsToLambda | EventsToSQS | EventsToSNS | EventsToEvents | SNSToHTTP | LambdaToSQS | LambdaToSNS | LambdaToLambda | LambdaToEvents | LambdaToS3 | ESMToSQS | ESMToSNS | CloudWatchToSNS | CloudWatchToLambda | SchedulerToLambda | SchedulerToSQS | SchedulerToEvents | SchedulerToSNS | SchedulerToStates | EventsToStates; EventsToEvents, LambdaToEvents and SchedulerToEvents deliver to EventBus, LambdaToS3 alone to S3Object, SchedulerToStates and EventsToStates to StateMachine, SNSToHTTP alone to HTTPEndpoint
 
 type Request struct {
 	Source    aws.ARN
@@ -1400,7 +1400,7 @@ type Request struct {
 	Policy    RetryPolicy // SNSManaged | EventBridgeTarget{MaxAge, MaxAttempts} | S3Notification | SNSHTTP{phase counts, delay targets, BackoffFunction} | None
 	DLQ       *aws.ARN
 	Sender    *LambdaSender // {Role, Carries: DestinationRecord | DeadLetter}; set for the Lambda and ESM mechanisms alone, which run as the execution role
-	As         Principal            // ExecutionRole{Role, RoleID, Session}; the Scheduler mechanisms, which run as a session of the schedule's execution role, and EventsToEvents when the event bus target has a RoleArn (iam-enforcement-surfaces.md 8.4)
+	As         Principal            // ExecutionRole{Role, RoleID, Session}; the Scheduler mechanisms, which run as a session of the schedule's execution role, and EventsToEvents and EventsToStates when the target has a RoleArn (iam-enforcement-surfaces.md 8.4)
 	Invocation *SchedulerInvocation // {ScheduleARN, TargetARN, Scheduled, ExecutionID, Template, OnPermanent}; the Scheduler mechanisms alone: each attempt's payload is rendered from it
 	AlarmAction *AlarmAction // {StateUpdated, Published}; CloudWatchToSNS alone: its Outcome goes back to CloudWatch for the Action history item
 }
@@ -1444,7 +1444,7 @@ SNS to HTTP (`SNSToHTTP`, `sns-http-delivery.md 8.2`) is the one mechanism that 
 | SNS -> HTTP/S | Subscribe (SubscriptionConfirmation), Publish (Notification), an unsigned `UnsubscribeURL` (UnsubscribeConfirmation) | signed POST through `internal/egress` to a host in `sns.httpDelivery.allow` (none by default) | the DeliveryPolicy's phases, every backoff linear (`sns-http-delivery.md 6.3`), its `throttlePolicy` stored and not applied; a Notification to the RedrivePolicy DLQ; a refusal journaled, never retried |
 | SQS -> Lambda | ESM poller cycle | sync `Invoke`, then internal `DeleteMessageBatch`, both `AsExecutionRole` | visibility timeout; DLQ by `maxReceiveCount` |
 | SQS -> SQS (DLQ) | the receive attempt that exceeds `maxReceiveCount` | inside SQS | no journal event of its own: the receive's event names both queues, and the moved message's enqueue event is the receive, so what its delivery leads to descends from it |
-| EventBridge -> Lambda, SQS, SNS | schedule timer or `PutEvents` | async `Invoke`, `SendMessage`, `Publish` with `Input`, `InputPath`, `InputTransformer` | stored target retry policy; unknown bus drops with 200 and a journal entry |
+| EventBridge -> Lambda, SQS, SNS, Step Functions | schedule timer or `PutEvents` | async `Invoke`, `SendMessage`, `Publish`, `StartExecution` named `<event id>_<uuid>` as a session of the target's `RoleArn` (`stepfunctions-api.md 10.1`), with `Input`, `InputPath`, `InputTransformer` | stored target retry policy; unknown bus drops with 200 and a journal entry |
 | S3 -> SQS, SNS, Lambda | object commit (`Deliver` effect) | `SendMessage`, `Publish`, async `Invoke` with `Records`; `s3:TestEvent` to SQS and SNS on configuration | async; per-key monotonic `sequencer` |
 | S3, Secrets Manager, SQS (SSE) -> KMS | synchronous, before the caller's lock | `GenerateDataKey`, `Decrypt`, `Encrypt` as `AsCaller` (forward access, `iam-sts-kms.md 5.8`), `Via: KMSForward` | journaled as KMS calls, faultable; recorded against the caller so the generated policy carries `kms:GenerateDataKey` and `kms:Decrypt` |
 | Lambda -> Logs | container log stream | internal `PutLogEventsInternal` as `AsExecutionRole` | none |
@@ -1625,7 +1625,7 @@ What understudy does not do, and the seam each addition would use. Everything in
 | Kinesis over CBOR or HTTP/2 prior knowledge | CBOR is a body variant of the awsJson codec on `internal/protocol/cbor`; HTTP/2 is `Server.Protocols` with `UnencryptedHTTP2` on the main listener. The edge answers both with a 501 diagnostic naming the client setting |
 | Kinesis resharding | a split or merge closes a `shardlog.Shard` and opens its children |
 | Kinesis enhanced fan-out | an `application/vnd.amazon.eventstream` encoder |
-| EventBridge targets on Kinesis streams or Step Functions state machines | a new `delivery.Target` variant and envelope builder for Kinesis; one more mechanism over `delivery.StateMachine` for Step Functions. The retry engine and journal edges are shared (16) |
+| EventBridge targets on Kinesis streams | a new `delivery.Target` variant and envelope builder. The retry engine and journal edges are shared (16) |
 | Step Functions Express workflows and Task integrations other than Lambda (SQS, SNS, DynamoDB, nested executions) | one more Task resource in the `asl` engine and one more `kernel.Invoke` in `service/sfn` (16) |
 | HTTP API integration subtypes (SQS, EventBridge) | `kernel.Invoke` calls from `apigatewayv2.InvokeApi`, not `delivery.Target` variants (`apigateway-http.md` 13.8); stored and answering 501 when reached |
 | REST API `HTTP`, `HTTP_PROXY` and `AWS` integrations, Velocity mapping templates | branches of `apigateway.InvokeRestApi` (`apigateway-rest.md` 12.2); answering 501 when reached |

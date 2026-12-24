@@ -172,6 +172,57 @@ A retry waits its interval, backoff and jitter on the emulator clock: advance th
 
 Under `--iam-enforce enforce`, creating or updating a machine checks the caller's `iam:PassRole` on its role (with `iam:PassedToService` `states.amazonaws.com`), that the role trusts `states.amazonaws.com`, and, with logging on, the role's log-delivery permissions. A Task whose role may not `lambda:InvokeFunction` the function fails with `Lambda.AWSLambdaException`. After a run, `understudy iam policy --principal <role or user ARN>` prints the policy each needs ([policy.md](policy.md)).
 
+## Starting from an EventBridge rule
+
+A rule starts an execution for each event its pattern matches, or for each fire of its schedule. The target needs a `RoleArn`, as on AWS; without one `put-targets` is refused:
+
+```sh
+aws stepfunctions create-state-machine --name on-order --role-arn arn:aws:iam::000000000000:role/sfn-role \
+  --definition '{"StartAt":"Done","States":{"Done":{"Type":"Succeed"}}}'
+aws events put-rule --name orders --event-pattern '{"source":["shop"]}'
+aws events put-targets --rule orders --targets \
+  'Id=flow,Arn=arn:aws:states:us-east-1:000000000000:stateMachine:on-order'
+# An error occurred (ValidationException) when calling the PutTargets operation: RoleArn is required for target
+# arn:aws:states:us-east-1:000000000000:stateMachine:on-order.
+aws events put-targets --rule orders --targets \
+  'Id=flow,Arn=arn:aws:states:us-east-1:000000000000:stateMachine:on-order,RoleArn=arn:aws:iam::000000000000:role/start-flow'
+# "FailedEntryCount": 0, "FailedEntries": []
+aws events put-events --entries '[{"Source":"shop","DetailType":"Order Placed","Detail":"{\"total\":250}"}]'
+# "EventId": "ae10ae8e-a3f4-4082-a543-29f25572be68"
+understudy settle
+# settled: no tracked work is pending
+aws stepfunctions list-executions --state-machine-arn arn:aws:states:us-east-1:000000000000:stateMachine:on-order \
+  --query 'executions[].[name,status]' --output text
+# ae10ae8e-a3f4-4082-a543-29f25572be68_f95ed945-f77d-4882-9402-dcaed490f912  SUCCEEDED
+```
+
+The execution's name is the event's id, an underscore and an id of its own, as AWS was recorded naming it. Its input is the whole event, or what the target's `Input`, `InputPath` or `InputTransformer` makes of it:
+
+```sh
+aws stepfunctions describe-execution --query input --output text --execution-arn \
+  arn:aws:states:us-east-1:000000000000:execution:on-order:ae10ae8e-a3f4-4082-a543-29f25572be68_f95ed945-f77d-4882-9402-dcaed490f912
+# {"version":"0","id":"ae10ae8e-a3f4-4082-a543-29f25572be68","detail-type":"Order Placed","source":"shop","account":"000000000000","time":"2026-12-24T20:08:49Z","region":"us-east-1","resources":[],"detail":{"total":250}}
+```
+
+A `rate()` rule fires once when it gets its first target, then once per interval of emulator time:
+
+```sh
+aws events put-rule --name hourly --schedule-expression 'rate(1 hour)'
+aws events put-targets --rule hourly --targets \
+  'Id=flow,Arn=arn:aws:states:us-east-1:000000000000:stateMachine:on-order,RoleArn=arn:aws:iam::000000000000:role/start-flow'
+understudy settle
+understudy clock advance 1h --settle
+# fired 2 timer(s):
+#   events.schedule arn:aws:events:us-east-1:000000000000:rule/hourly
+#   outbox.attempt 000000000000/us-east-1/e04bde89-ce9d-41c9-b21f-f8a74823313b
+# settled: no tracked work is pending
+aws stepfunctions list-executions --state-machine-arn arn:aws:states:us-east-1:000000000000:stateMachine:on-order \
+  --query 'length(executions)'
+# 3
+```
+
+The state machine must be in the rule's account and region; `put-targets` fails any other as an unsupported target. Under `--iam-enforce enforce` the target's role must trust `events.amazonaws.com` and allow `states:StartExecution` on the state machine, or the event goes to the target's dead-letter queue ([policy.md](policy.md#deliveries)). [EventBridge Scheduler](eventbridge-scheduler.md) starts state machines too.
+
 ## What is refused
 
 Anything understudy does not run is refused when the machine is created, never accepted and ignored. A definition using JSONata, variables, Distributed Map, activities, callbacks or a Task resource other than Lambda answers `InvalidDefinition` with code `UNSUPPORTED_BY_UNDERSTUDY`, which `validate-state-machine-definition` reports as a diagnostic, so `terraform plan` shows it too:
