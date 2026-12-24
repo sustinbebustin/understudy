@@ -1,6 +1,7 @@
 package ssm_test
 
 import (
+	"maps"
 	"strings"
 	"testing"
 
@@ -81,11 +82,11 @@ func TestRootParameterTypeChangeThroughSecureString(t *testing.T) {
 	})
 }
 
-// Every name of the default key aws/ssm calls KMS as ssm.amazonaws.com, so
-// nothing is recorded under the caller: no KeyId, the alias name, its alias
-// ARN in the call's scope and the key id KMS lists that alias for.
-// UNVERIFIED (SSM-22 step 08), ssm-parameters.md 5.6.
-func TestEveryNameOfTheDefaultKeyCallsKMSAsSSM(t *testing.T) {
+// Under every name of the default key aws/ssm the key's own policy grants
+// the caller, so the use needs no permission of the caller's: no KeyId, the
+// alias name, its alias ARN in the call's scope, the key id and the key ARN
+// (ssm-parameters.md 5.6).
+func TestEveryNameOfTheDefaultKeyIsGrantedByTheKey(t *testing.T) {
 	root, perr := access.ParsePrincipal("arn:aws:iam::000000000000:root")
 	if perr != nil {
 		t.Fatal(perr)
@@ -105,10 +106,18 @@ func TestEveryNameOfTheDefaultKeyCallsKMSAsSSM(t *testing.T) {
 			}
 		}
 		h.mustGet("/dflt/none", true)
+		calls := map[string]int{}
 		for _, u := range h.Access.Usage(access.Filter{Principal: root, Service: "kms"}) {
-			if _, ok := u.Mode.(access.AsCaller); ok {
-				h.Errorf("a default-key SecureString recorded %s under the caller", u.Action)
+			if _, ok := u.Mode.(access.AsCaller); !ok {
+				continue
 			}
+			calls[u.Action.String()] += u.Calls
+			if on, ok := u.Resource.(access.OnResource); !ok || on.ARN.String() != val(managed.Arn) || !u.GrantedByResource {
+				h.Errorf("%s is recorded on %+v, granted by the key %v; want the default key, granted by it", u.Action, u.Resource, u.GrantedByResource)
+			}
+		}
+		if want := map[string]int{"kms:Encrypt": 5, "kms:Decrypt": 5}; !maps.Equal(calls, want) {
+			h.Errorf("KMS calls recorded under the caller = %v, want %v", calls, want)
 		}
 	})
 }

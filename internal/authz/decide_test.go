@@ -85,8 +85,9 @@ func TestDecideRootKeepsBucketPolicyManagement(t *testing.T) {
 
 // The statement every AWS managed key grants its own account through
 // allows a caller of that account directly while kms:CallerAccount and
-// kms:ViaService hold: a session allowed only ssm: actions used
-// alias/aws/ssm (SSM-22 steps 08a and 08b, recorded 2026-11-03). Where a
+// kms:ViaService hold, as a session allowed only ssm: actions using
+// alias/aws/ssm shows (SSM-22 steps 08a and 08b, recorded 2026-11-03; that
+// key's policy was not recorded and is inferred to be this one). Where a
 // condition fails, the account statement delegates nothing for the action
 // and the denial names the resource-based policy, as AWS answered an
 // administrator's direct kms:Decrypt (SSM-22 step 03;

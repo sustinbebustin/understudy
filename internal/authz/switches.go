@@ -51,8 +51,8 @@ func Switches() []fidelity.Entry {
 		fidelity.Switch[string]{
 			Name: "kms.key-policy.wildcard-boundary", Value: "not-limited", Label: inferred,
 			Ref: "docs/research/" + evaluationNote + "#4.3", Record: "IAM-EVAL-37",
-			Settles: fidelity.NoScenario{Reason: "unrecorded: SSM-22 recorded that a key policy statement naming \"*\" allows a role session of the key's account " +
-				"directly, for a role without a permissions boundary; that a boundary or a session policy does not limit it follows the queue policy IAM-EVAL-19 " +
+			Settles: fidelity.NoScenario{Reason: "unrecorded: AWS documents that a key policy statement naming \"*\" allows a principal of the key's account " +
+				"directly, and SSM-22's role session, which had no permissions boundary, agrees; that a boundary or a session policy does not limit it follows the queue policy IAM-EVAL-19 " +
 				"recorded (" + evaluationNote + " 4.3)"},
 		}.Entry(),
 		// Get and Put are inferred; Delete is aws-doc (iam-enforcement-surfaces.md 6.3).

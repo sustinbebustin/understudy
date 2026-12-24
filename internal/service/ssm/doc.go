@@ -6,8 +6,7 @@
 //
 // A Standard SecureString value is sealed by KMS Encrypt with the
 // encryption context PARAMETER_ARN (ssm-parameters.md 5.2) through
-// kernel.Invoke, outside any cell lock: as the caller for a customer
-// managed key, as ssm.amazonaws.com for the default key alias/aws/ssm
+// kernel.Invoke, outside any cell lock, as the caller
 // (ssm-parameters.md 5.6).
 //
 // A committed create, overwrite, label or delete puts a Parameter Store
