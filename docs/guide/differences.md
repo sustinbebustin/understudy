@@ -81,7 +81,7 @@ understudy forwards DynamoDB to DynamoDB Local, so its answers carry Local's beh
 
 ## Kinesis
 
-The only Kinesis recording is of its access-denial answer (`kinesis/IAM-ENF/36-kinesis.json`), so this page lists no Kinesis difference. A success body lists each structure's members sorted by name, as every recorded awsJson service does; for Kinesis that order is inferred. What understudy answers that AWS's documentation does not fix, such as most error texts, is labelled per operation on the coverage page, and what it does not do is under [Kinesis limitations](streams.md#kinesis-limitations).
+The only Kinesis recording is of its access-denial answer (`kinesis/IAM-ENF/36-kinesis.json`), so this page lists no difference in Kinesis's own answers; how a Lambda mapping reads a stream's shards is under [Lambda](#lambda), stream mappings. A success body lists each structure's members sorted by name, as every recorded awsJson service does; for Kinesis that order is inferred. What understudy answers that AWS's documentation does not fix, such as most error texts, is labelled per operation on the coverage page, and what it does not do is under [Kinesis limitations](streams.md#kinesis-limitations).
 
 ## Lambda
 
