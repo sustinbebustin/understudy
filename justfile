@@ -97,7 +97,7 @@ test-docker:
 # Compare internal/ruler with AWS's Java Event Ruler, pinned in
 # internal/ruler/testdata/rulerdiff/pom.xml. Needs Docker, or a JDK 21 with Maven.
 ruler-diff:
-    go test -tags rulerdiff -count=1 -run TestJavaRulerDifferential ./internal/ruler
+    go test -tags rulerdiff -count=1 -run '^TestJavaRuler' ./internal/ruler
 
 # Verify the vendored models and the AWS managed policy catalogue, then run
 # every go:generate directive.
