@@ -76,7 +76,11 @@ func fuzzOperations(tb testing.TB, p ref.ProtocolID) []fuzzOperation {
 	all := binders()
 	var out []fuzzOperation
 	for _, op := range operationsOf(tb, p) {
-		if m, ok := all[op.ID.Service].MethodByName(op.ID.Name); ok {
+		binder, ok := all[op.ID.Service]
+		if !ok {
+			tb.Fatalf("generated() lists the service %s and binders() does not; add its Binder there", op.ID.Service)
+		}
+		if m, ok := binder.MethodByName(op.ID.Name); ok {
 			out = append(out, fuzzOperation{op: op, input: m.Type.In(1).In(2).Elem()})
 		}
 	}
@@ -136,18 +140,22 @@ func decodeHostile(t *testing.T, codec edge.Codec, o fuzzOperation, r *http.Requ
 }
 
 // fuzzRPC fuzzes the decoder of a protocol that carries the whole input in
-// the body. seeds are bodies to try on the operations named.
+// the body. Every run tries the hostile bodies. The compliance corpus and the
+// recorded requests, which internal/protocoltest and internal/parity replay,
+// are seeds only under -fuzz.
 func fuzzRPC(f *testing.F, p ref.ProtocolID, corpus string, hostile []string) {
 	f.Helper()
 	ops := fuzzOperations(f, p)
 	codec := server.Codecs()[p]
-	for i, c := range fuzzseed.CorpusRequests(f, corpus) {
-		f.Add(uint16(i*7%len(ops)), c.Body) //nolint:gosec // below the operation count
-	}
 	for i, text := range hostile {
 		f.Add(uint16(i*31%len(ops)), []byte(text)) //nolint:gosec // below the operation count
 	}
-	addRecorded(f, ops, p)
+	if fuzzseed.Fuzzing() {
+		for i, c := range fuzzseed.CorpusRequests(f, corpus) {
+			f.Add(uint16(i*7%len(ops)), c.Body) //nolint:gosec // below the operation count
+		}
+		addRecorded(f, ops, p)
+	}
 	f.Fuzz(func(t *testing.T, i uint16, body []byte) {
 		o := ops[int(i)%len(ops)]
 		r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", bytes.NewReader(body))
@@ -158,21 +166,14 @@ func fuzzRPC(f *testing.F, p ref.ProtocolID, corpus string, hostile []string) {
 	})
 }
 
-// maxSeedsPerService keeps the seed run short; the recordings repeat the
-// same operations many times.
-const maxSeedsPerService = 60
-
 // addRecorded seeds an RPC target with bodies recorded from AWS clients.
 func addRecorded(f *testing.F, ops []fuzzOperation, p ref.ProtocolID) {
 	f.Helper()
 	for _, svc := range recordedServices(p) {
-		n := 0
 		for _, x := range fuzzseed.RecordedRequests(f, string(svc)) {
 			body, _ := fuzzseed.Bytes(x.Request.Body)
-			i, ok := indexOf(ops, svc, recordedOperation(x, body))
-			if ok && n < maxSeedsPerService {
+			if i, ok := indexOf(ops, svc, recordedOperation(x, body)); ok {
 				f.Add(i, body)
-				n++
 			}
 		}
 	}
@@ -256,11 +257,9 @@ func hostilePath(op *registry.Operation, label string) string {
 	return cmp.Or(b.String(), "/")
 }
 
-// fuzzREST fuzzes the decoder of a REST protocol.
-func fuzzREST(f *testing.F, p ref.ProtocolID, corpus string, svc ref.ServiceID, seeds []restSeed) {
+// addCorpus seeds a REST target with the compliance corpus.
+func addCorpus(f *testing.F, ops []fuzzOperation, corpus string) {
 	f.Helper()
-	ops := fuzzOperations(f, p)
-	codec := server.Codecs()[p]
 	for i, c := range fuzzseed.CorpusRequests(f, corpus) {
 		header, value := "", ""
 		if names := slices.Sorted(maps.Keys(c.Header)); len(names) > 0 {
@@ -269,12 +268,22 @@ func fuzzREST(f *testing.F, p ref.ProtocolID, corpus string, svc ref.ServiceID, 
 		_, query, _ := strings.Cut(c.Target, "?")
 		f.Add(uint16(i*7%len(ops)), "label", query, header, value, c.Body) //nolint:gosec // below the operation count
 	}
+}
+
+// fuzzREST fuzzes the decoder of a REST protocol, with the seeds of fuzzRPC.
+func fuzzREST(f *testing.F, p ref.ProtocolID, corpus string, svc ref.ServiceID, seeds []restSeed) {
+	f.Helper()
+	ops := fuzzOperations(f, p)
+	codec := server.Codecs()[p]
 	for _, s := range seeds {
 		i, ok := indexOf(ops, svc, s.operation)
 		if !ok {
 			f.Fatalf("%s has no operation %s", svc, s.operation)
 		}
 		f.Add(i, s.label, s.query, s.header, s.value, []byte(s.body))
+	}
+	if fuzzseed.Fuzzing() {
+		addCorpus(f, ops, corpus)
 	}
 	f.Fuzz(func(t *testing.T, i uint16, label, query, header, value string, body []byte) {
 		o := ops[int(i)%len(ops)]
@@ -332,7 +341,10 @@ func FuzzDecodeRESTXML(f *testing.F) {
 		{"PutObject", "%2e%2e%2F", "x-id=PutObject", "X-Amz-Meta-A", "\xe9", "body"},
 		{"GetObject", "l", "versionId=&partNumber=1", "If-Modified-Since", "Tue, 29 Apr 2014 18:30:38 GMT", ""},
 	}
-	fuzzREST(f, ref.RESTXML, "restXml", "s3", slices.Concat(seeds, recordedXML(f)))
+	if fuzzseed.Fuzzing() {
+		seeds = append(seeds, recordedXML(f)...)
+	}
+	fuzzREST(f, ref.RESTXML, "restXml", "s3", seeds)
 }
 
 // recordedXML are the XML bodies recorded from S3 clients.
@@ -345,7 +357,7 @@ func recordedXML(f *testing.F) []restSeed {
 	var out []restSeed
 	for _, x := range fuzzseed.RecordedRequests(f, "s3") {
 		body, _ := fuzzseed.Bytes(x.Request.Body)
-		if len(out) == maxSeedsPerService || !bytes.HasPrefix(body, []byte("<")) {
+		if !bytes.HasPrefix(body, []byte("<")) {
 			continue
 		}
 		_, query, _ := strings.Cut(x.Request.URL, "?")

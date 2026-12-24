@@ -74,6 +74,23 @@ type valueDrawer struct {
 	p ref.ProtocolID
 	// response draws an output rather than an input.
 	response bool
+	// full gives every member down to those of a listed structure a value,
+	// so that a run reaches members few operations have.
+	full bool
+}
+
+// drawStructure draws a value of s, half the time a full one.
+func drawStructure(t *rapid.T, d valueDrawer, s *smithy.Schema) structValue {
+	d.full = rapid.Bool().Draw(t, "full")
+	return d.structure(t, s, 0)
+}
+
+// omits draws whether a structure at depth leaves m out.
+func (d valueDrawer) omits(t *rapid.T, m *smithy.Member, depth int) bool {
+	if always(m) || d.full && depth <= 2 {
+		return false
+	}
+	return rapid.IntRange(0, 2+depth).Draw(t, "omit "+m.Name) != 0
 }
 
 // dropsEmpty reports whether p has no text for an empty collection or
@@ -100,7 +117,7 @@ func (d valueDrawer) carries(m *smithy.Member) bool {
 func (d valueDrawer) structure(t *rapid.T, s *smithy.Schema, depth int) structValue {
 	out := structValue{}
 	for _, m := range s.Members {
-		if !d.carries(m) || !always(m) && rapid.IntRange(0, 2+depth).Draw(t, "omit "+m.Name) != 0 {
+		if !d.carries(m) || d.omits(t, m, depth) {
 			continue
 		}
 		if v, ok := d.value(t, m, locationOf(m), depth+1); ok {
@@ -137,7 +154,13 @@ func (d valueDrawer) value(t *rapid.T, m *smithy.Member, at location, depth int)
 		return d.union(t, s, depth)
 	case smithy.TypeList:
 		var out []any
-		for range rapid.IntRange(0, max(0, 3-depth/3)).Draw(t, "elements") {
+		counts := rapid.IntRange(0, max(0, 3-depth/3))
+		if depth == 1 && !isContainer(s.Members[0].Target) {
+			// awsQuery indexes past nine sort differently as numbers and as
+			// text.
+			counts = rapid.OneOf(counts, rapid.Just(11))
+		}
+		for range counts.Draw(t, "elements") {
 			if v, ok := d.element(t, s, s.Members[0], at, depth); ok {
 				out = append(out, v)
 			}
@@ -219,7 +242,10 @@ func (d valueDrawer) timestamp(t *rapid.T, f smithy.TimestampFormat) time.Time {
 func (d valueDrawer) text(t *rapid.T, m *smithy.Member, at location, name string) string {
 	switch {
 	case at == inHeader && m.Target.MediaType == "":
-		return rapid.StringMatching(`[!-~]([ -~]{0,6}[!-~])?`).Draw(t, name)
+		return rapid.OneOf(
+			rapid.StringMatching(`[!-~]([ -~]{0,6}[!-~])?`),
+			rapid.StringMatching(`[a",\\]{1,6}`), // what a header list quotes and escapes
+		).Draw(t, name)
 	case at == inLabel:
 		return "l" + rapid.String().Draw(t, name)
 	case d.response && m.Target.ID == "com.amazonaws.iam#policyDocumentType":
