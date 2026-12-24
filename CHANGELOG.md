@@ -4,6 +4,10 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Fixed
+
+- An EventBridge Scheduler `cron()` at a local time that occurs twice when clocks go back fires at the second, after the shift, as AWS's user guide now says ("skips the first 2:30 a.m., before the shift"). It fired at the first, one hour early, which is what the guide said until autumn 2026: `cron(30 1 * * ? *)` in `America/New_York` now fires at `2026-11-01T06:30:00Z`, where it fired at `05:30:00Z`. A schedule created during the first pass runs that night too, where it waited a day. AWS documents a daily cron; that one firing more often is silent for the whole first pass is inferred. The switch `scheduler.cron.repeated-time` names the rule. `at()`, `rate()`, times the spring change skips and EventBridge rules are unchanged.
+
 ## [0.2.1] - 2026-12-24
 
 ### Added

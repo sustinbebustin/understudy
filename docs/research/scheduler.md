@@ -226,7 +226,7 @@ Recorded (SCH-01, 2026-11-03), for a create through the AWS CLI that omitted the
 - Syntax `at(yyyy-mm-ddThh:mm:ss)`; "EventBridge Scheduler ignores the `StartDate` and `EndDate` you specify for the schedule" ([schedule-types](https://docs.aws.amazon.com/scheduler/latest/UserGuide/schedule-types.html)). The time is wall-clock time in `ScheduleExpressionTimezone` (the guide's example `at(2022-11-20T13:00:00)` with `America/Los_Angeles` "runs once at 1pm UTC-8").
 - Recorded refusals: `at(2021-12-31T23:59:59Z)` (a zone suffix) and `at(2021-12-31)` (date only), "Invalid Schedule Expression <expr>." (third-party-recorded L271-L302, validated 2025-01-26).
 - **A past time is accepted**: `at(2022-12-31T23:59:59)` created on 2025-02-02 returned a `ScheduleArn` (third-party-recorded L303-L314; test `test_scheduler.py:L146-L203`, `FLEXIBLE` window of 4 minutes, nonexistent Lambda target). Such a schedule fires at once: `at(...17:43:19)` created at 17:45:19 was delivered 17:45:59 with scheduled time 17:43:19Z, and a disabled past-due one fired when enabled (SCH-09, recorded 2026-11-03).
-- Seconds are honoured: an `at()` at `:45` carried scheduled time `17:48:45Z` (SCH-09). `at(2030-01-01T00:00)` without seconds is accepted; fractional seconds, single-digit fields and a space for `T` are refused with "Invalid Schedule Expression <expr>." (SCH-03, recorded 2026-11-03). An `at` time inside a spring-forward gap is UNVERIFIED and not recordable on demand.
+- Seconds are honoured: an `at()` at `:45` carried scheduled time `17:48:45Z` (SCH-09). `at(2030-01-01T00:00)` without seconds is accepted; fractional seconds, single-digit fields and a space for `T` are refused with "Invalid Schedule Expression <expr>." (SCH-03, recorded 2026-11-03). An `at` time inside a spring-forward gap is UNVERIFIED and not recordable on demand. So is one that a fall back repeats: the guide's daylight-saving text (5.4) speaks of cron expressions only. understudy takes `time.Date`'s answer, the first pass in a zone behind UTC (America/New_York) and the second in one ahead (Europe/Berlin); SCH-13 (15.14) asks AWS.
 - A one-time schedule "still counts against your account quota after it has completed running" (aws-doc schedule-types).
 
 ### 5.2 rate()
@@ -247,7 +247,10 @@ Recorded (SCH-01, 2026-11-03), for a create through the AWS CLI that omitted the
 ### 5.4 Time zones and daylight saving time
 
 - "EventBridge Scheduler supports configuring cron-based and one-time schedules in any time zone that you specify. EventBridge Scheduler uses the Time Zone Database maintained by the Internet Assigned Numbers Authority (IANA)." (aws-doc schedule-types.) Five census patterns use the legacy link name `US/Eastern`; the zone database Go embeds carries it (`lib/time/zoneinfo.zip` at Go 1.27.3 lists `US/Eastern`, `EST5EDT`, `Etc/UTC`, `UTC`, `GMT`).
-- Spring forward: "if a cron expression falls on a non-existent date and time, your schedule invocation is skipped." Fall back: "your schedule runs only once and does not repeat its invocation", in the example `cron(30 2 * * ? *)` in America/Los_Angeles "runs the schedule only once at 2:30 a.m. before the shift occurs" (aws-doc schedule-types). The guide's examples are daily; that an hourly cron in a repeated hour also fires only on the first pass is inferred from "runs only once and does not repeat". Recording either needs a DST transition date; no case is queued.
+- Spring forward: "if a cron expression falls on a non-existent date and time, your schedule invocation is skipped"; in the example "EventBridge Scheduler skips the schedule invocation on that day, and resumes running the schedule normally the following day" (aws-doc schedule-types).
+- Fall back: "your schedule runs only once and does not repeat its invocation", at the **second** pass: "When time shifts backwards in the Fall from 2:59 a.m. to 2:00 a.m., 2:30 a.m. occurs twice. EventBridge Scheduler skips the first 2:30 a.m., before the shift, and runs the schedule only once, at the second 2:30 a.m., after the shift" (aws-doc schedule-types, read 2026-12-24). AWS reversed this sentence in autumn 2026: the page archived on 2026-09-02 said "runs the schedule only once at 2:30 a.m. before the shift occurs", and understudy fired at the first pass until 2026-12-24.
+- The example is loose. It is `cron(30 2 * * ? *)` in America/Los_Angeles, whose clocks go back from 1:59 to 1:00, so 2:30 never repeats there; 2:59 to 2:00 is Europe's change (and Sydney's). Read as the rule, it puts `cron(30 1 * * ? *)` in America/Los_Angeles at 01:30 PST.
+- The example is daily. That a cron firing more often follows the same rule, and so is silent for the whole first pass, is inferred from "runs only once and does not repeat". Both are the switch `scheduler.cron.repeated-time` (14.12); no fall back is recorded, and SCH-13 (15.14) waits for one.
 - "Daylight-savings time adjustments do not apply to schedules in universal coordinated time (UTC)" (aws-doc).
 - An invalid zone is refused with "Invalid timezone <zone>." (SCH-04, recorded 2026-11-03); an omitted zone reads back `UTC` (SCH-01, SCH-05). `US/Eastern` is echoed as sent (SCH-04). Terraform always sends `UTC` when the configuration names none (tf `schedule.go:L136-L141`), so `ScheduleExpressionTimezone` must echo as sent.
 
@@ -456,7 +459,7 @@ Targets: templated Lambda, SQS, SNS and EventBridge event bus targets in the sch
 
 1. `internal/schedexpr` gains: a per-service error text (Scheduler: `Invalid Schedule Expression <expr>.` with the expression verbatim; rules unchanged), an `at(yyyy-mm-ddThh:mm:ss)` parser, Scheduler rate units per `scheduler.rate.unit-agreement`, and cron evaluation in a `*time.Location`. The rules' `Next` stays UTC and byte-identical; rules tests are the guard. Whether the cron grammar differs from the rules' (5.3) stays a recorded difference until SCH-03.
 2. Zones: `time.LoadLocation` with `time/tzdata` imported by the scheduler package, since the image has no zone files (1 item 6). Run `just budgets` and report the size against the 48 MiB ceiling; a breach goes to the maintainer.
-3. Cron in a zone: iterate UTC minute instants after `after`, take each instant's civil time in the zone, and fire when it matches and is the **first** instant with that civil minute (fall back fires once, 5.4). A civil time that never occurs (spring forward) is never produced by this walk, so it is skipped (5.4). Property tests: in UTC the result equals the rules' `Next`; no civil minute fires twice; across a spring-forward gap no fire is lost outside the gap.
+3. Cron in a zone: iterate UTC minute instants after `after`, take each instant's civil time in the zone, and fire when it matches and is the **last** instant with that civil minute (fall back fires once, at the second pass, 5.4). A schedule planned during the first pass still has that night's fire ahead of it. A civil time that never occurs (spring forward) is never produced by this walk, so it is skipped (5.4). Property tests: in UTC the result equals the rules' `Next`; no civil minute fires twice; across a spring-forward gap no fire is lost outside the gap.
 4. Rate: the first fire is the write instant when no `StartDate` is given ("immediately", 5.2), else `StartDate`; then every interval; nothing at or after `EndDate`. The zone is ignored. `rate(1 days)` is 24 hours.
 5. At: due at the civil time in the zone; fires once; `StartDate` and `EndDate` ignored. A past `at()` is accepted and handled per `scheduler.at.past-due`.
 6. The future-fire check: a cron or rate schedule with no fire in `[max(now, StartDate), EndDate)` is refused with the recorded text of 2.4, `null` for an absent date and the request instant for an enabled schedule without `StartDate` (SCH-03, recorded 2026-11-03). A rate schedule whose `EndDate` is not after its start, or after now without one, gets "The StartDate you specify must come before the EndDate." instead. `at()` is exempt (5.1).
@@ -538,10 +541,10 @@ The policy generator (`/iam/policy`) lists the caller actions above and, for eac
 | `scheduler.retry.permanent-errors` | `not-retried`: client-side target errors go to the dead-letter queue at once (or `retried`) | aws-recorded (SCH-08) | 7.1 | SCH-08 |
 | `scheduler.dead-letter.target-arn` | `configured`: the target as configured, the universal form only for a universal target (constant, not a switch) | aws-recorded (SCH-08); was `universal-form` (aws-doc) until 2026-11-03 | 7.2 | SCH-08 |
 | `scheduler.timezone.omitted` | `utc`: `UTC` when none was sent (constant, not a switch) | aws-recorded (SCH-01); was `absent` until 2026-11-03 | 4.2 | SCH-01 |
-
 | `scheduler.denial.status` | `AccessDeniedException` at 403 (or 400) | aws-recorded (SCH-10) | 2.4; [iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 12.3 | SCH-10 step 01 |
+| `scheduler.cron.repeated-time` | `second-pass`: a cron at a local time that a fall back repeats runs once, after the shift; was the first pass until 2026-12-24 | aws-doc for a daily cron, inferred for one that fires more often | 5.4 | SCH-13 |
 
-The first five carry the census patterns and the dead-letter path, and are switches. `scheduler.dead-letter.target-arn` and `scheduler.timezone.omitted` are not: each is a named constant in the service package with a coverage-note clause. SCH-08 and SCH-01 contradicted both, and the constants now hold the recorded values, so neither needs a switch. The SCH steps cannot be replayed (Scheduler is restJson1, which the replayer does not route), so every recorded switch names its steps in a `NoScenario` reason. The sixth switch is `scheduler.denial.status`, Scheduler's row of the denial-identity table ([iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 12.3), where every row names its own switch.
+The first five carry the census patterns and the dead-letter path, and are switches. `scheduler.dead-letter.target-arn` and `scheduler.timezone.omitted` are not: each is a named constant in the service package with a coverage-note clause. SCH-08 and SCH-01 contradicted both, and the constants now hold the recorded values, so neither needs a switch. The SCH steps cannot be replayed (Scheduler is restJson1, which the replayer does not route), so every recorded switch names its steps in a `NoScenario` reason. The sixth switch is `scheduler.denial.status`, Scheduler's row of the denial-identity table ([iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 12.3), where every row names its own switch. The seventh, `scheduler.cron.repeated-time`, has one value: the first pass is what AWS's guide said before autumn 2026, not a reading anything supports now.
 
 ### 14.13 What must never be faked
 
@@ -567,7 +570,7 @@ The first five carry the census patterns and the dead-letter path, and are switc
 
 Agents never run these. A maintainer runs them in the recording shell of [recording-kit.md](../recording-kit.md) sections 1 and 2 (`$P`, `$R`, `$A`, `$Q`, `$REC`, `rec`), with `jq` installed. Each case records under the item `SCH` (`$REC/SCH/<step>`) and writes `notes.md` with one line per expectation (`matches`, `differs: <what>`). Before distilling, apply 14.14.8. Costs: Scheduler's first 14 million invocations a month are free and these cases make a few hundred at most; SQS, SNS, Lambda, EventBridge and IAM stay in the free tier ([recording-kit.md](../recording-kit.md) section 4). No case creates a KMS key. If a free-plan SCP denies a call, discard it and note `n/a (free-plan SCP)`.
 
-Recorded 2026-11-03 in us-east-2, every case; the results are in `testdata/parity/scheduler/SCH/notes.md` and in the sections above. Recipe changes the run showed are needed: the AWS CLI refuses an empty tag value client-side, so `06-tag-empty-value` needs a raw request; `list-schedules` takes `--group-name`, not `--schedule-group` (15.11, amended); SCH-08 needs `$P-sch` purged first (15.9, amended); SCH-10's teardown must delete `$P-v2` (15.11, amended). The steps cannot be replayed: the parity replayer routes only awsJson and awsQuery requests.
+SCH-01 to SCH-10 were recorded 2026-11-03 in us-east-2; SCH-11, SCH-12 and SCH-13 still wait. The results are in `testdata/parity/scheduler/SCH/notes.md` and in the sections above. Recipe changes the run showed are needed: the AWS CLI refuses an empty tag value client-side, so `06-tag-empty-value` needs a raw request; `list-schedules` takes `--group-name`, not `--schedule-group` (15.11, amended); SCH-08 needs `$P-sch` purged first (15.9, amended); SCH-10's teardown must delete `$P-v2` (15.11, amended). The steps cannot be replayed: the parity replayer routes only awsJson and awsQuery requests.
 
 ### 15.1 Setup shared by the cases
 
@@ -609,7 +612,7 @@ recv() {  # recv <step> <queue name>: drain up to 30 messages with every attribu
 }
 ```
 
-`at_in` takes a signed offset (`+4`, `-2`). Run the cases in order: an enabled `rate` schedule without `StartDate` starts invoking at once (5.2), so SCH-01, SCH-02 and any SCH-04 step AWS unexpectedly accepts may put messages on `$P-sch`, which SCH-07 and SCH-09 purge first. Section 15.14 removes everything this setup creates.
+`at_in` takes a signed offset (`+4`, `-2`). Run the cases in order: an enabled `rate` schedule without `StartDate` starts invoking at once (5.2), so SCH-01, SCH-02 and any SCH-04 step AWS unexpectedly accepts may put messages on `$P-sch`, which SCH-07 and SCH-09 purge first. Section 15.15 removes everything this setup creates.
 
 ### 15.2 SCH-01: read shapes and defaults
 
@@ -1046,7 +1049,28 @@ done
 rm -f "$REC/_work/SCH/sch12.py" "$REC/_work/SCH/sch12err.py" "$REC/_work/SCH/sch12.zip" "$REC/_work/SCH/sch12err.zip"
 ```
 
-### 15.14 Final sweep
+### 15.14 SCH-13: a repeated local time
+
+Settles which pass of a repeated local time a cron runs at (5.4, `scheduler.cron.repeated-time`), whether one that fires more often than daily is silent for the whole first pass (inferred), and which pass an `at()` names (5.1). It needs a night when a zone sets its clocks back, such as Australia/Sydney's on 2027-04-04: at 03:00 AEDT (2027-04-03T16:00:00Z) clocks return to 02:00 AEST, so 02:00-02:59 is 15:00-15:59Z and then 16:00-16:59Z. Under USD 0.01, five minutes to create at any time before 2027-04-03T13:00:00Z and five to read after 18:00Z.
+
+```sh
+aws sqs purge-queue --queue-url "$Q/$P-sch"; sleep 60
+aws sqs set-queue-attributes --queue-url "$Q/$P-sch" --attributes MessageRetentionPeriod=1209600
+AU=(--schedule-expression-timezone Australia/Sydney)
+IN13() { jq -nc --arg n "$1" '{Input: ($n + " <aws.scheduler.scheduled-time>")}'; }
+mk 13-daily z1 'cron(30 2 * * ? *)' "${AU[@]}" --start-date 2027-04-03T12:00:00Z --end-date 2027-04-03T18:00:00Z \
+  --target "$(tgt "$SQ" "$SR" "$(IN13 daily)")"
+mk 13-quarter z2 'cron(0/15 1-3 4 4 ? 2027)' "${AU[@]}" --target "$(tgt "$SQ" "$SR" "$(IN13 quarter)")"
+mk 13-at z3 'at(2027-04-04T02:30:00)' "${AU[@]}" --target "$(tgt "$SQ" "$SR" "$(IN13 at)")"
+# after 2027-04-03T18:00:00Z
+recv 13-recv "$P-sch"
+```
+
+Expected: `daily` once, at 16:30:00Z; `quarter` at 14:00, 14:15, 14:30 and 14:45Z, then nothing until 16:00, 16:15, 16:30, 16:45, 17:00, 17:15, 17:30 and 17:45Z (inferred), or 15:00-15:45Z as well if only a daily cron skips the first pass; `at` at 15:30:00Z or 16:30:00Z, unknown (understudy: 16:30:00Z).
+
+Teardown: `for s in z1 z2 z3; do aws scheduler delete-schedule --name "$P-$s" 2>/dev/null; done`
+
+### 15.15 Final sweep
 
 Run after the cases, then the sweep in [recording-kit.md](../recording-kit.md) section 5. Every list must come back empty.
 
