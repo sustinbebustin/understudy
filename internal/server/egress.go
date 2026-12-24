@@ -14,6 +14,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/docker"
 	"github.com/sustinbebustin/understudy/internal/egress"
+	"github.com/sustinbebustin/understudy/internal/kernel"
 )
 
 // snsHTTPAllow names SNS HTTP delivery's allow-list, sns.httpDelivery.allow.
@@ -56,8 +57,9 @@ func snsEgress(d SNSHTTPDelivery, clk *clock.Clock, own *ownAddrs) (*egress.Clie
 // none is ever delivered to (sns-http-delivery.md 7.3): the main and TLS
 // listeners and a tcp:// Engine once Serve starts, the container listener
 // once a function environment opens it, and each Runtime API listener open
-// now. It also reports the TLS listener's port, which SNS bases an HTTP
-// delivery's links on (8.3.3).
+// now. It also reports the main listener's endpoint, which a call no client
+// is behind carries (kernel.Options.Endpoint), and the TLS listener's port,
+// which SNS bases an HTTP delivery's links on (8.3.3).
 type ownAddrs struct {
 	// runtime returns the open Runtime API listeners' addresses.
 	runtime func() []netip.AddrPort
@@ -67,6 +69,8 @@ type ownAddrs struct {
 
 	mu    sync.Mutex
 	fixed []netip.AddrPort
+	// main is the main listener's advertised endpoint; zero until Serve.
+	main kernel.Endpoint
 	// tlsPort is the TLS listener's port; 0 while there is none.
 	tlsPort uint16
 }
@@ -79,6 +83,15 @@ func (o *ownAddrs) TLSPort() (uint16, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.tlsPort, o.tlsPort != 0
+}
+
+// MainEndpoint reports the endpoint a client on this host reaches the main
+// listener at, once Serve binds it; it is kernel.Options.Endpoint. Timers,
+// whose calls read it, fire only after that.
+func (o *ownAddrs) MainEndpoint() kernel.Endpoint {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.main
 }
 
 // ListenerAddrs returns every address recorded and each open Runtime API
@@ -120,6 +133,15 @@ func (o *ownAddrs) add(a netip.AddrPort) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.fixed = append(o.fixed, netip.AddrPortFrom(a.Addr().Unmap(), a.Port()))
+}
+
+// addMain records the main listener's bound address and the endpoint it is
+// advertised at.
+func (o *ownAddrs) addMain(bound netip.AddrPort, e kernel.Endpoint) {
+	o.add(bound)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.main = e
 }
 
 // addListener records the bound address of ln.

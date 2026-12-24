@@ -673,6 +673,39 @@ func TestATimerCallIsItsTimerFiredEvent(t *testing.T) {
 	})
 }
 
+// No client is behind a timer's call, so it and the calls it makes carry
+// understudy's own endpoint, which the URLs they mint are on; a client's
+// call and the calls it makes carry the endpoint the client addressed
+// (ARCHITECTURE.md 3.2).
+func TestCallsCarryTheEndpointTheirURLsAreOn(t *testing.T) {
+	run(t, func(k *kerneltest.K) {
+		t := k.T
+		var got []kernel.Endpoint
+		k.Stub(sqsapi.OpListQueues, func(_ context.Context, c *kernel.Call, _ *sqsapi.ListQueuesInput) (*sqsapi.ListQueuesOutput, *awserr.Error) {
+			got = append(got, c.Endpoint())
+			return &sqsapi.ListQueuesOutput{}, nil
+		})
+		listFrom := func(c *kernel.Call) {
+			target := kernel.Target{Scope: k.Scope, As: kernel.AsPlatform{Name: "sqs.amazonaws.com"}, Via: ref.Timer}
+			if _, err := kernel.Invoke(k.Context(), k.Kernel, c, sqsapi.OpListQueues, target, &sqsapi.ListQueuesInput{}); err != nil {
+				t.Errorf("Invoke = %v", err.AsError())
+			}
+		}
+		kind := k.Kernel.Timers().Handle(kindLater, func(c *kernel.Call, _ clock.TimerKey, _ clock.Instant) {
+			got = append(got, c.Endpoint())
+			listFrom(c)
+		})
+		armTimers(t, k, timer{kind: kind, id: "a", after: time.Minute})
+		if _, err := k.Clock.Advance(time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		listFrom(k.Call(sqsapi.OpSendMessage.Descriptor()))
+		if want := []kernel.Endpoint{kerneltest.OwnEndpoint(), kerneltest.OwnEndpoint(), k.Endpoint}; !slices.Equal(got, want) {
+			t.Errorf("endpoints of the timer's call, its internal call and a client's internal call = %v, want %v", got, want)
+		}
+	})
+}
+
 // TestWorkKindNames: each kind has the name settle diagnostics and the
 // status listing show.
 func TestWorkKindNames(t *testing.T) {
