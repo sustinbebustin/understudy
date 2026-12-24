@@ -230,7 +230,7 @@ func TestSFNRefusals(t *testing.T) {
 // retries, the first count whose BackoffRate 2.0 power is past a float64,
 // the execution fails with the branch's error once they run out, each
 // attempt of the Parallel a new ParallelStateStarted (8.3, ASL-10). AWS
-// running that many retries is unrecorded (ASL-21).
+// running that many retries is unrecorded (ASL-22).
 func TestSFNZeroIntervalRetry(t *testing.T) {
 	ctx := t.Context()
 	client := sfn.NewFromConfig(awsCfg)

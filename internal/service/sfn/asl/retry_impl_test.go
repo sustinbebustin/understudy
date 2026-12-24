@@ -51,13 +51,13 @@ func TestRetryDelayJitterAfterCapASL10(t *testing.T) {
 	}
 }
 
-// inferred, ASL-21
+// inferred, ASL-22
 // A retrier with IntervalSeconds 0, which AWS accepts (ASL-01, recorded
 // 2026-11-03), retries at once every time: the 8.3 formula gives 0 s for
 // every retry, MaxDelaySeconds or FULL jitter or not, and MaxAttempts may be
 // as large as 99,999,999 (stepfunctions-asl.md 3.7). 1,025 retries is the
 // first count whose BackoffRate 2.0 power is past a float64. AWS running
-// that many is unrecorded (ASL-21); exhausted retries failing the execution
+// that many is unrecorded (ASL-22); exhausted retries failing the execution
 // with the task's error is ASL-10's.
 func TestZeroIntervalRetriesAtOnce(t *testing.T) {
 	const retries = 1025

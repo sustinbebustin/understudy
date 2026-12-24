@@ -49,14 +49,14 @@ func TestRetryDelayFullJitterBounds(t *testing.T) {
 // RetryDelay answers for any longer delay.
 const year = 365 * 24 * time.Hour
 
-// inferred, ASL-21
+// inferred, ASL-22
 // The 8.3 formula where BackoffRate^(k-1) is past a float64, which a
 // definition AWS accepts reaches: MaxAttempts goes to 99,999,999
 // (stepfunctions-asl.md 3.7) and the default rate 2.0 overflows at retry
 // 1,025. A zero IntervalSeconds, which AWS accepts (ASL-01, recorded
 // 2026-11-03), still waits 0 s, MaxDelaySeconds still caps, and a FULL
 // draw of 0 is still 0 s. AWS running that many retries is unrecorded
-// (ASL-21): the expectations are the formula's.
+// (ASL-22): the expectations are the formula's.
 func TestRetryDelayPastFloatRange(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
@@ -96,7 +96,7 @@ func acceptedRetrier(t *rapid.T) asl.Retrier {
 	}
 }
 
-// inferred, ASL-21
+// inferred, ASL-22
 // Over every accepted retrier and every attempt up to MaxAttempts' maximum,
 // the delay keeps what the 8.3 formula implies wherever the power lands: it
 // is within [0, one year], 0 for IntervalSeconds 0, no shorter than the

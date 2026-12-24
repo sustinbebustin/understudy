@@ -44,7 +44,7 @@ const maxRetryDelay = maxExecution
 // BackoffRate 2.0 reaches +Inf at retry 1,025. A parsed retrier's
 // BackoffRate is finite and at least 1, so the power is in [1, +Inf] and
 // scaled keeps every step free of NaN. AWS running that many retries is
-// unrecorded (ASL-21): the delays there are the formula's.
+// unrecorded (ASL-22): the delays there are the formula's.
 func RetryDelay(r Retrier, attempt int, jitter float64) time.Duration {
 	seconds := scaled(math.Pow(r.BackoffRate, float64(max(attempt, 1)-1)), float64(r.IntervalSeconds))
 	if r.MaxDelaySeconds > 0 {
