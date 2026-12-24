@@ -430,6 +430,9 @@ func notifications(b *Bucket, ev event, at time.Time, req notify.Request) (raise
 	if err != nil {
 		return raised{}, fmt.Errorf("the stored notification configuration no longer parses: %w", err)
 	}
+	// The null version has no id to send, on a bucket never versioned
+	// (s3.md 13.2, 13.3) and, inferred, on one whose versioning is
+	// suspended (s3.eventbridge.null-version for the EventBridge event).
 	version := ev.versionID
 	if version == nullVersion {
 		version = ""

@@ -50,9 +50,11 @@ func requester(p identity.Principal) string {
 
 // lostEvent warns of an object event that did not reach the default bus,
 // for a kernel without EventBridge or a failed send; it is not retried.
+// The event's detail names the object, its version and the request that
+// changed it.
 func (s *Service) lostEvent(ctx context.Context, e *serviceevent.Event, why string) {
 	s.log.LogAttrs(ctx, slog.LevelWarn, "an S3 object event did not reach the default event bus and is not sent again; the object change it reports stands, and so do its notifications to SQS, SNS and Lambda",
-		slog.String("bucket", strings.Join(e.Resources, ",")), slog.String("detail_type", e.DetailType), slog.String("error", why))
+		slog.String("bucket", strings.Join(e.Resources, ",")), slog.String("detail_type", e.DetailType), slog.String("detail", e.Detail), slog.String("error", why))
 }
 
 // eventBridgeSwitches are the choices in the events S3 puts on EventBridge
@@ -82,5 +84,9 @@ func eventBridgeSwitches() []fidelity.Entry {
 		sw("s3.eventbridge.copy-annotation", "false-after-sequencer", evidence.Inferred),
 		sw("s3.eventbridge.retain-until-fraction", "milliseconds-when-present", evidence.Inferred),
 		sw("s3.eventbridge.anonymous-requester", "absent", evidence.Inferred),
+		// The null version of a bucket whose versioning is suspended, and
+		// its null delete marker: the source covers only the bucket never
+		// versioned.
+		sw("s3.eventbridge.null-version", "no-version-id", evidence.Inferred),
 	}
 }

@@ -480,8 +480,12 @@ type objectTx struct {
 // false.
 //
 // The EventBridge events the change raised are queued under the bucket's
-// lock, so in commit order, and only by the attempt whose change landed;
-// they are on the default bus before writeObjects returns (serviceevent).
+// lock, so in commit order, and only by the attempt whose change landed.
+// Each is admitted at the commit instant, "The time the event occurred"
+// (s3.md 13.3), which an upload that took a while to arrive reaches long
+// after the call was admitted. They are flushed once the write is over
+// and, unless ctx ends first, are on the default bus before writeObjects
+// returns (serviceevent).
 func writeObjects[R any](ctx context.Context, s *Service, c *kernel.Call, a access, fn objectWrite[R]) (_ R, landed bool, _ *awserr.Error) {
 	var zero R
 	if _, ok := s.buckets.Lookup(a.name); !ok {
@@ -517,7 +521,7 @@ func writeObjects[R any](ctx context.Context, s *Service, c *kernel.Call, a acce
 		}
 		bc.Bucket = &next
 		for i := range bus {
-			queued = s.events.Push(c, clock.Instant{}, bus[i])
+			queued = s.events.Push(c, now, bus[i])
 		}
 		committed = &result{r: r, released: released, home: next.Home.Region, ad: ad}
 		return *committed, nil

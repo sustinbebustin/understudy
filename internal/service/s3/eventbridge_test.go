@@ -3,6 +3,8 @@ package s3_test
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"io"
 	"log/slog"
 	"regexp"
 	"slices"
@@ -16,6 +18,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awserr"
 	"github.com/sustinbebustin/understudy/internal/blob"
+	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/evidence"
 	"github.com/sustinbebustin/understudy/internal/fidelity"
 	"github.com/sustinbebustin/understudy/internal/identity"
@@ -31,6 +34,8 @@ type busEvent struct {
 	principal identity.Principal
 	scope     aws.Scope
 	origin    ref.Origin
+	// at is the instant the event was admitted at, its envelope's time.
+	at clock.Instant
 }
 
 // bus is EventBridge as S3 reaches it: a stub of PutServiceEventInternal
@@ -58,7 +63,7 @@ func runBus(t *testing.T, fn func(h *harness, b *bus, sink *recordingSink)) {
 		k.Stub(eventbridgeapi.OpPutServiceEventInternal, func(_ context.Context, c *kernel.Call, in *eventbridgeapi.PutServiceEventInternalInput) (*eventbridgeapi.PutServiceEventInternalOutput, *awserr.Error) {
 			b.mu.Lock()
 			defer b.mu.Unlock()
-			b.got = append(b.got, busEvent{in: *in, principal: c.Principal(), scope: c.Scope(), origin: c.Origin()})
+			b.got = append(b.got, busEvent{in: *in, principal: c.Principal(), scope: c.Scope(), origin: c.Origin(), at: c.Admitted()})
 			return &eventbridgeapi.PutServiceEventInternalOutput{}, nil
 		})
 		blobs, err := blob.NewMemory(k.TempDir(), 0)
@@ -250,6 +255,113 @@ func TestEventBridgeVersionedBucketEvents(t *testing.T) {
 	})
 }
 
+// On a bucket whose versioning is suspended a put writes the null version
+// and a delete leaves a null delete marker; their events carry no
+// version-id, as on a bucket never versioned (inferred,
+// s3.eventbridge.null-version: s3.md 13.3 has a source only for the bucket
+// never versioned).
+func TestEventBridgeSuspendedBucketEventsCarryNoVersionID(t *testing.T) {
+	runBus(t, func(h *harness, b *bus, _ *recordingSink) {
+		h.createBucket("uploads")
+		h.enableVersioning("uploads")
+		ok(h, who{}, s3api.OpPutBucketVersioning, &s3api.PutBucketVersioningInput{
+			Bucket: "uploads", VersioningConfiguration: s3api.VersioningConfiguration{Status: new(s3api.BucketVersioningStatusSuspended)},
+		})
+		h.enableEventBridge(who{}, s3api.NotificationConfiguration{})
+
+		_, id := sent(h, who{}, s3api.OpPutObject, &s3api.PutObjectInput{Bucket: "uploads", Key: "k", Body: bytesBody("abc")})
+		wantEvent(h, b.one(h), id, "Object Created",
+			busHead+`{"key":"k","size":3,"etag":"`+abcETag+`","sequencer":"<sequencer>"}`+busTail+`,"reason":"PutObject"}`)
+
+		_, id = sent(h, who{}, s3api.OpDeleteObject, &s3api.DeleteObjectInput{Bucket: "uploads", Key: "k"})
+		wantEvent(h, b.one(h), id, "Object Deleted",
+			busHead+`{"key":"k","etag":"d41d8cd98f00b204e9800998ecf8427e","sequencer":"<sequencer>"}`+busTail+`,"reason":"DeleteObject","deletion-type":"Delete Marker Created"}`)
+
+		_, id = sent(h, who{}, s3api.OpDeleteObject, &s3api.DeleteObjectInput{Bucket: "uploads", Key: "k", VersionId: new("null")})
+		wantEvent(h, b.one(h), id, "Object Deleted",
+			busHead+`{"key":"k","sequencer":"<sequencer>"}`+busTail+`,"reason":"DeleteObject","deletion-type":"Permanently Deleted"}`)
+	})
+}
+
+// slowBody is the body of an upload that takes a while to arrive: its
+// first read moves the clock on by took.
+type slowBody struct {
+	io.Reader
+	h    *harness
+	took time.Duration
+}
+
+func (s *slowBody) Read(p []byte) (int, error) {
+	if s.took > 0 {
+		if _, err := s.h.Clock.Advance(s.took); err != nil {
+			return 0, err
+		}
+		s.took = 0
+	}
+	return s.Reader.Read(p)
+}
+
+// The event's time is "The time the event occurred" (s3.md 13.3): the
+// commit of the change, which is the object's LastModified and the
+// notification record's eventTime, not the instant S3 received the
+// request, which an upload that takes five seconds precedes by as much.
+func TestEventBridgeEventIsTimedAtTheCommit(t *testing.T) {
+	runBus(t, func(h *harness, b *bus, _ *recordingSink) {
+		h.createBucket("uploads")
+		h.enableEventBridge(who{}, s3api.NotificationConfiguration{})
+		received := h.Clock.Now()
+		sent(h, who{}, s3api.OpPutObject, &s3api.PutObjectInput{
+			Bucket: "uploads", Key: "slow", Body: &body{r: &slowBody{Reader: strings.NewReader("abc"), h: h, took: 5 * time.Second}, n: 3},
+		})
+		e := b.one(h)
+		head := ok(h, who{}, s3api.OpHeadObject, &s3api.HeadObjectInput{Bucket: "uploads", Key: "slow"})
+		committed := received.Add(5 * time.Second)
+		if !head.LastModified.Equal(committed.Wire().Truncate(time.Second)) {
+			h.Fatalf("LastModified = %v, want the commit at %v", head.LastModified, committed)
+		}
+		if e.at != committed {
+			h.Errorf("the event is admitted at %v, want the commit at %v; S3 received the request at %v", e.at, committed, received)
+		}
+	})
+}
+
+// Writes to one bucket at once lose no event: each call's event waits for
+// its own call to leave its write, whichever call's drainer sends it
+// (serviceevent). 1024 puts from 32 goroutines lost some in most runs
+// before it did.
+func TestEventBridgeConcurrentWritesLoseNoEvent(t *testing.T) {
+	runBus(t, func(h *harness, b *bus, _ *recordingSink) {
+		h.createBucket("uploads")
+		h.enableEventBridge(who{}, s3api.NotificationConfiguration{})
+		const writers, each = 32, 32
+		var wg sync.WaitGroup
+		for w := range writers {
+			wg.Go(func() {
+				for i := range each {
+					if _, err := as(h, who{}, s3api.OpPutObject, &s3api.PutObjectInput{Bucket: "uploads", Key: fmt.Sprintf("k%d-%d", w, i), Body: bytesBody("abc")}); err != nil {
+						h.Errorf("PutObject: %s: %s", err.ID.Shape, err.Message)
+					}
+				}
+			})
+		}
+		wg.Wait()
+		got := b.take()
+		if len(got) != writers*each {
+			h.Errorf("%d puts put %d events on the bus; %d lost-event warnings:\n%.2000s", writers*each, len(got), strings.Count(h.logs.String(), "did not reach"), h.logs.String())
+		}
+		// Commit order: the sequencers increase along the bus.
+		sequencers := make([]string, len(got))
+		for i, e := range got {
+			if m := busSequencer.FindStringSubmatch(e.in.Detail); m != nil {
+				sequencers[i] = m[1]
+			}
+		}
+		if !slices.IsSorted(sequencers) {
+			h.Errorf("the events are not on the bus in the order of their commits: sequencers %v", sequencers)
+		}
+	})
+}
+
 // A PutObjectRetention that places a retention puts Object Retention
 // Updated with the version's retention after the change and a sequencer
 // (s3.md 13.3, the documented example); the date keeps its milliseconds
@@ -355,18 +467,21 @@ func TestEventBridgeSendsNothingUnlessEnabledAndCommitted(t *testing.T) {
 }
 
 // On a kernel without EventBridge the object change stands and its event
-// is lost with a warning that says so (serviceevent: one attempt, not
-// retried).
+// is lost with a warning that says so, which object and request it was for
+// and why (serviceevent: one attempt, not retried).
 func TestEventBridgeLostEventIsLoggedAndTheChangeStands(t *testing.T) {
 	runObjects(t, func(h *harness) {
 		h.createBucket("uploads")
 		h.enableEventBridge(who{}, s3api.NotificationConfiguration{})
-		h.put("uploads", "k", "abc")
-		if got, _ := h.read(&s3api.GetObjectInput{Bucket: "uploads", Key: "k"}); got != "abc" {
+		_, id := sent(h, who{}, s3api.OpPutObject, &s3api.PutObjectInput{Bucket: "uploads", Key: "in/k", Body: bytesBody("abc")})
+		if got, _ := h.read(&s3api.GetObjectInput{Bucket: "uploads", Key: "in/k"}); got != "abc" {
 			h.Fatalf("the object reads %q, want abc", got)
 		}
 		logged := h.logs.String()
-		for _, want := range []string{"level=WARN", "did not reach the default event bus", "bucket=arn:aws:s3:::uploads", `detail_type="Object Created"`, "PutServiceEventInternal"} {
+		for _, want := range []string{
+			"level=WARN", "did not reach the default event bus", "bucket=arn:aws:s3:::uploads", `detail_type="Object Created"`, "PutServiceEventInternal",
+			`\"key\":\"in/k\"`, `\"request-id\":\"` + id + `\"`,
+		} {
 			if !strings.Contains(logged, want) {
 				h.Errorf("log lacks %q:\n%s", want, logged)
 			}
@@ -390,6 +505,7 @@ func TestEventBridgeSwitches(t *testing.T) {
 		{"s3.eventbridge.copy-annotation", "false-after-sequencer", evidence.Inferred},
 		{"s3.eventbridge.retain-until-fraction", "milliseconds-when-present", evidence.Inferred},
 		{"s3.eventbridge.anonymous-requester", "absent", evidence.Inferred},
+		{"s3.eventbridge.null-version", "no-version-id", evidence.Inferred},
 	}
 	run(t, s3.Options{}, func(h *harness) {
 		entries := h.svc.Switches()

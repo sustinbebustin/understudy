@@ -119,7 +119,7 @@ type wantSwitch struct {
 // enforcement's S3 switches (s3.denial.text,
 // s3.notification.delivery-denied, s3.enforce.missing-resource,
 // s3.root.bucket-policy-lockout) follow them (iam-enforcement-surfaces.md
-// 12.8), and the EventBridge event's seven come last (s3.md 13.3;
+// 12.8), and the EventBridge event's eight come last (s3.md 13.3;
 // TestEventBridgeSwitches).
 func TestSSECAndObjectLockSwitches(t *testing.T) {
 	plainHTTPOps := []string{"s3.PutObject", "s3.CopyObject", "s3.CreateMultipartUpload", "s3.UploadPart", "s3.UploadPartCopy", "s3.CompleteMultipartUpload", "s3.GetObject", "s3.HeadObject", "s3.GetObjectAttributes"}
@@ -158,7 +158,7 @@ func TestSSECAndObjectLockSwitches(t *testing.T) {
 		// answered before authorization, the SSE condition keys from the
 		// bucket default (one entry per label) and the root's
 		// bucket-policy lockout. The EventBridge event's are last.
-		const earlier, enforcement, eventBridge = 5, 7, 7
+		const earlier, enforcement, eventBridge = 5, 7, 8
 		if len(entries) != earlier+len(want)+enforcement+eventBridge {
 			names := make([]string, len(entries))
 			for i, e := range entries {
