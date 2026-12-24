@@ -353,6 +353,79 @@ func TestArrayRangeAtAnyMagnitude(t *testing.T) {
 	})
 }
 
+// States.ArrayRange gives a range of exactly 1000 items and refuses one of
+// 1001 (ASL-05, recorded 2026-11-03), whatever the increment and however far
+// past the last item the final element lies.
+func TestArrayRangeAtTheItemLimit(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		count := rapid.Int64Range(998, 1002).Draw(t, "count")
+		step := rapid.Int64Range(1, 9).Draw(t, "step")
+		start := rapid.Int64Range(-5000, 5000).Draw(t, "start")
+		// The final element need not be an item: it lies less than one
+		// increment past the last.
+		end := start + (count-1)*step + rapid.Int64Range(0, step-1).Draw(t, "past")
+		if rapid.Bool().Draw(t, "down") {
+			start, end, step = -start, -end, -step
+		}
+		expr := fmt.Sprintf("States.ArrayRange(%d, %d, %d)", start, end, step)
+		got, err := eval(t, expr, document.Map{}, nil, &source{})
+		if count > 1000 {
+			refused(t, expr, got, err)
+			return
+		}
+		items := make([]int64, count)
+		for i := range items {
+			items[i] = start + int64(i)*step
+		}
+		if want := numbers(items); err != nil || !equal(got, want) {
+			t.Fatalf("%s = %s, %v; want the %d items from %d by %d", expr, show(got), err, count, start, step)
+		}
+	})
+}
+
+// States.ArrayUnique returns each distinct item of its array once, whether
+// its duplicates are adjacent or apart: numbers, strings, nulls, booleans,
+// arrays and objects alike, with 1 and 1.0 distinct (stepfunctions-asl.md
+// 5.2; ASL-06, recorded 2026-11-03). AWS's output order is a hash set's, so
+// the items are compared as a set.
+func TestArrayUniqueModel(t *testing.T) {
+	all := []string{`1`, `1.0`, `2`, `"1"`, `"a"`, `null`, `true`, `false`, `[1]`, `[1,2]`, `{"a":1}`, `{}`}
+	values := map[string]document.Value{}
+	for _, s := range all {
+		values[s] = decode(t, s)
+	}
+	rapid.Check(t, func(t *rapid.T) {
+		// Half the arrays draw from at most three of the items, so most of
+		// what they hold is duplicates.
+		pool := all
+		if rapid.Bool().Draw(t, "dense") {
+			pool = rapid.SliceOfN(rapid.SampledFrom(all), 1, 3).Draw(t, "pool")
+		}
+		texts := rapid.SliceOfN(rapid.SampledFrom(pool), 0, 12).Draw(t, "items")
+		array := make(document.List, len(texts))
+		for i, s := range texts {
+			array[i] = values[s]
+		}
+		input := "[" + strings.Join(texts, ",") + "]"
+		got, err := eval(t, "States.ArrayUnique($.v)", document.Map{{Key: "v", Value: array}}, nil, &source{})
+		list, ok := got.(document.List)
+		if err != nil || !ok {
+			t.Fatalf("States.ArrayUnique($.v) on %s = %s, %v; want an array", input, show(got), err)
+		}
+		kept := make([]string, len(list))
+		for i, v := range list {
+			kept[i] = encode(v)
+		}
+		slices.Sort(kept)
+		want := slices.Clone(texts)
+		slices.Sort(want)
+		want = slices.Compact(want)
+		if !slices.Equal(kept, want) {
+			t.Fatalf("States.ArrayUnique($.v) on %s = %s; want each of %v once", input, show(got), want)
+		}
+	})
+}
+
 // States.ArrayPartition cuts an array into chunks of the given size, the
 // last one shorter, and refuses a size below 1 (aws-doc
 // dg/intrinsic-functions; ASL-05, recorded 2026-11-03, for 0).
