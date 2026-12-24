@@ -650,9 +650,9 @@ func (a *attempt) deadLetter(ctx context.Context, f failure, end ending) (journa
 
 // finish records the outcome: the entry is rescheduled when retrying and
 // removed otherwise, then the attempt is journaled with the source call as
-// its parent. A terminal outcome arms the next delivery of the entry's FIFO
-// lane, due no earlier than this attempt, so a later message never carries
-// an earlier instant than the one it waited for.
+// its parent. In a FIFO lane either outcome arms the lane's head, due no
+// earlier than this attempt, so a later message never carries an earlier
+// instant than the one it waited for.
 //
 // A Delivery event claims the state change it describes, so it is
 // journaled only when the write made that change. The write is stale, and
@@ -683,26 +683,32 @@ func (a *attempt) finish(ctx context.Context, outcome journal.DeliveryOutcome) b
 			return false, nil
 		}
 		a.journal(ctx, event)
-		if r, retry := outcome.(journal.Retrying); retry {
+		r, retry := outcome.(journal.Retrying)
+		if retry {
 			// The claim ends in the write that arms the retry, so a retry
 			// due at once finds the entry free when its timer fires.
 			cur.Attempt++
 			cur.NextAt = r.Next
 			cur.Running = false
 			st.update(cur)
-			tx.Arm(a.e.attempt, timerID(a.scope, id), r.Next)
+		} else {
+			st.remove(id)
+		}
+		// In a lane the head goes next, which after a retry is another
+		// entry when an earlier commit's delivery arrived during the
+		// attempt: enqueue left it for this write to arm.
+		next, ok := cur, retry
+		if l, inLane := laneOf(&cur); inLane {
+			next, ok = st.nextInLane(l)
+		}
+		if !ok {
 			return true, nil
 		}
-		st.remove(id)
-		if l, ok := laneOf(&cur); ok {
-			if next, ok := st.nextInLane(l); ok {
-				if next.NextAt.Compare(a.due) < 0 {
-					next.NextAt = a.due
-					st.update(next)
-				}
-				tx.Arm(a.e.attempt, timerID(a.scope, next.ID), next.NextAt)
-			}
+		if next.NextAt.Compare(a.due) < 0 {
+			next.NextAt = a.due
+			st.update(next)
 		}
+		tx.Arm(a.e.attempt, timerID(a.scope, next.ID), next.NextAt)
 		return true, nil
 	})
 	if err != nil {

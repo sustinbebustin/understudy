@@ -1514,6 +1514,49 @@ func TestFIFOGroupSurvivesRearm(t *testing.T) {
 	}, kerneltest.Seed(2))
 }
 
+// A delivery committed earlier that arrives during the attempt of its
+// lane's head goes next, whether that attempt retries or ends: the lane
+// never waits on a delivery that is no longer its head.
+func TestFIFOLaneMovesOnWhenItsHeadIsOvertakenDuringAnAttempt(t *testing.T) {
+	for name, tt := range map[string]struct {
+		answer *awserr.Error
+		want   []string
+	}{
+		"the attempt retries":  {throttled(""), []string{"later", "earlier", "later"}},
+		"the attempt delivers": {nil, []string{"later", "earlier"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run(t, func(k *kerneltest.K, o *outbox.Outbox) {
+				cause := source(k)
+				deliver := func(body string, order uint64) {
+					if err := o.Deliver(kernel.Delivery{Request: toFIFO("g", body), Order: order, Cause: cause, Accepted: k.Clock.Now()}); err != nil {
+						k.Error(err)
+					}
+				}
+				q := stubQueues(k, func(n int, _ *sqsapi.SendMessageInput) *awserr.Error {
+					if n > 0 {
+						return nil
+					}
+					deliver("earlier", 1)
+					return tt.answer
+				})
+				deliver("later", 2)
+				advance(k, time.Hour)
+				bodies := make([]string, 0, len(tt.want))
+				for _, s := range q.sent() {
+					bodies = append(bodies, s.in.MessageBody)
+				}
+				if !slices.Equal(bodies, tt.want) {
+					k.Errorf("SendMessage bodies = %v, want %v", bodies, tt.want)
+				}
+				if left := o.Resources(k.Scope); len(left) != 0 {
+					k.Errorf("still pending: %+v, want none", left)
+				}
+			})
+		})
+	}
+}
+
 // An EventBridge dead letter carries the failure as String message
 // attributes (eb-rule-dlq), naming the retry limit that ran out.
 func TestEventBridgeDeadLetterAttributes(t *testing.T) {
