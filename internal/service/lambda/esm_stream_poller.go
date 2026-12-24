@@ -157,8 +157,8 @@ type shardHeld struct {
 // stream's does, and when the mappings changed, every shard is concerned.
 // A step asked for earlier that begins between a put's wake of the shard
 // and its wake of the stream reads that shard, and the step the stream's
-// wake then asks for finds none named and reads them all: more reads than
-// needed, never fewer.
+// wake then asks for finds none named and reads them all, one backing off
+// from a failed read included: more reads than needed, never fewer.
 func (sh *streamHeld) woke(by woken, wait func(store.WaitKey) <-chan struct{}) {
 	arrived := false
 	for i := range sh.shards {

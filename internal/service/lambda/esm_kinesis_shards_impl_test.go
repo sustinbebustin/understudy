@@ -359,15 +359,17 @@ func TestKinesisMappingUpdateReachesEveryShard(t *testing.T) {
 // suggests for a shard's read limit, lands on the first shard's read; the
 // other shard's record is delivered at once, and the throttled shard's
 // when its read is tried again, which understudy does a second later.
+// Both records are in the stream before the reader starts, so its first
+// step meets them and the throttle together: a wake that names no shard
+// would have every shard read again, the throttled one included.
 func TestKinesisMappingFailedReadPausesItsShardOnly(t *testing.T) {
 	runRealKinesis(t, esm.StreamFidelity{}, func(h *realKinesisHarness) {
 		h.createStream(2)
 		h.mapStream(lambdaapi.CreateEventSourceMappingInput{})
-		h.start()
-		h.faultESM(kinesisapi.OpGetRecords.Descriptor().ID, fault.Throttle{})
 		h.put("a", lowHash, "a-1")
 		h.put("b", highHash, "b-1")
-		h.quiesce()
+		h.faultESM(kinesisapi.OpGetRecords.Descriptor().ID, fault.Throttle{})
+		h.start()
 		if got, want := h.data(), []string{"b-1"}; !slices.Equal(got, want) {
 			h.Fatalf("delivered %v while the first shard's read is backing off, want %v", got, want)
 		}
