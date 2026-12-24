@@ -40,11 +40,17 @@ func TestMergeOrdersByPositionAndKeepsTheStoredEvents(t *testing.T) {
 		before := slices.Clone(stored)
 		want := slices.Concat(before, fresh)
 		slices.SortFunc(want, byPosition)
-		if got := merge(stored, fresh); !slices.Equal(got, want) {
+		got, moved := merge(stored, fresh)
+		if !slices.Equal(got, want) {
 			t.Fatalf("merge = %v, want %v", got, want)
 		}
 		if !slices.Equal(stored, before) {
 			t.Fatalf("merge left the stored events as %v, want them unchanged: %v", stored, before)
+		}
+		// The events are in stored's array exactly when they start at its
+		// first slot; fresh is never empty, so got has one.
+		if inPlace := cap(stored) > 0 && &got[0] == &stored[:1][0]; moved == inPlace {
+			t.Fatalf("merge reports moved = %t for events that share the stored array = %t", moved, inPlace)
 		}
 	})
 }

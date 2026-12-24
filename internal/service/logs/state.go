@@ -59,6 +59,12 @@ type Stream struct {
 	// LastSeq is the sequence number of the latest event stored in the
 	// stream, which its sequence token carries.
 	LastSeq uint64 `json:"lastSeq,omitempty"`
+	// dead counts the events retention dropped from the front of Events
+	// that its array still holds: reslicing keeps them and their messages
+	// reachable. expire moves the stream to a new array before they are
+	// as many as its events. It is zero for a new array, a decoded one
+	// included, so it is never persisted.
+	dead int
 }
 
 // Event is one stored log event.

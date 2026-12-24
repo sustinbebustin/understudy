@@ -156,7 +156,10 @@ func (s *Service) ingest(c *kernel.Call, ref groupRef, stream string, batch []lo
 				st.LastSeq++
 				fresh[i] = Event{Timestamp: e.Timestamp, Message: e.Message, Ingestion: millis(now), Seq: st.LastSeq}
 			}
-			str.Events = merge(str.Events, fresh)
+			var moved bool
+			if str.Events, moved = merge(str.Events, fresh); moved {
+				str.dead = 0
+			}
 			str.LastIngestion = now
 			str.LastSeq = st.LastSeq
 			g.Streams[stream] = str
@@ -230,15 +233,18 @@ func admit(a admission, g *Group, batch []logsapi.InputLogEvent, now clock.Insta
 // appended to stored, growing as append does, so the put costs in
 // proportion to the batch rather than to the stream. That writes only past
 // stored's length, which no reader of the stream sees until the stream is
-// stored back. Any other batch is merged into a new slice, so no event
-// below a stream's length is ever rewritten. The array a stream appends
-// into also holds the events retention dropped from its front (expire)
-// until a put outgrows it.
-func merge(stored, fresh []Event) []Event {
+// stored back. Any other batch is merged into a new array, so no event
+// below a stream's length is ever rewritten; the array has room to append
+// to (withRoom), so the in-order put that follows does not copy the stream
+// again.
+//
+// moved reports that the events are in a new array, which holds none of
+// the events retention dropped from the front of the old one (Stream.dead).
+func merge(stored, fresh []Event) (events []Event, moved bool) {
 	if n := len(stored); n == 0 || stored[n-1].pos().compare(fresh[0].pos()) <= 0 {
-		return append(stored, fresh...)
+		return append(stored, fresh...), n+len(fresh) > cap(stored)
 	}
-	out := make([]Event, 0, len(stored)+len(fresh))
+	out := make([]Event, 0, withRoom(len(stored)+len(fresh)))
 	i, j := 0, 0
 	for i < len(stored) && j < len(fresh) {
 		if stored[i].pos().compare(fresh[j].pos()) <= 0 {
@@ -250,8 +256,13 @@ func merge(stored, fresh []Event) []Event {
 		}
 	}
 	out = append(out, stored[i:]...)
-	return append(out, fresh[j:]...)
+	return append(out, fresh[j:]...), true
 }
+
+// withRoom is the capacity of a new array for a stream of n events: a
+// quarter more than it holds, as append grows a long slice, so that the
+// puts that follow append to it.
+func withRoom(n int) int { return n + n/4 }
 
 // sequenceToken is the nextSequenceToken PutLogEvents returns: AWS ignores
 // the token it is sent back, so it only has to be non-empty; it carries the
