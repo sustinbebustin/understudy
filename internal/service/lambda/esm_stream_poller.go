@@ -30,18 +30,34 @@ import (
 // and steps when an append wakes it, so a quiet stream never holds a
 // settle.
 //
-// A step reads the stream from the mapping's checkpoint through an
+// Each shard of the stream is read and batched on its own: it has its
+// checkpoint, its batching window and its failed batch waiting for a
+// retry, so a batch that keeps failing pauses its own shard and no other
+// (aws-doc 4.3, 5.1; 12.5 item 9), and a shard's records are always
+// invoked in order. A step visits the shards in turn, starting after the
+// shard the last step invoked, so no shard waits behind another's backlog.
+// It reads a shard from the mapping's checkpoint through an
 // esm.StreamSource as the execution role, gathering records into one
 // batch until BatchSize, until the next record would take the serialized
-// event past 6 MB, or until the batching window closes. The window opens
-// when the reader starts and again when each invocation ends (aws-doc
-// 4.2). It invokes the function synchronously and on success moves the
-// checkpoint past the batch. A failed invocation retries the same batch
-// after lambda.esm-stream.retry-delay (inferred, ESMS-06); under
-// ReportBatchItemFailures a partial failure moves the checkpoint to just
-// before the lowest reported record and retries from it (5.5). A mapping
-// without a checkpoint on a shard reads from TRIM_HORIZON, or under LATEST
-// from the shard's tip, which it saves as its checkpoint at once.
+// event past 6 MB, or until the shard's batching window closes. The
+// window opens when the reader starts and again when each invocation of
+// the shard's batch ends (aws-doc 4.2; kept per shard by inference from
+// 4.3, as no AWS text says it and no Kinesis mapping is recorded). The
+// step invokes the function synchronously on the first shard with a batch
+// that is due and on success moves that shard's checkpoint past the
+// batch; the next step goes on with the other shards. So the shards'
+// invocations run one at a time, where AWS runs one per shard at once
+// (aws-doc 4.3, "With more shards, there are more batches being processed
+// at once"): an invocation in flight delays the other shards until it
+// returns, which the CreateEventSourceMapping note states. A failed
+// invocation retries the same batch after lambda.esm-stream.retry-delay
+// (inferred, ESMS-06); under ReportBatchItemFailures a partial failure
+// moves the checkpoint to just before the lowest reported record and
+// retries from it (5.5). A mapping without a checkpoint on a shard reads
+// from TRIM_HORIZON, or under LATEST from the shard's tip, which it saves
+// as its checkpoint at once. A shard found with nothing to read, or
+// waiting for its window or its retry, is not read again before that
+// instant unless the stream is woken (12.5 item 1).
 //
 // Every checkpoint move is journaled on the mapping's ARN as a StateChange
 // between positions (TRIM_HORIZON, LATEST, AFTER <seq>, AT <seq>). A
@@ -65,10 +81,13 @@ import (
 // discard. An invocation that does not reach the function is not counted
 // (5.1). A discarded batch, or each record past its age, sends an
 // on-failure record to the mapping's destination through the outbox, as
-// the execution role (5.6). One reader
-// reads the stream's shards in turn. The invocation hangs from the step's
-// poll: the stream does not report the events of the writes that
-// appended its records.
+// the execution role (5.6). The invocation hangs from the step's poll: the
+// stream does not report the events of the writes that appended its
+// records.
+//
+// The reader's end is the whole stream's: a stream that is gone ends it
+// whichever shard's read finds out, and a closed stream only once every
+// shard is closed and read to its end.
 
 // The stream reader's journal states, recorded on the mapping's ARN.
 const (
@@ -82,13 +101,15 @@ const (
 type streamHeld struct {
 	// stream is the mapping's source.
 	stream aws.ARN
-	// shards are the stream's shard ids, read at the first step.
-	shards []string
-	// retry is the failed batch waiting for its retry; nil when none is.
-	retry *streamRetry
-	// window is when the batching window opened: the reader's first step,
-	// then the end of each invocation; zero before the first step.
-	window clock.Instant
+	// started is when the reader's first step ran, which opens every
+	// shard's first batching window; zero before.
+	started clock.Instant
+	// shards are the stream's shards in the order its source lists them,
+	// listed at the first step that can read the stream; nil before.
+	shards []shardHeld
+	// turn is the index in shards of the shard the next step visits first:
+	// the one after the shard the last step invoked.
+	turn int
 	// ended is when a read found the stream gone, or closed with nothing
 	// left to read; zero before. The reader then reads nothing until a load
 	// or reset replaces the mapping's state, or the mapping is disabled and
@@ -96,9 +117,73 @@ type streamHeld struct {
 	ended clock.Instant
 }
 
+// shardHeld is what a stream reader keeps of one shard between its steps.
+type shardHeld struct {
+	id string
+	// retry is the shard's failed batch waiting for its retry; nil when
+	// none is. Until it is invoked again or discarded the shard reads
+	// nothing more.
+	retry *streamRetry
+	// window is when the shard's batching window opened: the reader's
+	// first step, then the end of each invocation of a batch of the shard.
+	window clock.Instant
+	// rest is what the last visit left the shard waiting for, a shardWaits
+	// or a shardEmpty, kept until a woken step: only a record's arrival or
+	// a change of the mapping gives the shard something to do sooner. Nil
+	// when the next step must visit the shard.
+	rest shardNext
+}
+
+// woke forgets what every shard was left waiting for, when a step was
+// requested: a record may have arrived on any shard, or the mapping may
+// have changed, so each is visited again, by this step or, when this one
+// cannot read the stream, by the first that can.
+func (sh *streamHeld) woke() {
+	for i := range sh.shards {
+		sh.shards[i].rest = nil
+	}
+}
+
+// rests reports whether s has nothing to do at now, by what its last
+// visit left.
+func (s *shardHeld) rests(now clock.Instant) bool {
+	switch rest := s.rest.(type) {
+	case shardWaits:
+		return now.Before(rest.at)
+	case shardEmpty:
+		return true
+	case shardWorked, shardFailed, nil:
+	}
+	return false
+}
+
+// shardNext is what a visit to one shard leaves its reader to do.
+//
+//sumtype:decl
+type shardNext interface{ isShardNext() }
+
+// shardWorked invoked the function on a batch of the shard or discarded
+// records of it: the reader steps again at once, the next shard first.
+type shardWorked struct{}
+
+// shardWaits has nothing to do for the shard before at, when its retry
+// is due or its batching window closes.
+type shardWaits struct{ at clock.Instant }
+
+// shardEmpty found no record past the shard's checkpoint; closed when the
+// shard is closed too, so none will follow.
+type shardEmpty struct{ closed bool }
+
+// shardFailed could not read the shard, for err.
+type shardFailed struct{ err error }
+
+func (shardWorked) isShardNext() {}
+func (shardWaits) isShardNext()  {}
+func (shardEmpty) isShardNext()  {}
+func (shardFailed) isShardNext() {}
+
 // streamRetry is a failed batch and when it is retried.
 type streamRetry struct {
-	shard string
 	batch esm.Batch[esm.StreamRecord]
 	at    clock.Instant
 	// attempts counts the batch's invocations that reached the function;
@@ -127,11 +212,16 @@ func newStreamPoller(scope aws.Scope, uuid string, m Mapping) (*poller, bool) {
 }
 
 // streamStep runs one step of the stream reader pl on behalf of the
-// timer's call c.
-func (p *pollers) streamStep(ctx context.Context, c *kernel.Call, pl *poller) pollNext {
+// timer's call c: once the mapping, its function and the stream's shards
+// are known, it gives the shards their turns (visitShards). woken is
+// step's.
+func (p *pollers) streamStep(ctx context.Context, c *kernel.Call, pl *poller, woken bool) pollNext {
 	sh := pl.stream
 	if p.replaced(pl) {
 		*sh = streamHeld{stream: sh.stream}
+	}
+	if woken {
+		sh.woke()
 	}
 	m, ok := p.mapping(pl)
 	switch {
@@ -143,13 +233,12 @@ func (p *pollers) streamStep(ctx context.Context, c *kernel.Call, pl *poller) po
 		return p.afterEnd(ctx, c, pl, m)
 	}
 	kind := m.SourceKind
-	start, _, ok := esm.StreamOf(kind)
-	if !ok {
+	if _, _, ok := esm.StreamOf(kind); !ok {
 		return pollStop{}
 	}
 	now := p.x.k.Clock().Now()
-	if sh.window.IsZero() {
-		sh.window = now
+	if sh.started.IsZero() {
+		sh.started = now
 	}
 	t, err := p.x.resolve(functionRef{scope: pl.scope, name: m.Function, qualifier: m.Qualifier})
 	if err != nil {
@@ -162,58 +251,124 @@ func (p *pollers) streamStep(ctx context.Context, c *kernel.Call, pl *poller) po
 		return pollStop{}
 	}
 	src := newStreamSource(p.x.k, c, kind, target, sh.stream, t.role)
-	if r := sh.retry; r != nil {
-		// The retention is the stream's current one: fixed for DynamoDB, the
-		// RetentionPeriodHours DescribeStreamSummary answers for Kinesis.
-		// A failed read keeps the batch for its retry.
-		retention, rerr := src.Retention(ctx)
+	if sh.shards == nil {
+		shards, rerr := src.Shards(ctx)
 		if rerr != nil {
 			return p.readFailed(ctx, c, pl, kind, rerr)
 		}
-		sh.retry = nil
-		if oldest := r.batch.Records()[0].Arrival; oldest.Compare(now.Add(-retention)) <= 0 {
-			p.dropTrimmed(ctx, c, pl, r.shard, "the oldest record of the batch being retried is past the stream's retention")
-			return pollAgain{}
-		}
-		if now.Before(r.at) {
-			sh.retry = r
-			return pollAt{at: r.at}
-		}
-		return p.expireAndInvoke(ctx, c, pl, t, m, kind, r.shard, r.batch, r.attempts, r.request)
-	}
-	shard, b, cut, rerr := p.readBatch(ctx, c, pl, src, int(m.BatchSize), start)
-	switch {
-	case rerr != nil:
-		return p.readFailed(ctx, c, pl, kind, rerr)
-	case b.Len() == 0:
-		return pollIdle{}
-	}
-	if m.Window > 0 && b.Len() < int(m.BatchSize) && !cut {
-		if closes := sh.window.Add(time.Duration(m.Window) * time.Second); now.Before(closes) {
-			// The records stay in the stream; the step at closes, or one an
-			// append wakes sooner, reads them again.
-			return pollAt{at: closes}
+		for _, id := range shards {
+			sh.shards = append(sh.shards, shardHeld{id: id, window: sh.started})
 		}
 	}
-	return p.expireAndInvoke(ctx, c, pl, t, m, kind, shard, b, 0, "")
+	return p.visitShards(ctx, c, pl, t, m, kind, src, now)
 }
 
-// expireAndInvoke discards the records of b past their age, then invokes
-// the function on the rest; attempts counts b's earlier invocations that
-// reached the function. A record already past its age when read reports
-// one invocation (recorded, lambda-stream-sources.md 5.3); one that passed
-// it while being retried reports the invocations made (recorded
-// approximateInvokeCount 8, 5.3). request is the last of those
-// invocations' request id, empty before the first.
-func (p *pollers) expireAndInvoke(ctx context.Context, c *kernel.Call, pl *poller, t target, m Mapping, kind esm.EventSourceKind, shard string, b esm.Batch[esm.StreamRecord], attempts int, request ids.LambdaRequestID) pollNext {
-	rest, err := p.expireStream(ctx, c, pl, t, kind, shard, b, attempts, request)
+// visitShards gives the shards of pl's stream their turns at now, from
+// the reader's turn on, until one invokes the function, discards records
+// or cannot be read. When every shard rests, the reader steps at the
+// earliest instant one waits for, waits to be woken when none waits, or
+// ends once every shard is closed and read to its end.
+func (p *pollers) visitShards(ctx context.Context, c *kernel.Call, pl *poller, t target, m Mapping, kind esm.EventSourceKind, src esm.StreamSource, now clock.Instant) pollNext {
+	sh := pl.stream
+	// wake is the earliest instant a shard waits for, zero when none does;
+	// closed is whether every shard is closed and read to its end.
+	var wake clock.Instant
+	closed := len(sh.shards) > 0
+	for i := range sh.shards {
+		at := (sh.turn + i) % len(sh.shards)
+		s := &sh.shards[at]
+		if !s.rests(now) {
+			s.rest = p.visitShard(ctx, c, pl, t, m, kind, src, s, now)
+		}
+		switch next := s.rest.(type) {
+		case shardWorked:
+			s.rest, sh.turn = nil, (at+1)%len(sh.shards)
+			return pollAgain{}
+		case shardFailed:
+			// The turn moves on, so a shard whose read keeps failing does not
+			// keep the others from theirs.
+			s.rest, sh.turn = nil, (at+1)%len(sh.shards)
+			return p.readFailed(ctx, c, pl, kind, next.err)
+		case shardWaits:
+			closed = false
+			if wake.IsZero() || next.at.Before(wake) {
+				wake = next.at
+			}
+		case shardEmpty:
+			closed = closed && next.closed
+		}
+	}
+	switch {
+	case closed:
+		return p.readFailed(ctx, c, pl, kind, errStreamClosed)
+	case !wake.IsZero():
+		return pollAt{at: wake}
+	}
+	return pollIdle{}
+}
+
+// visitShard gives the shard s of pl's stream its turn at now: it invokes
+// the shard's failed batch again once its retry is due, or else reads the
+// shard from its checkpoint and invokes the batch unless the shard's
+// batching window still gathers records for it.
+func (p *pollers) visitShard(ctx context.Context, c *kernel.Call, pl *poller, t target, m Mapping, kind esm.EventSourceKind, src esm.StreamSource, s *shardHeld, now clock.Instant) shardNext {
+	if r := s.retry; r != nil {
+		if now.Before(r.at) {
+			return shardWaits{at: r.at}
+		}
+		// The retention is the stream's current one: fixed for DynamoDB, the
+		// RetentionPeriodHours DescribeStreamSummary answers for Kinesis.
+		// A failed read keeps the batch for its retry.
+		retention, err := src.Retention(ctx)
+		if err != nil {
+			return shardFailed{err: err}
+		}
+		s.retry = nil
+		if oldest := r.batch.Records()[0].Arrival; oldest.Compare(now.Add(-retention)) <= 0 {
+			p.dropTrimmed(ctx, c, pl, s.id, "the oldest record of the batch being retried is past the stream's retention")
+			return shardWorked{}
+		}
+		return p.expireAndInvoke(ctx, c, pl, t, m, kind, s, r.batch, r.attempts, r.request)
+	}
+	start, _, _ := esm.StreamOf(kind)
+	from, err := p.checkpoint(ctx, c, pl, src, s.id, start)
+	if err != nil {
+		return shardFailed{err: err}
+	}
+	b, cut, closed, err := p.readShard(ctx, pl, src, s.id, from, int(m.BatchSize))
 	switch {
 	case err != nil:
-		return p.readFailed(ctx, c, pl, kind, err)
-	case rest.Len() == 0:
-		return pollAgain{}
+		return shardFailed{err: err}
+	case b.Len() == 0:
+		return shardEmpty{closed: closed}
 	}
-	return p.invokeStream(ctx, c, pl, t, m, kind, shard, rest, attempts, request)
+	if m.Window > 0 && b.Len() < int(m.BatchSize) && !cut {
+		if closes := s.window.Add(time.Duration(m.Window) * time.Second); now.Before(closes) {
+			// The records stay in the stream; the step at closes, or one an
+			// append wakes sooner, reads them again.
+			return shardWaits{at: closes}
+		}
+	}
+	return p.expireAndInvoke(ctx, c, pl, t, m, kind, s, b, 0, "")
+}
+
+// expireAndInvoke discards the records of b, read from the shard s, past
+// their age, then invokes the function on the rest; attempts counts b's
+// earlier invocations that reached the function. A record already past
+// its age when read reports one invocation (recorded,
+// lambda-stream-sources.md 5.3); one that passed it while being retried
+// reports the invocations made (recorded approximateInvokeCount 8, 5.3).
+// request is the last of those invocations' request id, empty before the
+// first.
+func (p *pollers) expireAndInvoke(ctx context.Context, c *kernel.Call, pl *poller, t target, m Mapping, kind esm.EventSourceKind, s *shardHeld, b esm.Batch[esm.StreamRecord], attempts int, request ids.LambdaRequestID) shardNext {
+	rest, err := p.expireStream(ctx, c, pl, t, kind, s.id, b, attempts, request)
+	switch {
+	case err != nil:
+		return shardFailed{err: err}
+	case rest.Len() == 0:
+		return shardWorked{}
+	}
+	return p.invokeStream(ctx, c, pl, t, m, kind, s, rest, attempts, request)
 }
 
 // expireStream discards the records of b, read from shard, whose age
@@ -345,49 +500,17 @@ func onFailureDelivery(dest esm.OnFailure, source, role aws.ARN, record []byte) 
 	return req, true
 }
 
-// readBatch reads the first shard of pl's stream that has records past
-// its checkpoint, page after page, until the batch holds limit records,
-// the next record would not fit in its 6 MB (cut), or the shard has no
-// more; an empty batch when no shard has any, and errStreamClosed when
-// every shard is closed with nothing past its checkpoint. A read that
-// succeeds ends the backoff of earlier failures.
-func (p *pollers) readBatch(ctx context.Context, c *kernel.Call, pl *poller, src esm.StreamSource, limit int, start esm.StreamStart) (shard string, b esm.Batch[esm.StreamRecord], cut bool, err error) {
-	sh := pl.stream
-	if sh.shards == nil {
-		shards, err := src.Shards(ctx)
-		if err != nil {
-			return "", b, false, err
-		}
-		sh.shards = shards
-	}
-	ended := len(sh.shards) > 0
-	for _, shard := range sh.shards {
-		from, err := p.checkpoint(ctx, c, pl, src, shard, start)
-		if err != nil {
-			return "", b, false, err
-		}
-		var closed bool
-		b, cut, closed, err = p.readShard(ctx, pl, src, shard, from, limit)
-		if err != nil || b.Len() > 0 {
-			return shard, b, cut, err
-		}
-		ended = ended && closed
-	}
-	if ended {
-		return "", b, false, errStreamClosed
-	}
-	return "", b, false, nil
-}
-
 // errStreamClosed is a stream whose shards are all closed and read to
 // their end, as a deleted table's or a disabled stream's are.
 var errStreamClosed = errors.New("every shard of the stream is closed and read to its end")
 
-// readShard batches the records of shard from from, page after page, as
-// readBatch describes; closed reports an empty batch from a closed shard,
-// which has nothing past from. A read that fails after earlier pages
-// filled part of the batch ends the filling: the batch goes on, and the
-// next step meets the error.
+// readShard batches the records of shard from from, page after page,
+// until the batch holds limit records, the next record would not fit in
+// its 6 MB (cut), or the shard has no more; closed reports an empty batch
+// from a closed shard, which has nothing past from. A read that succeeds
+// ends the backoff of earlier failures. A read that fails after earlier
+// pages filled part of the batch ends the filling: the batch goes on, and
+// the next step meets the error.
 func (p *pollers) readShard(ctx context.Context, pl *poller, src esm.StreamSource, shard string, from shardlog.Position, limit int) (b esm.Batch[esm.StreamRecord], cut, closed bool, err error) {
 	for b.Len() < limit {
 		page, err := src.Read(ctx, shard, from, limit-b.Len())
@@ -606,12 +729,12 @@ func checkpointState(p shardlog.Position) journal.ResourceState {
 	return ""
 }
 
-// invokeStream runs the function synchronously on b, read from shard, as
-// Lambda on its own behalf (as for SQS, esm_batch.go); attempts counts the
-// batch's earlier invocations that reached the function. The batching
-// window opens again when the invocation ends. A success moves the
-// checkpoint past b and marks the mapping processed. An invocation that
-// did not reach the function is retried without counting
+// invokeStream runs the function synchronously on b, read from the shard
+// s, as Lambda on its own behalf (as for SQS, esm_batch.go); attempts
+// counts the batch's earlier invocations that reached the function. The
+// shard's batching window opens again when the invocation ends. A success
+// moves the checkpoint past b and marks the mapping processed. An
+// invocation that did not reach the function is retried without counting
 // (lambda-stream-sources.md 5.1). A failure counts and goes to
 // failStream. Under ReportBatchItemFailures, a partial failure first
 // moves the checkpoint to just before the lowest reported record and
@@ -619,22 +742,24 @@ func checkpointState(p shardlog.Position) journal.ResourceState {
 // rest is a new batch whose count lambda.esm-stream.partial-resend-budget
 // restarts or continues (inferred, ESMS-08). request is the last earlier
 // invocation's request id; the invocation made here replaces it.
-func (p *pollers) invokeStream(ctx context.Context, c *kernel.Call, pl *poller, t target, m Mapping, kind esm.EventSourceKind, shard string, b esm.Batch[esm.StreamRecord], attempts int, request ids.LambdaRequestID) pollNext {
+func (p *pollers) invokeStream(ctx context.Context, c *kernel.Call, pl *poller, t target, m Mapping, kind esm.EventSourceKind, s *shardHeld, b esm.Batch[esm.StreamRecord], attempts int, request ids.LambdaRequestID) shardNext {
 	fn := kernel.Target{Scope: pl.scope, As: kernel.AsPlatform{Name: lambdaService}, Via: ref.LambdaESM}
 	var invoked ids.LambdaRequestID
 	out, err := kernel.Invoke(withInvokedRequest(ctx, &invoked), p.x.k, c, lambdaapi.OpInvoke, fn, &lambdaapi.InvokeInput{
 		FunctionName: t.invoked.String(), InvocationType: new(lambdaapi.InvocationTypeRequestResponse), Payload: b.Event(),
 	})
-	pl.stream.window = p.x.k.Clock().Now()
+	s.window = p.x.k.Clock().Now()
 	if err != nil {
 		p.x.k.Log().LogAttrs(ctx, slog.LevelInfo, "an event source mapping's stream batch did not reach its function; it is retried with the same records and the attempt is not counted",
-			pl.attrs(slog.Int("records", b.Len()), slog.String("reason", err.Message))...)
-		return p.retryStream(pl, kind, shard, b, attempts, request)
+			pl.attrs(slog.String("shard", s.id), slog.Int("records", b.Len()), slog.String("reason", err.Message))...)
+		p.retryStream(kind, s, b, attempts, request)
+		return shardWorked{}
 	}
 	attempts++
 	request = invoked
-	fail := func(rest esm.Batch[esm.StreamRecord], attempts int, response esm.RetryAttemptsExhausted) pollNext {
-		return p.failStream(ctx, c, pl, t, kind, shard, rest, attempts, request, response)
+	fail := func(rest esm.Batch[esm.StreamRecord], attempts int, response esm.RetryAttemptsExhausted) shardNext {
+		p.failStream(ctx, c, pl, t, kind, s, rest, attempts, request, response)
+		return shardWorked{}
 	}
 	records := b.Records()
 	seqs := make([]string, len(records))
@@ -645,19 +770,19 @@ func (p *pollers) invokeStream(ctx context.Context, c *kernel.Call, pl *poller, 
 	switch v := streamVerdict(out, m.ReportFailures, seqs).(type) {
 	case esm.Failed:
 		p.x.k.Log().LogAttrs(ctx, slog.LevelInfo, "an event source mapping's stream batch failed",
-			pl.attrs(slog.Int("records", b.Len()), slog.Int("attempts", attempts), slog.String("reason", v.Reason))...)
+			pl.attrs(slog.String("shard", s.id), slog.Int("records", b.Len()), slog.Int("attempts", attempts), slog.String("reason", v.Reason))...)
 		return fail(b, attempts, response)
 	case esm.PartiallyFailed:
 		lowest := slices.Index(seqs, v.IDs[0])
 		p.x.k.Log().LogAttrs(ctx, slog.LevelInfo, "an event source mapping's stream batch partially failed; it is retried from the lowest reported record",
-			pl.attrs(slog.Int("records", b.Len()), slog.Int("attempts", attempts), slog.String("lowest", v.IDs[0]))...)
+			pl.attrs(slog.String("shard", s.id), slog.Int("records", b.Len()), slog.Int("attempts", attempts), slog.String("lowest", v.IDs[0]))...)
 		if lowest == 0 {
 			return fail(b, attempts, response)
 		}
-		p.saveCheckpoint(ctx, c, pl, shard, shardlog.After{Seq: records[lowest-1].Seq}, false)
+		p.saveCheckpoint(ctx, c, pl, s.id, shardlog.After{Seq: records[lowest-1].Seq}, false)
 		rest, err := batchOf(records[lowest:])
 		if err != nil {
-			return p.readFailed(ctx, c, pl, kind, err)
+			return shardFailed{err: err}
 		}
 		if p.x.svc.opts.Streams.ResendBudget == esm.ResendRestart {
 			attempts = 0
@@ -665,8 +790,8 @@ func (p *pollers) invokeStream(ctx context.Context, c *kernel.Call, pl *poller, 
 		return fail(rest, attempts, response)
 	case esm.Succeeded:
 	}
-	p.saveCheckpoint(ctx, c, pl, shard, shardlog.After{Seq: records[len(records)-1].Seq}, true)
-	return pollAgain{}
+	p.saveCheckpoint(ctx, c, pl, s.id, shardlog.After{Seq: records[len(records)-1].Seq}, true)
+	return shardWorked{}
 }
 
 // streamVerdict reads an invocation that reached the function: a function
@@ -682,30 +807,30 @@ func streamVerdict(out *lambdaapi.InvokeOutput, report bool, seqs []string) esm.
 	return esm.Succeeded{}
 }
 
-// failStream follows a failed invocation of b, read from shard, the
+// failStream follows a failed invocation of b, read from the shard s, the
 // batch's attempts-th: once MaximumRetryAttempts + 1 invocations have
 // failed, b is discarded with RetryAttemptsExhausted and response, the
 // last invocation's (recorded, lambda-stream-sources.md 5.2); otherwise b
 // is kept for its retry. A batch whose last retry fails is reported so
 // even when its records have also passed their age (inferred, ESMS-09).
 // The record names request, the last invocation's id.
-func (p *pollers) failStream(ctx context.Context, c *kernel.Call, pl *poller, t target, kind esm.EventSourceKind, shard string, b esm.Batch[esm.StreamRecord], attempts int, request ids.LambdaRequestID, response esm.RetryAttemptsExhausted) pollNext {
+func (p *pollers) failStream(ctx context.Context, c *kernel.Call, pl *poller, t target, kind esm.EventSourceKind, s *shardHeld, b esm.Batch[esm.StreamRecord], attempts int, request ids.LambdaRequestID, response esm.RetryAttemptsExhausted) {
 	if limit, ok := streamSettingsOf(kind).Retries.(esm.Attempts); ok && attempts > int(limit.N) {
-		p.discardStream(ctx, c, pl, t, kind, shard, []esm.FailedBatch{p.failedBatch(pl, t, shard, b.Records(), response, attempts, request)})
-		return pollAgain{}
+		p.discardStream(ctx, c, pl, t, kind, s.id, []esm.FailedBatch{p.failedBatch(pl, t, s.id, b.Records(), response, attempts, request)})
+		return
 	}
-	return p.retryStream(pl, kind, shard, b, attempts, request)
+	p.retryStream(kind, s, b, attempts, request)
 }
 
-// retryStream keeps b, read from shard after attempts counted
-// invocations, the last numbered request, for its retry after
+// retryStream keeps b, read from the shard s after attempts counted
+// invocations, the last numbered request, as the shard's retry after
 // lambda.esm-stream.retry-delay: under poll-interval, kind's documented
-// polling interval (lambda-stream-sources.md 4.1).
-func (p *pollers) retryStream(pl *poller, kind esm.EventSourceKind, shard string, b esm.Batch[esm.StreamRecord], attempts int, request ids.LambdaRequestID) pollNext {
+// polling interval (lambda-stream-sources.md 4.1). Only that shard waits
+// for it (aws-doc 5.1).
+func (p *pollers) retryStream(kind esm.EventSourceKind, s *shardHeld, b esm.Batch[esm.StreamRecord], attempts int, request ids.LambdaRequestID) {
 	at := p.x.k.Clock().Now()
 	if p.x.svc.opts.Streams.RetryDelay == esm.RetryAfterPollInterval {
 		at = at.Add(esm.PollInterval(kind))
 	}
-	pl.stream.retry = &streamRetry{shard: shard, batch: b, at: at, attempts: attempts, request: request}
-	return pollAt{at: at}
+	s.retry = &streamRetry{batch: b, at: at, attempts: attempts, request: request}
 }

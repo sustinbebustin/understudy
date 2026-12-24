@@ -435,13 +435,14 @@ func (p *pollers) onPoll(c *kernel.Call, key clock.TimerKey, _ clock.Instant) {
 		pl.mu.Unlock()
 		return
 	}
+	woken := pl.requested
 	pl.phase, pl.requested = phaseStepping, false
 	pl.mu.Unlock()
 	p.x.k.Go(kernel.InvocationRunning, func(ctx context.Context) {
 		// A step that panics leaves the poller idle, waiting on its queue.
 		var next pollNext = pollIdle{}
 		defer func() { p.finish(pl, next) }()
-		next = p.step(ctx, c, pl)
+		next = p.step(ctx, c, pl, woken)
 	})
 }
 
@@ -526,10 +527,13 @@ func (p *pollers) retire(pl *poller) {
 	}
 }
 
-// step runs one poll cycle of pl on behalf of the timer's call c.
-func (p *pollers) step(ctx context.Context, c *kernel.Call, pl *poller) pollNext {
+// step runs one poll cycle of pl on behalf of the timer's call c. woken
+// reports that a step was requested since the last one started: the source
+// was woken or the mappings changed, rather than the last step's own
+// instant coming due.
+func (p *pollers) step(ctx context.Context, c *kernel.Call, pl *poller, woken bool) pollNext {
 	if pl.stream != nil {
-		return p.streamStep(ctx, c, pl)
+		return p.streamStep(ctx, c, pl, woken)
 	}
 	h := &pl.held
 	if p.replaced(pl) {
