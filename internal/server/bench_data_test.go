@@ -2,7 +2,6 @@ package server_test
 
 import (
 	"fmt"
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -35,12 +34,13 @@ func BenchmarkKinesisPutRecords(b *testing.B) {
 	for b.Loop() {
 		c.must(call)
 	}
+	c.wantCount(`"SequenceNumber"`, 100)
 }
 
 // BenchmarkKinesisGetRecords is one GetRecords of 100 records at the end of
 // a shard that holds many.
 func BenchmarkKinesisGetRecords(b *testing.B) {
-	for _, depth := range []int{100, 10_000, 100_000} {
+	for _, depth := range sizes(100, 10_000, 100_000) {
 		b.Run(fmt.Sprintf("records=%d", depth), func(b *testing.B) {
 			c := newBenchEnv(b, server.Config{}).client(b)
 			c.must(kinesisOp("CreateStream", `{"StreamName":"s","ShardCount":1}`))
@@ -55,9 +55,7 @@ func BenchmarkKinesisGetRecords(b *testing.B) {
 			for b.Loop() {
 				c.must(get)
 			}
-			if n := strings.Count(c.body.String(), `"PartitionKey"`); n != 100 {
-				b.Fatalf("GetRecords returned %d records, want 100", n)
-			}
+			c.wantCount(`"PartitionKey"`, 100)
 		})
 	}
 }
@@ -78,6 +76,7 @@ func BenchmarkKMS(b *testing.B) {
 		call benchCall
 	}{{"Encrypt", encrypt}, {"Decrypt", decrypt}} {
 		b.Run(op.name, func(b *testing.B) {
+			c := c.in(b)
 			b.ReportAllocs()
 			for b.Loop() {
 				c.must(op.call)
@@ -92,7 +91,7 @@ var benchStored = []int{1, 10_000}
 
 // BenchmarkSecretsManagerGet is one GetSecretValue.
 func BenchmarkSecretsManagerGet(b *testing.B) {
-	for _, n := range benchStored {
+	for _, n := range sizes(benchStored...) {
 		b.Run(fmt.Sprintf("secrets=%d", n), func(b *testing.B) {
 			c := newBenchEnv(b, server.Config{}).client(b)
 			for i := range n {
@@ -122,13 +121,14 @@ func fillParameters(c *benchClient, n int) {
 // BenchmarkSSMGetParameter is one GetParameter of a SecureString, encrypted
 // and decrypted.
 func BenchmarkSSMGetParameter(b *testing.B) {
-	for _, n := range benchStored {
+	for _, n := range sizes(benchStored...) {
 		b.Run(fmt.Sprintf("parameters=%d", n), func(b *testing.B) {
 			c := newBenchEnv(b, server.Config{}).client(b)
 			fillParameters(c, n)
 			for _, decrypt := range []string{"false", "true"} {
 				call := jsonOp(dummy, "ssm", "1.1", "AmazonSSM.GetParameter", []byte(`{"Name":"/app/p0","WithDecryption":`+decrypt+`}`))
 				b.Run("decrypt="+decrypt, func(b *testing.B) {
+					c := c.in(b)
 					b.ReportAllocs()
 					for b.Loop() {
 						c.must(call)
@@ -141,7 +141,7 @@ func BenchmarkSSMGetParameter(b *testing.B) {
 
 // BenchmarkSSMGetParametersByPath is one page of ten parameters.
 func BenchmarkSSMGetParametersByPath(b *testing.B) {
-	for _, n := range []int{10, 10_000} {
+	for _, n := range sizes(10, 10_000) {
 		b.Run(fmt.Sprintf("parameters=%d", n), func(b *testing.B) {
 			c := newBenchEnv(b, server.Config{}).client(b)
 			fillParameters(c, n)
@@ -150,6 +150,7 @@ func BenchmarkSSMGetParametersByPath(b *testing.B) {
 			for b.Loop() {
 				c.must(call)
 			}
+			c.wantCount(`"Name"`, 10)
 		})
 	}
 }
@@ -178,7 +179,7 @@ const renewStream = 100
 // that holds many, as a function that logs ten lines makes on each
 // invocation of one environment.
 func BenchmarkLogsPutLogEvents(b *testing.B) {
-	for _, depth := range []int{0, 10_000, 100_000} {
+	for _, depth := range sizes(0, 10_000, 100_000) {
 		b.Run(fmt.Sprintf("events=%d", depth), func(b *testing.B) {
 			c := newBenchEnv(b, server.Config{}).client(b)
 			c.must(logsOp(b, "CreateLogGroup", map[string]any{"logGroupName": "g"}))
@@ -188,6 +189,7 @@ func BenchmarkLogsPutLogEvents(b *testing.B) {
 			const batch = 5_000
 			for range depth / batch {
 				c.must(logBatch(b, batch))
+				c.wantCount("rejectedLogEventsInfo", 0)
 			}
 			put := logBatch(b, 10)
 			b.ReportAllocs()
@@ -249,9 +251,6 @@ func BenchmarkIAMEnforce(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				c.must(call)
-			}
-			if c.status != http.StatusOK {
-				b.Fatalf("GetQueueUrl = %d %s", c.status, c.body.Bytes())
 			}
 		})
 	}

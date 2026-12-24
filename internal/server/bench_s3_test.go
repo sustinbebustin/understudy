@@ -72,21 +72,27 @@ func fillBucket(c *benchClient, n int) {
 // BenchmarkS3List is one ListObjectsV2 page of a bucket: of 1,000 keys, of
 // ten keys, and the ten common prefixes a delimiter leaves.
 func BenchmarkS3List(b *testing.B) {
-	for _, keys := range []int{1_000, 10_000, 100_000} {
+	for _, keys := range sizes(1_000, 10_000, 100_000) {
 		b.Run(fmt.Sprintf("keys=%d", keys), func(b *testing.B) {
 			c := newBenchEnv(b, server.Config{}).client(b)
 			fillBucket(c, keys)
-			for _, page := range []struct{ name, query string }{
-				{"max-keys=1000", "&max-keys=1000"},
-				{"max-keys=10", "&max-keys=10"},
-				{"delimiter", "&delimiter=%2F"},
+			for _, page := range []struct {
+				name, query    string
+				keys, prefixes int
+			}{
+				{"max-keys=1000", "&max-keys=1000", 1_000, 0},
+				{"max-keys=10", "&max-keys=10", 10, 0},
+				{"delimiter", "&delimiter=%2F", 0, 10},
 			} {
 				list := s3Op(http.MethodGet, "/bench?list-type=2"+page.query, nil)
 				b.Run(page.name, func(b *testing.B) {
+					c := c.in(b)
 					b.ReportAllocs()
 					for b.Loop() {
 						c.must(list)
 					}
+					c.wantCount("<Key>", page.keys)
+					c.wantCount("<CommonPrefixes>", page.prefixes)
 				})
 			}
 		})
@@ -96,7 +102,7 @@ func BenchmarkS3List(b *testing.B) {
 // BenchmarkS3Walk lists a whole bucket, as aws s3 sync and a paginator do,
 // 1,000 keys a page.
 func BenchmarkS3Walk(b *testing.B) {
-	for _, keys := range []int{1_000, 10_000, 100_000} {
+	for _, keys := range sizes(1_000, 10_000, 100_000) {
 		b.Run(fmt.Sprintf("keys=%d", keys), func(b *testing.B) {
 			c := newBenchEnv(b, server.Config{}).client(b)
 			fillBucket(c, keys)
@@ -109,7 +115,8 @@ func BenchmarkS3Walk(b *testing.B) {
 						target += "&continuation-token=" + url.QueryEscape(token)
 					}
 					c.must(s3Op(http.MethodGet, target, nil))
-					seen += bytes.Count(c.body.Bytes(), []byte("<Key>"))
+					c.wantCount("<Key>", 1_000)
+					seen += 1_000
 					_, rest, more := bytes.Cut(c.body.Bytes(), []byte("<NextContinuationToken>"))
 					if !more {
 						break
@@ -129,7 +136,7 @@ func BenchmarkS3Walk(b *testing.B) {
 // BenchmarkS3PutInto is one PutObject of a new key into a bucket that holds
 // many.
 func BenchmarkS3PutInto(b *testing.B) {
-	for _, keys := range []int{0, 100_000} {
+	for _, keys := range sizes(0, 100_000) {
 		b.Run("keys="+strconv.Itoa(keys), func(b *testing.B) {
 			c := newBenchEnv(b, server.Config{}).client(b)
 			fillBucket(c, keys)

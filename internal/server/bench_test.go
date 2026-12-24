@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +30,9 @@ import (
 //
 //	go test -run '^$' -bench '^BenchmarkSQSCycle$' ./internal/server
 //
+// Under -short each leaves out its largest sizes, whose setup takes most of
+// a run; just bench-check runs every benchmark once that way.
+//
 // A benchmark signs a request it repeats once, before the clock starts, and
 // a request that changes per operation inside it; auth.Sign is the client's
 // work, which a profile leaves out with pprof -ignore 'auth\.Sign$'.
@@ -39,6 +43,18 @@ const benchHost = "http://localhost:4566"
 // benchAccountARN is the account and region part of the ARNs the benchmarks
 // name, between the service and the resource.
 const benchAccountARN = ":us-east-1:000000000000:"
+
+// shortSize is the largest size a benchmark repeats for under -short.
+const shortSize = 1_000
+
+// sizes are the sizes a benchmark repeats for: all of them, or under -short
+// those up to shortSize.
+func sizes(all ...int) []int {
+	if !testing.Short() {
+		return all
+	}
+	return slices.DeleteFunc(slices.Clone(all), func(n int) bool { return n > shortSize })
+}
 
 // benchEnv is a serving emulator a benchmark drives.
 type benchEnv struct {
@@ -136,6 +152,13 @@ func (c *benchClient) Write(p []byte) (int, error) {
 	return c.body.Write(p)
 }
 
+// in is a client of the same emulator that reports its failures on b, for a
+// sub-benchmark of the one that set the emulator up.
+func (c *benchClient) in(b *testing.B) *benchClient {
+	b.Helper()
+	return &benchClient{b: b, handler: c.handler, header: http.Header{}}
+}
+
 // try sends call and returns the answer's status; the body stays in c.body
 // until the next call.
 func (c *benchClient) try(call benchCall) int {
@@ -186,6 +209,15 @@ func (c *benchClient) member(name string) string {
 	return string(v)
 }
 
+// wantCount fails the benchmark unless the last answer holds text want
+// times, which shows that the requests did the work they are named for.
+func (c *benchClient) wantCount(text string, want int) {
+	c.b.Helper()
+	if got := bytes.Count(c.body.Bytes(), []byte(text)); got != want {
+		c.b.Fatalf("the last answer holds %s %d times, want %d: %.500s", text, got, want, c.body.Bytes())
+	}
+}
+
 // settle waits until the emulator has no tracked work left: every delivery
 // the earlier calls caused was made.
 func (c *benchClient) settle() {
@@ -223,18 +255,21 @@ func BenchmarkLoopback(b *testing.B) {
 	c.must(jsonOp(dummy, "ssm", "1.1", "AmazonSSM.PutParameter", []byte(`{"Name":"/app/one","Value":"v","Type":"String"}`)))
 	client := &http.Client{Transport: &http.Transport{DisableCompression: true}}
 	b.Cleanup(client.CloseIdleConnections)
-	for name, call := range map[string]benchCall{
-		"SendMessage":  q.send(benchText(1024)),
-		"GetParameter": jsonOp(dummy, "ssm", "1.1", "AmazonSSM.GetParameter", []byte(`{"Name":"/app/one"}`)),
+	for _, op := range []struct {
+		name string
+		call benchCall
+	}{
+		{"SendMessage", q.send(benchText(1024))},
+		{"GetParameter", jsonOp(dummy, "ssm", "1.1", "AmazonSSM.GetParameter", []byte(`{"Name":"/app/one"}`))},
 	} {
-		b.Run(name, func(b *testing.B) {
+		b.Run(op.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				req, err := http.NewRequestWithContext(b.Context(), call.method, env.endpoint+"/", bytes.NewReader(call.body))
+				req, err := http.NewRequestWithContext(b.Context(), op.call.method, env.endpoint+"/", bytes.NewReader(op.call.body))
 				if err != nil {
 					b.Fatal(err)
 				}
-				req.Header, req.Host = call.header.Clone(), call.url.Host
+				req.Header, req.Host = op.call.header.Clone(), op.call.url.Host
 				res, err := client.Do(req)
 				if err != nil {
 					b.Fatal(err)
@@ -243,7 +278,7 @@ func BenchmarkLoopback(b *testing.B) {
 					b.Fatal(err)
 				}
 				if err := res.Body.Close(); err != nil || res.StatusCode != http.StatusOK {
-					b.Fatalf("%s = %d, %v", name, res.StatusCode, err)
+					b.Fatalf("%s = %d, %v", op.name, res.StatusCode, err)
 				}
 			}
 		})

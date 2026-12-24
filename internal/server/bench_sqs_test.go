@@ -16,8 +16,8 @@ var benchDepths = []int{0, 1_000, 10_000, 100_000}
 
 // benchQueue is a queue a benchmark uses.
 type benchQueue struct {
-	url  string
-	fifo bool
+	name, url string
+	fifo      bool
 	// groups is how many message groups a FIFO queue's sends spread over;
 	// 0 gives each message its own.
 	groups int
@@ -45,7 +45,7 @@ func queueKinds() []queueKind {
 func newBenchQueue(tb testing.TB, c *benchClient, name string, attrs map[string]string) *benchQueue {
 	tb.Helper()
 	c.must(jsonOp(dummy, "sqs", "1.0", "AmazonSQS.CreateQueue", jsonBody(tb, map[string]any{"QueueName": name, "Attributes": attrs})))
-	return &benchQueue{url: c.member("QueueUrl")}
+	return &benchQueue{name: name, url: c.member("QueueUrl")}
 }
 
 // newKindQueue creates a queue of kind.
@@ -94,8 +94,20 @@ func (q *benchQueue) sendBatch(body string) benchCall {
 	return q.op("SendMessageBatch", `,"Entries":[`+strings.Join(entries, ",")+`]`)
 }
 
-// fill sends n messages, a multiple of ten.
+// wantDepth fails the benchmark unless the queue holds n messages that are
+// neither delayed nor in flight. A SendMessageBatch that stores fewer
+// messages than it was sent still answers 200, and so does a Publish.
+func (q *benchQueue) wantDepth(c *benchClient, n int) {
+	c.b.Helper()
+	c.must(q.op("GetQueueAttributes", `,"AttributeNames":["ApproximateNumberOfMessages"]`))
+	if got := c.member("ApproximateNumberOfMessages"); got != strconv.Itoa(n) {
+		c.b.Fatalf("the queue %s holds %q messages, want %d", q.name, got, n)
+	}
+}
+
+// fill sends n messages, a multiple of ten, to the empty queue.
 func (q *benchQueue) fill(c *benchClient, n int, body string) {
+	c.b.Helper()
 	call := q.sendBatch(body)
 	for i := 0; i < n; i += 10 {
 		c.must(call)
@@ -103,6 +115,7 @@ func (q *benchQueue) fill(c *benchClient, n int, body string) {
 			call = q.sendBatch(body)
 		}
 	}
+	q.wantDepth(c, n)
 }
 
 // receive is a ReceiveMessage of up to limit messages, as a consumer that
@@ -140,6 +153,7 @@ func BenchmarkSQSSend(b *testing.B) {
 					call = q.send(body)
 				}
 			}
+			q.wantDepth(c, b.N)
 		})
 	}
 }
@@ -159,6 +173,7 @@ func BenchmarkSQSSendBatch(b *testing.B) {
 					call = q.sendBatch(body)
 				}
 			}
+			q.wantDepth(c, 10*b.N)
 		})
 	}
 }
@@ -167,7 +182,7 @@ func BenchmarkSQSSendBatch(b *testing.B) {
 // a queue that holds a backlog, which the cycle leaves at its depth.
 func BenchmarkSQSCycle(b *testing.B) {
 	for _, kind := range queueKinds() {
-		for _, depth := range benchDepths {
+		for _, depth := range sizes(benchDepths...) {
 			b.Run(fmt.Sprintf("%s/depth=%d", kind.name, depth), func(b *testing.B) {
 				c := newBenchEnv(b, server.Config{}).client(b)
 				q := newKindQueue(b, c, kind)
@@ -183,6 +198,7 @@ func BenchmarkSQSCycle(b *testing.B) {
 						send = q.send(body)
 					}
 				}
+				q.wantDepth(c, depth)
 			})
 		}
 	}
@@ -192,7 +208,7 @@ func BenchmarkSQSCycle(b *testing.B) {
 // messages are all in flight, as each poll of an idle consumer is while its
 // workers hold a backlog.
 func BenchmarkSQSReceiveInFlight(b *testing.B) {
-	for _, depth := range []int{1_000, 10_000, 50_000} {
+	for _, depth := range sizes(1_000, 10_000, 50_000) {
 		b.Run(fmt.Sprintf("inflight=%d", depth), func(b *testing.B) {
 			c := newBenchEnv(b, server.Config{}).client(b)
 			q := newBenchQueue(b, c, "work", map[string]string{"VisibilityTimeout": "43200"})
@@ -215,7 +231,7 @@ func BenchmarkSQSReceiveInFlight(b *testing.B) {
 // BenchmarkSQSQueues is one cycle on one of many queues of an account and
 // region, taken in turn.
 func BenchmarkSQSQueues(b *testing.B) {
-	for _, n := range []int{1, 100, 10_000} {
+	for _, n := range sizes(1, 100, 10_000) {
 		b.Run(fmt.Sprintf("queues=%d", n), func(b *testing.B) {
 			c := newBenchEnv(b, server.Config{}).client(b)
 			body := benchText(256)
@@ -237,9 +253,11 @@ func BenchmarkSQSQueues(b *testing.B) {
 
 // BenchmarkSQSNeighbour is one cycle on an empty queue while another
 // client cycles, without pause, on a queue of the same account and region
-// that holds a backlog: what the backlog costs a queue that has none.
+// that holds a backlog: what the backlog costs a queue that has none. It
+// reports no allocations, and -benchmem's columns mean nothing here: they
+// count the other client's too, which are fewer the slower it cycles.
 func BenchmarkSQSNeighbour(b *testing.B) {
-	for _, depth := range benchDepths {
+	for _, depth := range sizes(benchDepths...) {
 		b.Run(fmt.Sprintf("neighbour-depth=%d", depth), func(b *testing.B) {
 			env := newBenchEnv(b, server.Config{})
 			c := env.client(b)
@@ -260,7 +278,6 @@ func BenchmarkSQSNeighbour(b *testing.B) {
 				}
 			}()
 			send, receive := quiet.send(body), quiet.receive(1)
-			b.ReportAllocs()
 			for b.Loop() {
 				if !quiet.cycle(c, send, receive) {
 					break

@@ -86,17 +86,18 @@ func queueCycle(c *benchClient, q *benchQueue) parallelOp {
 }
 
 func queueWorker(c *benchClient, n int) parallelOp {
-	if !c.do(jsonOp(dummy, "sqs", "1.0", "AmazonSQS.CreateQueue", []byte(`{"QueueName":"worker-`+strconv.Itoa(n)+`"}`))) {
+	name := "worker-" + strconv.Itoa(n)
+	if !c.do(jsonOp(dummy, "sqs", "1.0", "AmazonSQS.CreateQueue", []byte(`{"QueueName":"`+name+`"}`))) {
 		return func(int) bool { return false }
 	}
-	return queueCycle(c, &benchQueue{url: c.member("QueueUrl")})
+	return queueCycle(c, &benchQueue{name: name, url: c.member("QueueUrl")})
 }
 
 func oneQueueWorker(c *benchClient, _ int) parallelOp {
 	if !c.do(jsonOp(dummy, "sqs", "1.0", "AmazonSQS.GetQueueUrl", []byte(`{"QueueName":"shared"}`))) {
 		return func(int) bool { return false }
 	}
-	return queueCycle(c, &benchQueue{url: c.member("QueueUrl")})
+	return queueCycle(c, &benchQueue{name: "shared", url: c.member("QueueUrl")})
 }
 
 func objectReader(c *benchClient, _ int) parallelOp {

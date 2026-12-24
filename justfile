@@ -185,6 +185,15 @@ coverage-check:
 budgets:
     go run ./internal/cmd/budgets
 
+# Run every benchmark for one iteration, without its largest sizes. The
+# figures mean nothing; the run fails when a benchmark's setup or the check of
+# its work does, which the compiler cannot see.
+bench-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mapfile -t pkgs < <(grep -rl --include='*_test.go' '^func Benchmark' internal | xargs -n1 dirname | sort -u | sed 's|^|./|')
+    {{gate}} go test -short -run '^$' -bench . -benchtime 1x -exec '{{test_exec}}' "${pkgs[@]}"
+
 # Build and start the binary and send one request per service. The test
 # builds the binary itself, which Go's test cache cannot see, so it always runs.
 smoke:
