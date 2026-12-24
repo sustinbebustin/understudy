@@ -41,7 +41,10 @@ func TestSSECAndObjectLockCoverageMarks(t *testing.T) {
 			"under iam.enforce=enforce a principal denied s3:BypassGovernanceRetention is refused the whole call, " +
 			"and whether AWS refuses the call or only withholds the bypass is unrecorded"
 		deleteNote = "no MFA delete; " + bypassText
-		notifyNote = "deliveries to SQS, SNS and Lambda; an EventBridge configuration is stored but sends nothing; " +
+		notifyNote = "deliveries to SQS, SNS and Lambda; " +
+			"an EventBridge configuration puts Object Created, Object Deleted, Object Tags Added, Object Tags Deleted and Object Retention Updated events on the default bus, " +
+			"with details that follow AWS's documentation as no recording covers them (the s3.eventbridge.* switches), from the next object change where AWS takes about five minutes, " +
+			"and sends no Object Multipart Upload Part Created or Object Multipart Upload Aborted event; " +
 			"destination validation checks existence, refuses FIFO queues and topics, and asks whether each destination's policy admits s3.amazonaws.com from the bucket: " +
 			"under iam.enforce=enforce a refusal fails the call, under advise it is journaled, and under off it is not asked, where AWS refuses in every case; " +
 			"a destination whose policy refuses S3 later refuses each notification under enforce, which is dropped (s3.notification.delivery-denied)"
@@ -116,7 +119,8 @@ type wantSwitch struct {
 // enforcement's S3 switches (s3.denial.text,
 // s3.notification.delivery-denied, s3.enforce.missing-resource,
 // s3.root.bucket-policy-lockout) follow them (iam-enforcement-surfaces.md
-// 12.8).
+// 12.8), and the EventBridge event's seven come last (s3.md 13.3;
+// TestEventBridgeSwitches).
 func TestSSECAndObjectLockSwitches(t *testing.T) {
 	plainHTTPOps := []string{"s3.PutObject", "s3.CopyObject", "s3.CreateMultipartUpload", "s3.UploadPart", "s3.UploadPartCopy", "s3.CompleteMultipartUpload", "s3.GetObject", "s3.HeadObject", "s3.GetObjectAttributes"}
 	recorded := evidence.AWSRecorded
@@ -153,14 +157,15 @@ func TestSSECAndObjectLockSwitches(t *testing.T) {
 		// notification, the stored account principal, the missing resource
 		// answered before authorization, the SSE condition keys from the
 		// bucket default (one entry per label) and the root's
-		// bucket-policy lockout.
-		const earlier, enforcement = 5, 7
-		if len(entries) != earlier+len(want)+enforcement {
+		// bucket-policy lockout. The EventBridge event's are last.
+		const earlier, enforcement, eventBridge = 5, 7, 7
+		if len(entries) != earlier+len(want)+enforcement+eventBridge {
 			names := make([]string, len(entries))
 			for i, e := range entries {
 				names[i] = e.Name
 			}
-			t.Fatalf("Switches lists %d switches %v, want the earlier %d, these %d and IAM enforcement's %d", len(entries), names, earlier, len(want), enforcement)
+			t.Fatalf("Switches lists %d switches %v, want the earlier %d, these %d, IAM enforcement's %d and EventBridge's %d",
+				len(entries), names, earlier, len(want), enforcement, eventBridge)
 		}
 		for i, w := range want {
 			e := entries[earlier+i]

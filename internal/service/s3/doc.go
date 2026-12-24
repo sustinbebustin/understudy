@@ -18,7 +18,13 @@
 // UploadPartCopy, CompleteMultipartUpload, AbortMultipartUpload, ListParts
 // and ListMultipartUploads; every object change raises the bucket's event
 // notifications through commitObject, as Deliver effects in the same write
-// (notify).
+// (notify). On a bucket whose configuration enables EventBridge the change
+// also puts its event on the default bus of the bucket owner's account and
+// the bucket's Region, queued by the commit and sent through
+// PutServiceEventInternal as s3.amazonaws.com before the request answers
+// (busEvent, internal/serviceevent; s3.md 13.3). UploadPart, UploadPartCopy
+// and AbortMultipartUpload raise nothing, where AWS sends EventBridge
+// their multipart events.
 //
 // State is a partition-wide name index (bucket names are global across
 // accounts) and one cell per bucket (ARCHITECTURE.md 8 rule 3).

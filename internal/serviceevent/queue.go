@@ -1,6 +1,7 @@
 // Package serviceevent sends the events an AWS service puts on
 // EventBridge's default bus about its own resources, such as a CloudWatch
-// alarm's state change or a Parameter Store change, through EventBridge's
+// alarm's state change, a Parameter Store change or an S3 object change in
+// a bucket with EventBridge enabled, through EventBridge's
 // internal PutServiceEventInternal operation after the write that made the
 // change commits (ADR 0015).
 //

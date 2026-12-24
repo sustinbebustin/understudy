@@ -18,6 +18,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/registry"
 	"github.com/sustinbebustin/understudy/internal/service/s3/notify"
+	"github.com/sustinbebustin/understudy/internal/serviceevent"
 )
 
 // bindObjects binds the object operations.
@@ -459,12 +460,14 @@ func errInvalidVersionID(id string) *awserr.Error {
 type objectWrite[R any] func(b *Bucket, w objectTx) (R, []blob.Ref, *awserr.Error)
 
 // objectTx is one attempt of a bucket write as an object change sees it:
-// the write's effects, its commit instant, and the call as the change's
-// event notifications echo it.
+// the write's effects, its commit instant, the call as the change's event
+// notifications echo it, and the EventBridge events the attempt raised,
+// which writeObjects queues once the attempt's change is in the state.
 type objectTx struct {
 	tx      *kernel.Tx
 	now     clock.Instant
 	request notify.Request
+	bus     *[]serviceevent.Event
 }
 
 // writeObjects runs fn on the bucket a names once the request is admitted,
@@ -475,6 +478,10 @@ type objectTx struct {
 // change stands and its released refs are still released here. A caller
 // that handed the change a blob reference keeps it only when landed is
 // false.
+//
+// The EventBridge events the change raised are queued under the bucket's
+// lock, so in commit order, and only by the attempt whose change landed;
+// they are on the default bus before writeObjects returns (serviceevent).
 func writeObjects[R any](ctx context.Context, s *Service, c *kernel.Call, a access, fn objectWrite[R]) (_ R, landed bool, _ *awserr.Error) {
 	var zero R
 	if _, ok := s.buckets.Lookup(a.name); !ok {
@@ -492,6 +499,7 @@ func writeObjects[R any](ctx context.Context, s *Service, c *kernel.Call, a acce
 	// the state exactly when fn returns nil, and runs fn once per attempt
 	// that reaches it.
 	var committed *result
+	var queued *serviceevent.Queued
 	_, err := kernel.Write(c, s.buckets, a.name, func(bc *BucketCell, now clock.Instant, tx *kernel.Tx) (result, *awserr.Error) {
 		if bc.Bucket == nil {
 			return result{}, s.vanished(tx, a.name)
@@ -501,15 +509,20 @@ func writeObjects[R any](ctx context.Context, s *Service, c *kernel.Call, a acce
 			return result{}, err
 		}
 		next := *bc.Bucket
-		r, released, err := fn(&next, objectTx{tx: tx, now: now, request: req})
+		var bus []serviceevent.Event
+		r, released, err := fn(&next, objectTx{tx: tx, now: now, request: req, bus: &bus})
 		if err != nil {
 			tx.Unchanged()
 			return result{}, a.regionOn(err, src, next.Home)
 		}
 		bc.Bucket = &next
+		for i := range bus {
+			queued = s.events.Push(c, clock.Instant{}, bus[i])
+		}
 		committed = &result{r: r, released: released, home: next.Home.Region, ad: ad}
 		return *committed, nil
 	})
+	s.events.Flush(ctx, queued)
 	if committed == nil {
 		return zero, false, err
 	}
@@ -617,7 +630,8 @@ func (e *BodyRangeError) Error() string {
 // notifications: the object operations call it inside the bucket's
 // kernel.Write, after every check and after changing b.Objects, so the
 // notifications go out in the same commit as the change and never report
-// one that did not happen.
+// one that did not happen. Its EventBridge event is queued by that commit
+// and sent right after it (writeObjects).
 func (s *Service) commitObject(w objectTx, b *Bucket, ev event) {
 	s.notify(w, b, ev)
 }
