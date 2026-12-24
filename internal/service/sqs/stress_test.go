@@ -1,8 +1,10 @@
 package sqs_test
 
 import (
+	"iter"
 	"maps"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,7 +27,8 @@ import (
 // while waits still run on fake time, and the bubble itself fails a test
 // that leaves a goroutine behind or deadlocks. Each checks a conservation
 // law over what the clients saw, not one fixed schedule. They are sized to
-// stay fast under -race; run them with -count to look for rare schedules.
+// stay fast under -race; CONTRIBUTING.md (Test layers) has the command that
+// repeats them to look for rare schedules.
 
 // runRunning is run on a running clock, so visibility timeouts and delays
 // end as the bubble's time passes.
@@ -360,45 +363,227 @@ func (l *ledger) snapshot() map[string]int {
 	return out
 }
 
+// contendWaiters keeps n goroutines taking the lock of the kernel's waiter
+// registry until the returned func is called, which waits for them to end.
+// Subscribing to a queue and waking it take that lock, so a receive about
+// to subscribe is held up there for as long as a racing send needs to
+// commit and wake. Without the contention the window between a receive's
+// look at its queue and its subscription is a few instructions wide, and a
+// receive that did the two in the wrong order would almost never be caught.
+// The goroutines never block, so the bubble's clock stands still until
+// they end.
+func (h *harness) contendWaiters(n int) (release func()) {
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+	for range n {
+		wg.Go(func() {
+			for !stop.Load() {
+				h.Kernel.Waiters().Len("stress:nobody-waits-here")
+				runtime.Gosched()
+			}
+		})
+	}
+	return func() {
+		stop.Store(true)
+		wg.Wait()
+	}
+}
+
 // Every send wakes the parked receives, and a woken receive that loses the
-// message to another parks again without missing the next send: as many
-// one-message long polls as messages all return a message, with no time
-// passing.
+// message to another parks again without missing the next send: on each
+// queue as many one-message long polls as messages all return a message,
+// with no time passing. A receive that looked at its queue before it
+// subscribed would miss a send landing in between and wait out its 20 s.
+// Only the last send to a queue can be missed for good, since a later one
+// wakes the receive again, so the race has one trial per queue and round:
+// the test runs many short rounds, not one long one, each under
+// contendWaiters.
 func TestStressSendsWakeEveryParkedReceive(t *testing.T) {
-	const pollers, senders = 64, 8
+	const rounds, queues, pollers = 24, 4, 8
 	run(t, func(h *harness) {
-		url := h.queue("wake", nil)
+		urls := make([]string, queues)
+		for q := range urls {
+			urls[q] = h.queue("wake-"+strconv.Itoa(q), nil)
+		}
+		for round := range rounds {
+			start := time.Now()
+			got := make([]chan string, queues)
+			var polling, sending sync.WaitGroup
+			for q := range queues {
+				got[q] = make(chan string, pollers)
+				for range pollers {
+					polling.Go(func() {
+						out, err := h.receive(&sqsapi.ReceiveMessageInput{QueueUrl: urls[q], WaitTimeSeconds: new(int32(20))})
+						if err != nil {
+							h.Errorf("ReceiveMessage = %s: %s", err.ID.QueryCode, err.Message)
+							return
+						}
+						for i := range out.Messages {
+							got[q] <- val(out.Messages[i].Body)
+						}
+					})
+				}
+			}
+			synctest.Wait()
+			release := h.contendWaiters(4)
+			for q := range queues {
+				sending.Go(func() { h.sendAll(urls[q], strconv.Itoa(round)+"/"+strconv.Itoa(q), pollers) })
+			}
+			sending.Wait()
+			release()
+			polling.Wait()
+			for q := range queues {
+				close(got[q])
+				bodies := slices.Sorted(chanSeq(got[q]))
+				if n := len(slices.Compact(slices.Clone(bodies))); len(bodies) != pollers || n != pollers {
+					h.Errorf("round %d: the %d receives of queue %d returned %d messages, %d distinct; want one each", round, pollers, q, len(bodies), n)
+				}
+			}
+			if waited := time.Since(start); waited != 0 {
+				h.Errorf("round %d: the receives took %s; a send should wake a parked receive at once", round, waited)
+			}
+			if h.Failed() {
+				// The messages a missed wake left behind would be taken for
+				// the next round's.
+				return
+			}
+		}
+	})
+}
+
+// chanSeq iterates over what a closed channel still holds.
+func chanSeq[T any](ch <-chan T) iter.Seq[T] {
+	return func(yield func(T) bool) {
+		for v := range ch {
+			if !yield(v) {
+				return
+			}
+		}
+	}
+}
+
+// sqs.md 8.1: a FIFO group with a message in flight is closed, and deleting
+// that message opens it for the parked receives. With every message sent
+// beforehand and as many one-message long polls as messages, each deleting
+// what it received, every group is delivered in the order it was sent and
+// no time passes: only the delete of a group's message in flight can wake
+// the receive that takes the next one, so a delete that woke nobody would
+// leave the polls to wait out their 20 s.
+func TestStressDeletesOpenFIFOGroupsForParkedReceives(t *testing.T) {
+	const groups, perGroup = 8, 12
+	run(t, func(h *harness) {
+		url := h.fifoQueue("opens.fifo", nil)
+		for g := range groups {
+			for i := range perGroup {
+				body := strconv.Itoa(g) + "/" + strconv.Itoa(i)
+				h.sendTo(url, strconv.Itoa(g), body, &body)
+			}
+		}
 		start := time.Now()
-		got := make(chan string, pollers)
-		var wg sync.WaitGroup
-		for range pollers {
+		var (
+			mu        sync.Mutex
+			delivered = map[string][]string{}
+			wg        sync.WaitGroup
+		)
+		for range groups * perGroup {
 			wg.Go(func() {
-				out, err := h.receive(&sqsapi.ReceiveMessageInput{QueueUrl: url, WaitTimeSeconds: new(int32(20))})
+				out, err := h.receive(&sqsapi.ReceiveMessageInput{
+					QueueUrl: url, WaitTimeSeconds: new(int32(20)),
+					MessageSystemAttributeNames: []sqsapi.MessageSystemAttributeName{"MessageGroupId"},
+				})
 				if err != nil {
 					h.Errorf("ReceiveMessage = %s: %s", err.ID.QueryCode, err.Message)
 					return
 				}
 				for i := range out.Messages {
-					got <- val(out.Messages[i].Body)
+					// The group stays closed until the delete below, so its
+					// deliveries are recorded in the order they happened.
+					group := out.Messages[i].Attributes["MessageGroupId"]
+					mu.Lock()
+					delivered[group] = append(delivered[group], val(out.Messages[i].Body))
+					mu.Unlock()
+					if err := h.remove(&sqsapi.DeleteMessageInput{QueueUrl: url, ReceiptHandle: val(out.Messages[i].ReceiptHandle)}); err != nil {
+						h.Errorf("DeleteMessage(%s) = %s: %s", val(out.Messages[i].Body), err.ID.QueryCode, err.Message)
+					}
+				}
+			})
+		}
+		wg.Wait()
+		for g := range groups {
+			group := strconv.Itoa(g)
+			want := make([]string, perGroup)
+			for i := range want {
+				want[i] = group + "/" + strconv.Itoa(i)
+			}
+			if !slices.Equal(delivered[group], want) {
+				h.Errorf("group %s was delivered as %v, want %v", group, delivered[group], want)
+			}
+		}
+		if waited := time.Since(start); waited != 0 {
+			h.Errorf("the receives took %s; the delete of a group's message in flight should wake a parked receive at once", waited)
+		}
+	})
+}
+
+// A long poll returns as soon as a message is available (sqs.md 7.1), so a
+// delay or a visibility timeout that ends wakes the parked receives at that
+// instant (sqs.md 7.3). Under receivers that long-poll and abandon whatever
+// they receive, each message is delivered when its delay ends and again at
+// every visibility timeout after that, to the instant, until its
+// maxReceiveCount is used up and the next receive moves it to the
+// dead-letter queue (sqs.md 9.2). A timer that woke nobody would leave the
+// message to the next poll, up to 20 s late.
+func TestStressTimersWakeParkedReceivesOnTime(t *testing.T) {
+	const messages, receivers, maxReceives, delays = 48, 6, 3, 4
+	const visibility = 2 * time.Second
+	runRunning(t, func(h *harness) {
+		dlq := h.queue("late", nil)
+		url := h.queue("timed", map[sqsapi.QueueAttributeName]string{"VisibilityTimeout": "2", "RedrivePolicy": redrivePolicy("late", maxReceives)})
+		start := time.Now()
+		var (
+			mu        sync.Mutex
+			delivered = map[string][]time.Duration{}
+			stop      atomic.Bool
+			wg        sync.WaitGroup
+		)
+		for r := range receivers {
+			wg.Go(func() {
+				for !stop.Load() {
+					out, err := h.receive(&sqsapi.ReceiveMessageInput{QueueUrl: url, MaxNumberOfMessages: new(int32(1 + r%10)), WaitTimeSeconds: new(int32(20))})
+					if err != nil {
+						h.Errorf("ReceiveMessage = %s: %s", err.ID.QueryCode, err.Message)
+						return
+					}
+					at := time.Since(start)
+					mu.Lock()
+					for i := range out.Messages {
+						delivered[val(out.Messages[i].Body)] = append(delivered[val(out.Messages[i].Body)], at)
+					}
+					mu.Unlock()
 				}
 			})
 		}
 		synctest.Wait()
-		for s := range senders {
-			wg.Go(func() { h.sendAll(url, "s"+strconv.Itoa(s), pollers/senders) })
+		for i := range messages {
+			if _, err := h.send(&sqsapi.SendMessageInput{QueueUrl: url, MessageBody: strconv.Itoa(i), DelaySeconds: new(int32(i % delays))}); err != nil {
+				h.Fatalf("SendMessage = %s: %s", err.ID.QueryCode, err.Message)
+			}
 		}
+		// Past the last message's last delivery and its move.
+		time.Sleep(delays*time.Second + maxReceives*visibility)
+		stop.Store(true)
 		wg.Wait()
-		close(got)
-		var bodies []string
-		for b := range got {
-			bodies = append(bodies, b)
+		for i := range messages {
+			want := make([]time.Duration, maxReceives)
+			for n := range want {
+				want[n] = time.Duration(i%delays)*time.Second + time.Duration(n)*visibility
+			}
+			if got := delivered[strconv.Itoa(i)]; !slices.Equal(got, want) {
+				h.Errorf("message %d was delivered at %v, want %v: when its delay and each visibility timeout ended", i, got, want)
+			}
 		}
-		slices.Sort(bodies)
-		if n := len(slices.Compact(slices.Clone(bodies))); len(bodies) != pollers || n != pollers {
-			h.Errorf("%d receives returned %d messages, %d distinct; want one each", pollers, len(bodies), n)
-		}
-		if waited := time.Since(start); waited != 0 {
-			h.Errorf("the receives took %s; a send should wake a parked receive at once", waited)
+		if n := h.count(dlq); n != strconv.Itoa(messages) {
+			h.Errorf("the dead-letter queue holds %s messages, want all %d", n, messages)
 		}
 	})
 }
@@ -612,10 +797,11 @@ func TestStressFIFOContentDeduplicationUnderRacingSenders(t *testing.T) {
 // PurgeQueue and DeleteQueue under traffic: senders, long-polling receivers
 // and visibility changes keep running while the queue is purged and then
 // deleted. Every call ends, the calls after the delete answer
-// NonExistentQueue, and nothing of the queue is left: no timer and no
-// parked receive.
+// NonExistentQueue, the delete ends the receives parked on the queue at
+// once, not when their 20 s run out, and nothing of the queue is left: no
+// timer and no parked receive.
 func TestStressPurgeAndDeleteQueueUnderTraffic(t *testing.T) {
-	const workers = 6
+	const workers = 4
 	runRunning(t, func(h *harness) {
 		url := h.queue("doomed", map[sqsapi.QueueAttributeName]string{"VisibilityTimeout": "1"})
 		gone := func(err *awserr.Error) bool {
@@ -623,6 +809,8 @@ func TestStressPurgeAndDeleteQueueUnderTraffic(t *testing.T) {
 		}
 		var afterDelete atomic.Int64
 		var wg sync.WaitGroup
+		// receiverEnded is when each receiver's last call returned.
+		var receiverEnded [workers]time.Time
 		// check fails on any error but the queue being gone, and reports
 		// whether the worker goes on.
 		check := func(what string, err *awserr.Error) bool {
@@ -638,16 +826,20 @@ func TestStressPurgeAndDeleteQueueUnderTraffic(t *testing.T) {
 		}
 		for w := range workers {
 			wg.Go(func() {
+				// The senders take turns, 300 ms apart, every two seconds:
+				// each fake instant with work costs a pass of the bubble.
+				time.Sleep(time.Duration(w) * 300 * time.Millisecond)
 				for i := 0; ; i++ {
 					_, err := h.send(&sqsapi.SendMessageInput{QueueUrl: url, MessageBody: strconv.Itoa(w) + "-" + strconv.Itoa(i), DelaySeconds: new(int32(i % 2))})
 					if !check("SendMessage", err) {
 						return
 					}
-					time.Sleep(500 * time.Millisecond)
+					time.Sleep(2 * time.Second)
 				}
 			})
 			wg.Go(func() {
 				rng := stressRand(w)
+				defer func() { receiverEnded[w] = time.Now() }()
 				for {
 					out, err := h.receive(&sqsapi.ReceiveMessageInput{QueueUrl: url, MaxNumberOfMessages: new(int32(10)), WaitTimeSeconds: new(int32(20))})
 					if !check("ReceiveMessage", err) {
@@ -672,20 +864,36 @@ func TestStressPurgeAndDeleteQueueUnderTraffic(t *testing.T) {
 				}
 			})
 		}
-		// Purges 60 s apart succeed; one sooner is refused (sqs.md 5.2).
-		for range 3 {
+		// Purges 60 s apart succeed; one sooner is refused (sqs.md 5.3).
+		purge := func() *awserr.Error {
+			_, err := h.Invoke(h.Context(), sqsapi.OpPurgeQueue, &sqsapi.PurgeQueueInput{QueueUrl: url})
+			return err
+		}
+		for range 2 {
 			time.Sleep(61 * time.Second)
-			if _, err := h.Invoke(h.Context(), sqsapi.OpPurgeQueue, &sqsapi.PurgeQueueInput{QueueUrl: url}); err != nil {
+			if err := purge(); err != nil {
 				h.Errorf("PurgeQueue = %s: %s", err.ID.QueryCode, err.Message)
 			}
 		}
-		time.Sleep(5 * time.Second)
+		if err := purge(); err == nil || err.ID.QueryCode != "AWS.SimpleQueueService.PurgeQueueInProgress" {
+			h.Errorf("PurgeQueue right after another = %v, want PurgeQueueInProgress", err)
+		}
+		// At an instant when no sender sends and no timer is due, so the
+		// bubble's clock reached it with every receiver parked in its long
+		// poll and only the delete can end them.
+		time.Sleep(5250 * time.Millisecond)
 		if err := h.deleteQueue(url); err != nil {
 			h.Fatalf("DeleteQueue = %s: %s", err.ID.QueryCode, err.Message)
 		}
+		deleted := time.Now()
 		wg.Wait()
 		if n := afterDelete.Load(); n != 2*workers {
 			h.Errorf("%d workers ended on NonExistentQueue, want all %d", n, 2*workers)
+		}
+		for w, ended := range receiverEnded {
+			if !ended.Equal(deleted) {
+				h.Errorf("receiver %d ended %s after DeleteQueue returned; the delete should wake the receives parked on its queue", w, ended.Sub(deleted))
+			}
 		}
 		if left := armed(h); len(left) != 0 {
 			h.Errorf("timers outlived the deleted queue: %v", left)
