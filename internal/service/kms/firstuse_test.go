@@ -10,6 +10,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/api/kmsapi"
 	"github.com/sustinbebustin/understudy/internal/authz"
 	"github.com/sustinbebustin/understudy/internal/aws"
+	"github.com/sustinbebustin/understudy/internal/awserr"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
 )
@@ -118,6 +119,61 @@ func TestFirstUseIsAuthorizedOnTheKeyItCreates(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A dry run verifies "that you have the necessary permissions to use AWS KMS
+// keys" (iam-sts-kms.md 5.7), so it is authorized as the call without DryRun
+// is, on a customer key and on the first use of an alias/aws/<service>
+// alias; allowed or not, it creates no key.
+func TestDryRunIsAuthorized(t *testing.T) {
+	runKeyGated(t, func(h *harness, g *keyGate) {
+		id := h.key()
+		blob := must(h, kmsapi.OpEncrypt, &kmsapi.EncryptInput{KeyId: id, Plaintext: []byte("x")}).CiphertextBlob
+		before := len(h.svc.Resources(h.Scope))
+		dry := new(true)
+		seals := func(keyID string) map[string]func() *awserr.Error {
+			return map[string]func() *awserr.Error{
+				"Encrypt": func() *awserr.Error {
+					_, err := call(h, kmsapi.OpEncrypt, &kmsapi.EncryptInput{KeyId: keyID, Plaintext: []byte("x"), DryRun: dry})
+					return err
+				},
+				"GenerateDataKey": func() *awserr.Error {
+					_, err := call(h, kmsapi.OpGenerateDataKey, &kmsapi.GenerateDataKeyInput{KeyId: keyID, KeySpec: new(kmsapi.DataKeySpecAes256), DryRun: dry})
+					return err
+				},
+				"GenerateDataKeyWithoutPlaintext": func() *awserr.Error {
+					_, err := call(h, kmsapi.OpGenerateDataKeyWithoutPlaintext, &kmsapi.GenerateDataKeyWithoutPlaintextInput{KeyId: keyID, KeySpec: new(kmsapi.DataKeySpecAes256), DryRun: dry})
+					return err
+				},
+				"ReEncrypt": func() *awserr.Error {
+					_, err := call(h, kmsapi.OpReEncrypt, &kmsapi.ReEncryptInput{CiphertextBlob: blob, DestinationKeyId: keyID, DryRun: dry})
+					return err
+				},
+			}
+		}
+		for on, calls := range map[string]map[string]func() *awserr.Error{
+			"a customer key":        seals(id),
+			"the managed key alias": seals("alias/aws/s3"),
+			"the sealing key": {"Decrypt": func() *awserr.Error {
+				_, err := call(h, kmsapi.OpDecrypt, &kmsapi.DecryptInput{CiphertextBlob: blob, DryRun: dry})
+				return err
+			}},
+		} {
+			for op, dryRun := range calls {
+				g.verdict = kernel.Denied{Message: "denied"}
+				if err := dryRun(); err == nil || err.ID != kmsapi.DenialError() || err.Message != "denied" {
+					h.Errorf("a denied %s dry run on %s = %v, want the denial", op, on, err)
+				}
+				g.verdict = kernel.Allowed{}
+				if err := dryRun(); err == nil || err.ID.JSONType != "DryRunOperationException" {
+					h.Errorf("an allowed %s dry run on %s = %v, want DryRunOperationException", op, on, err)
+				}
+			}
+		}
+		if after := len(h.svc.Resources(h.Scope)); after != before {
+			h.Errorf("the dry runs created %d keys, want none", after-before)
+		}
+	})
 }
 
 // ReEncrypt to an alias/aws/<service> alias on its first use asks
