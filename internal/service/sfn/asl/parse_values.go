@@ -244,27 +244,32 @@ func (p *parser) templateObject(obj document.Map, at string) templateObject {
 // array element: an object is a template object and an array is read
 // element by element, so a ".$" field is found however deeply it is nested
 // (stepfunctions-asl.md 4.3); anything else is copied as written. An
-// array with no object inside stays one literal.
+// object or array with no ".$" field at any depth is one literal, so a
+// check of what is written, such as invokeParameters', sees the whole value.
 func (p *parser) templateValue(v document.Value, at string) template {
 	switch v := v.(type) {
 	case document.Map:
-		return p.templateObject(v, at)
+		obj := p.templateObject(v, at)
+		// A refused ".$" member is left out of obj, which stays an object.
+		if len(obj.members) != len(v) || slices.ContainsFunc(obj.members, func(m templateMember) bool { return !isLiteral(m.value) }) {
+			return obj
+		}
 	case document.List:
 		elements := make([]template, 0, len(v))
-		literal := true
 		for _, e := range v {
-			element := p.templateValue(e, at)
-			if _, ok := element.(templateLiteral); !ok {
-				literal = false
-			}
-			elements = append(elements, element)
+			elements = append(elements, p.templateValue(e, at))
 		}
-		if !literal {
+		if slices.ContainsFunc(elements, func(t template) bool { return !isLiteral(t) }) {
 			return templateList{elements: elements}
 		}
 	case document.Null, document.Bool, document.Number, document.String:
 	}
 	return templateLiteral{value: v}
+}
+
+func isLiteral(t template) bool {
+	_, ok := t.(templateLiteral)
+	return ok
 }
 
 // expression reads the value of a ".$" member: a Path, a "$$" path or an

@@ -142,6 +142,16 @@ func TestASL21TemplateArrayFieldProblems(t *testing.T) {
 			"a variable", pass(`{"list":[{"x.$":"$v"}]}`), asl.CodeUnsupported,
 			unsupportedPrefix + "variables (the reference '$v' in x.$). " + unsupportedSuffix, "/States/P/Parameters",
 		},
+		// AWS accepts these two (ASL-19); understudy refuses them here as it
+		// does outside an array, rather than copy the path's text.
+		{
+			"a multi-clause filter", pass(`{"list":[{"x.$":"$.a[?(@.b == 1 && @.c == 2)]"}]}`), asl.CodeUnsupported,
+			unsupportedPrefix + "the JSONPath construct '&&' (in x.$). " + unsupportedSuffix, "/States/P/Parameters",
+		},
+		{
+			"a filter script", pass(`{"list":[{"x.$":"$.a[(@.length-1)]"}]}`), asl.CodeUnsupported,
+			unsupportedPrefix + "the JSONPath construct '(@.length-1)' (in x.$). " + unsupportedSuffix, "/States/P/Parameters",
+		},
 		{
 			"Task ResultSelector", `{"StartAt":"T","States":{"T":{` + lambdaTask + `,"ResultSelector":{"list":[{"x.$":"nope"}]},"End":true}}}`,
 			"SCHEMA_VALIDATION_FAILED", fmt.Sprintf(invalid, "x.$"), "/States/T/ResultSelector",
