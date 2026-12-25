@@ -6,7 +6,7 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ### Fixed
 
-- SNS notifications that another service publishes carry working `SigningCertURL` and `UnsubscribeURL` links, where they had neither scheme nor host (`:///_understudy/sns/...`), so a consumer that fetched the certificate or followed the unsubscribe link failed on them. It affected S3 notifications, EventBridge rule and Scheduler targets, CloudWatch alarm actions, Lambda destinations and dead-letter topics, and event source mappings' on-failure topics; `http` and `https` subscriptions were affected only without `--tls`. The links are on the address `serve` prints, `http://127.0.0.1:4566` by default. A message a client publishes keeps its links on the address the client used.
+- SNS notifications that another service publishes carry working `SigningCertURL` and `UnsubscribeURL` links, where they had neither scheme nor host (`:///_understudy/sns/...`), so a consumer that fetched the certificate or followed the unsubscribe link failed on them. It affected S3 notifications, EventBridge rule and Scheduler targets, CloudWatch alarm actions, Lambda destinations and dead-letter topics, and event source mappings' on-failure topics; `http` and `https` subscriptions were affected only without `--tls`. The links are on the address `serve` prints, `http://127.0.0.1:4566` by default, which a client outside a container cannot follow when port 4566 is published at another host port, as the Testcontainers modules publish it (`docs/guide/testcontainers-modules.md` has the way around). A message a client publishes keeps its links on the address the client used.
 
 ## [0.2.1] - 2026-12-24
 
