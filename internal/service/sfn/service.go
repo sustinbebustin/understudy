@@ -91,6 +91,7 @@ const (
 		"a Wait past the one-year execution limit ends with States.Timeout at the limit (ASL-09); " +
 		"a Task or Map leaves a wider margin before the 25,000-event history limit than the recorded Pass and Choice steps (ASL-16); " +
 		"FULL jitter is drawn uniformly from understudy's seeded stream (ASL-10); " +
+		"a retrier with IntervalSeconds 0 waits 0 s before every retry, as the documented delay formula gives (ASL-22); " +
 		"IsTimestamp follows the documented RFC 3339 profile (ASL-07); " +
 		"a JSONPath function other than length() fails at run time as length() does (ASL-19); " +
 		"a backslash in a quoted JSONPath name or filter string is dropped, except before a double quote in a single-quoted name, where AWS keeps it (ASL-19). " +

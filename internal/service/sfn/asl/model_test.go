@@ -20,10 +20,6 @@ import (
 // statements of the documented or recorded rules, written without the
 // engine's code.
 
-// maxDelay is the longest a retry waits: no execution outlives a year
-// (stepfunctions-asl.md 3.1).
-const maxDelay = 365 * 24 * time.Hour
-
 // acceptedRetrier draws a retrier from the whole range Parse accepts
 // (stepfunctions-asl.md 3.7; ASL-01 12-retry-ranges, recorded 2026-11-03):
 // IntervalSeconds from 0, BackoffRate from 1.0 to the largest double,
@@ -32,30 +28,17 @@ func acceptedRetrier(t *rapid.T) asl.Retrier {
 	return asl.Retrier{
 		ErrorEquals: []string{"States.ALL"},
 		IntervalSeconds: rapid.OneOf(
-			rapid.IntRange(0, 10), rapid.SampledFrom([]int{0, 1, 31_536_000, 99_999_999}),
+			rapid.IntRange(0, 10), rapid.IntRange(0, 99_999_999), rapid.SampledFrom([]int{0, 1, 31_536_000, 99_999_999}),
 		).Draw(t, "interval"),
 		MaxAttempts: 99_999_999,
 		BackoffRate: rapid.OneOf(
-			rapid.Float64Range(1, 4), rapid.SampledFrom([]float64{1, 2, 1e10, 1e300, math.MaxFloat64}),
+			rapid.Float64Range(1, 4), rapid.Float64Range(1, math.MaxFloat64), rapid.SampledFrom([]float64{1, 2, 1e10, 1e300, math.MaxFloat64}),
 		).Draw(t, "backoff"),
 		MaxDelaySeconds: rapid.OneOf(
-			rapid.Just(0), rapid.IntRange(1, 60), rapid.SampledFrom([]int{1, 31_622_400}),
+			rapid.Just(0), rapid.IntRange(1, 60), rapid.IntRange(1, 31_622_400), rapid.SampledFrom([]int{1, 31_622_400}),
 		).Draw(t, "maxDelay"),
 		Jitter: rapid.SampledFrom([]asl.Jitter{asl.JitterNone, asl.JitterFull}).Draw(t, "jitter"),
 	}
-}
-
-// zeroIntervalOverflows reports whether r has IntervalSeconds 0 and a
-// BackoffRate whose power for the attempt is past the largest double.
-//
-// Known defect, reported and not fixed here: RetryDelay then multiplies 0
-// by +Inf, takes the NaN for a delay past the longest wait, and answers a
-// year where the formula gives 0 s. With the default BackoffRate 2.0 that is
-// retry 1025 and every one after it, so a retrier with IntervalSeconds 0 and
-// MaxAttempts above 1024 leaves its execution waiting a year. The property
-// below leaves these retries out; delete this function with the fix.
-func zeroIntervalOverflows(r asl.Retrier, attempt int) bool {
-	return r.IntervalSeconds == 0 && math.IsInf(math.Pow(r.BackoffRate, float64(attempt-1)), 1)
 }
 
 // For every retrier Parse accepts and every attempt up to the largest
@@ -70,12 +53,9 @@ func TestRetryDelayOverEveryAcceptedRetrier(t *testing.T) {
 			rapid.IntRange(1, 12), rapid.SampledFrom([]int{1023, 1024, 1025, 1026, 99_999_998}),
 		).Draw(t, "attempt")
 		jitter := rapid.Float64Range(0, 0.999).Draw(t, "draw")
-		if zeroIntervalOverflows(r, attempt+1) {
-			return
-		}
 		got := asl.RetryDelay(r, attempt, jitter)
-		if got < 0 || got > maxDelay || got%time.Second != 0 {
-			t.Fatalf("RetryDelay(%+v, %d, %v) = %v, want whole seconds from 0 to %v", r, attempt, jitter, got, maxDelay)
+		if got < 0 || got > year || got%time.Second != 0 {
+			t.Fatalf("RetryDelay(%+v, %d, %v) = %v, want whole seconds from 0 to %v", r, attempt, jitter, got, year)
 		}
 		if r.MaxDelaySeconds > 0 && got > time.Duration(r.MaxDelaySeconds)*time.Second {
 			t.Fatalf("RetryDelay(%+v, %d, %v) = %v, past MaxDelaySeconds", r, attempt, jitter, got)

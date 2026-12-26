@@ -301,6 +301,45 @@ func TestSFNTemplateFieldsInArrays(t *testing.T) {
 	}
 }
 
+// A retrier with IntervalSeconds 0, which AWS accepts (ASL-01, recorded
+// 2026-11-03; stepfunctions-asl.md 3.7), retries without a wait however
+// many retries came before: the delay formula gives 0 s for every retry
+// (8.3), and MaxAttempts may be as large as 99,999,999 (3.7). With 1,025
+// retries, the first count whose BackoffRate 2.0 power is past a float64,
+// the execution fails with the branch's error once they run out, each
+// attempt of the Parallel a new ParallelStateStarted (8.3, ASL-10). AWS
+// running that many retries is unrecorded (ASL-22).
+func TestSFNZeroIntervalRetry(t *testing.T) {
+	ctx := t.Context()
+	client := sfn.NewFromConfig(awsCfg)
+	const retries = 1025
+	definition := fmt.Sprintf(`{"StartAt":"P","States":{"P":{"Type":"Parallel",
+		"Branches":[{"StartAt":"F","States":{"F":{"Type":"Fail","Error":"X","Cause":"c"}}}],
+		"Retry":[{"ErrorEquals":["X"],"IntervalSeconds":0,"MaxAttempts":%d}],"End":true}}}`, retries)
+	machine := createMachine(t, client, name(t, "sfn-zero-interval"), definition, statesRole(t))
+	started, err := client.StartExecution(ctx, &sfn.StartExecutionInput{StateMachineArn: aws.String(machine)})
+	ok(t, err, "StartExecution")
+	settleEmulator(t)
+	d := describeExecution(t, client, *started.ExecutionArn)
+	if d.Status != types.ExecutionStatusFailed || aws.ToString(d.Error) != "X" || aws.ToString(d.Cause) != "c" {
+		t.Fatalf("execution = %s %q %q, want FAILED with the branch's error X and cause c once %d retries ran", d.Status, aws.ToString(d.Error), aws.ToString(d.Cause), retries)
+	}
+	attempts := 0
+	pages := sfn.NewGetExecutionHistoryPaginator(client, &sfn.GetExecutionHistoryInput{ExecutionArn: started.ExecutionArn, MaxResults: 1000})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		ok(t, err, "GetExecutionHistory")
+		for _, e := range page.Events {
+			if e.Type == types.HistoryEventTypeParallelStateStarted {
+				attempts++
+			}
+		}
+	}
+	if attempts != retries+1 {
+		t.Errorf("ParallelStateStarted events = %d, want the try and %d retries", attempts, retries)
+	}
+}
+
 // A Lambda task through lambda:invoke with Retry and Catch: the function
 // raises, the retry runs after its interval on the emulator clock, the
 // catcher puts the error output at its ResultPath, named by the function's

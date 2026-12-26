@@ -371,6 +371,8 @@ On an error, retriers are scanned in order and the first whose `ErrorEquals` con
 
 For the k-th retry of one retrier (k = 1, 2, ...): `d_k = IntervalSeconds * BackoffRate^(k-1)`, capped at `MaxDelaySeconds` when set. With `JitterStrategy: FULL` the actual wait is random "between 0 and" `d_k` ([D] [dg/concepts-error-handling](https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html): Interval 2, Backoff 2 gives 0-2, 0-4, 0-8 s; Interval 3, Backoff 2, MaxDelay 5 gives 3, 5, 5 s). Retries count as state transitions ([D]). Recorded (ASL-10, 2026-11-03): each delay is floored to whole seconds (Interval 1, Backoff 1.5 waited 1, 1, 2, 3 s); `MaxDelaySeconds` caps as documented (2, 5, 5, 5 s); `FULL` delays were whole seconds within [0, cap] (4, 6, 11, 6, 24, 74 s against 4, 8, 16, 32, 64, 128); a retried Parallel writes no `ParallelStateFailed` between attempts, each attempt a new `ParallelStateStarted` pointing at the previous attempt's last event, and after the last `ParallelStateFailed` then `ExecutionFailed` with the branch's error. UNVERIFIED: `FULL`'s distribution, and whether the cap applies before or after jitter (one sample) (ASL-10). The recorded retry histories have masked timestamps (localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L13658 [R 2024-02-23]).
 
+`IntervalSeconds` 0, which AWS accepts (3.7, ASL-01), makes every `d_k` 0 by the formula, with or without `MaxDelaySeconds` and `FULL` jitter: the retries follow one another without a wait until `MaxAttempts`, which may be 99,999,999 (3.7), or the 25,000-event history limit (11.1) ends them. No AWS run of such a retrier is recorded. UNVERIFIED: that AWS waits nothing between zero-interval retries, and that it still does past retry 1,024, where `2.0^(k-1)` leaves the range of a double (ASL-22). An implementation in floating point must keep the zero there: `0 * +Inf` is NaN, not 0, and so is a `FULL` draw of 0 times an overflowed `d_k`.
+
 ### 8.4 Catch and error output
 
 A catcher has `ErrorEquals` and `Next` (required), `ResultPath` (JSONPath, default `$`), `Assign`, and `Output` (JSONata) ([Spec] [spec#fallback-states](https://states-language.net/spec.html#fallback-states); [L] `j2119:L52-L54`). Retriers run first; a catcher applies when they do not resolve the error ([Spec]). The error output is `{"Error": <name>, "Cause": <text>}`, `Error` first in every recording (localstack@8b9a79f v2/error_handling/test_states_errors.snapshot.json:L77 [R 2024-03-21]); `Cause` is documented as "usually" present ([D]). Without a cause the error output holds `"Cause":null`, `Error` first (a Fail state without `Cause`, ASL-13), except a `States.Timeout`, whose output holds `"Cause":""` (ASL-11; both recorded 2026-11-03).
@@ -999,6 +1001,24 @@ asl_rm tplarr tplmiss
 ```
 
 Expected: `06-run-describe` output `{"top":"bar","list":[{"Name":"FOO","Value":"bar","ctx":"A","fn":"<bar>"},"$.foo",["$.foo",{"x":"bar"}]]}`, member order aside (4.3), which marks the array paragraph of 4.3 recorded; from `01` to `03` the code, message and location of each diagnostic, and from `04` whether a string element is left unchecked (`OK`); from `08-missing` the error name and the cause's text. A difference from understudy's reuse of the texts of 3.5 and 4.6 is a finding.
+
+**ASL-22. Zero-interval retries** (settles 8.3 for `IntervalSeconds` 0). About 2,100 state transitions: USD 0.00 after the monthly free tier, USD 0.05 if the free tier is used up; 10 minutes. ASL-01 recorded only that validation accepts `IntervalSeconds` 0; this case runs such a retrier past retry 1,024, where the default `BackoffRate` 2.0 raised to the retry count leaves the range of a double.
+
+```sh
+asl_create ASL-22/00-create zr "$(jq -nc '{StartAt:"P",States:{P:{Type:"Parallel",Branches:[{StartAt:"F",States:{F:{Type:"Fail",Error:"E1",Cause:"c"}}}],Retry:[{ErrorEquals:["E1"],IntervalSeconds:0,MaxAttempts:1030}],End:true}}}')"
+X=$(aws stepfunctions start-execution --state-machine-arn "$(asl_arn zr)" --query executionArn --output text)
+for _ in $(seq 1 150); do   # at most 5 minutes: a retry that never comes must not hold the session
+  [ "$(aws stepfunctions describe-execution --execution-arn "$X" --query status --output text)" = RUNNING ] || break
+  sleep 2
+done
+rec ASL-22/01-describe aws stepfunctions describe-execution --execution-arn "$X"
+rec ASL-22/02-history-first aws stepfunctions get-execution-history --execution-arn "$X" --max-results 20
+rec ASL-22/03-history-last aws stepfunctions get-execution-history --execution-arn "$X" --reverse-order --max-results 20
+aws stepfunctions stop-execution --execution-arn "$X" >/dev/null 2>&1   # only needed if it is still running
+asl_rm zr
+```
+
+Expected: `01-describe` is `FAILED` with error `E1`; in `02-history-first`, the time from each `FailStateEntered` to the next `ParallelStateStarted` is processing time only (ASL-10 measured 30-50 ms on top of each whole-second delay); in `03-history-last`, retries 1,025 to 1,030 ran with the same gap and the history ends with `ParallelStateFailed` and `ExecutionFailed` as events 2,065 and 2,066. If the execution is still `RUNNING` after the loop, AWS stopped retrying somewhere: note which retry the last `ParallelStateStarted` is and how long it has waited.
 
 ### 16.3 Teardown for the session
 
