@@ -102,6 +102,32 @@ func TestPolicyLeavesOutGetCallerIdentity(t *testing.T) {
 	}
 }
 
+// A use the resource's own policy grants stays in the record and out of the
+// rendered policy, which keeps the same action where the caller needs it
+// (iam-evaluation.md 4.3).
+func TestPolicyLeavesOutWhatTheResourceGrants(t *testing.T) {
+	var r access.Recorder
+	encrypt := act("kms", "Encrypt")
+	managed, customer := arn(t, "arn:aws:kms:us-east-1:111111111111:key/managed"), arn(t, "arn:aws:kms:us-west-2:111111111111:key/customer")
+	forwarded := func(p access.Pair) access.Entry {
+		return access.Entry{Principal: app, Mode: access.AsCaller{}, Service: "kms", Pairs: []access.Pair{p}, Outcome: access.Succeeded{}, At: t0}
+	}
+	granted := access.Pair{Action: encrypt, Resource: access.OnResource{ARN: managed}, GrantedByResource: true}
+	record(t, &r, forwarded(granted))
+	if doc, ok := r.Policy(app); ok {
+		t.Errorf("Policy of a granted use alone = %+v, want none", doc)
+	}
+	record(t, &r, forwarded(granted), forwarded(access.Pair{Action: encrypt, Resource: access.OnResource{ARN: customer}}))
+	want := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"kms:Encrypt","Resource":"arn:aws:kms:us-west-2:111111111111:key/*"}]}`
+	if got := userPolicy(t, &r); got != want {
+		t.Errorf("Policy = %s, want %s", got, want)
+	}
+	uses := r.Usage(access.Filter{Principal: app})
+	if len(uses) != 2 || !uses[0].GrantedByResource || uses[0].Calls != 2 || uses[1].GrantedByResource {
+		t.Errorf("Usage = %+v, want two granted calls on the managed key and one use of the customer key", uses)
+	}
+}
+
 // ResourceRequirements carries each delivery's aws:SourceAccount, and two
 // deliveries that differ only in it need separate statements: EventBridge
 // sends none to Lambda, S3 always sends the bucket owner's

@@ -492,6 +492,13 @@ func (k *Kernel) recordCaller(ctx context.Context, c *Call, bnd *binding, outcom
 	if len(pairs) == 0 {
 		return
 	}
+	if bnd != nil && bnd.granted != nil {
+		for i, p := range pairs {
+			if r, ok := p.Resource.(ResourceARN); ok {
+				recorded[i].GrantedByResource = bnd.granted(c, r.ARN)
+			}
+		}
+	}
 	err := k.access.Record(access.Entry{
 		Principal: principal,
 		Mode:      accessMode(c.mode),

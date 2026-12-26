@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"slices"
-	"strings"
 
 	"github.com/sustinbebustin/understudy/internal/api/kmsapi"
 	"github.com/sustinbebustin/understudy/internal/api/ssmapi"
@@ -20,10 +18,6 @@ import (
 // 5.4). KMS creates the AWS managed key behind it on first use
 // (internal/service/kms/doc.go).
 const defaultKey = "alias/aws/ssm"
-
-// servicePrincipal is the principal Parameter Store calls KMS as for the
-// default key (ssm-parameters.md 5.6).
-const servicePrincipal = "ssm.amazonaws.com"
 
 // encryptionContext is the context Parameter Store sends KMS for a
 // Standard SecureString (ssm-parameters.md 5.2): the parameter's ARN.
@@ -46,47 +40,12 @@ func keyRefFor(requested *string, base value) string {
 	return defaultKey
 }
 
-// kmsTarget is how Parameter Store calls KMS for keyRef in scope: as the
-// caller through forward access for a customer managed key, and as
-// ssm.amazonaws.com for the default key, so a default-key SecureString
-// needs no KMS permission of the caller and records no kms action under
-// it. UNVERIFIED (SSM-22 step 08), ssm-parameters.md 5.6.
-func (s *Service) kmsTarget(ctx context.Context, c *kernel.Call, scope aws.Scope, keyRef string, p kmsPurpose) (kernel.Target, *awserr.Error) {
-	managed, err := s.isDefaultKey(ctx, c, scope, keyRef, p)
-	if err != nil {
-		return kernel.Target{}, err
-	}
-	if managed {
-		return kernel.Target{Scope: scope, As: kernel.AsPlatform{Name: servicePrincipal}, Via: ref.KMSForward}, nil
-	}
-	return kernel.Target{Scope: scope, As: kernel.AsCaller{}, Via: ref.KMSForward}, nil
-}
-
-// isDefaultKey reports whether keyRef names scope's AWS managed key
-// aws/ssm, as Secrets Manager decides for its own managed key
-// (internal/service/secretsmanager/values.go): an alias or alias ARN by its
-// name, since KMS lets no customer alias point at an AWS managed key; a key
-// id or key ARN when KMS lists that alias for it, asked as Parameter Store
-// itself. A key KMS does not find is not the managed key; Encrypt or
-// Decrypt then reports it.
-func (s *Service) isDefaultKey(ctx context.Context, c *kernel.Call, scope aws.Scope, keyRef string, p kmsPurpose) (bool, *awserr.Error) {
-	if strings.HasPrefix(keyRef, "alias/") {
-		return keyRef == defaultKey, nil
-	}
-	if a, err := aws.ParseARN(keyRef); err == nil && strings.HasPrefix(a.Resource, "alias/") {
-		return a.Resource == defaultKey && a.Partition == scope.Partition.String() &&
-			a.Region == scope.Region.String() && a.Account == scope.Account.String(), nil
-	}
-	out, err := kernel.Invoke(ctx, s.k, c, kmsapi.OpListAliases,
-		kernel.Target{Scope: scope, As: kernel.AsPlatform{Name: servicePrincipal}, Via: ref.KMSForward},
-		&kmsapi.ListAliasesInput{KeyId: &keyRef})
-	switch {
-	case err == nil:
-		return slices.ContainsFunc(out.Aliases, func(a kmsapi.AliasListEntry) bool { return a.AliasName != nil && *a.AliasName == defaultKey }), nil
-	case err.ID.Shape == kmsapi.IdentityNotFoundException().Shape:
-		return false, nil
-	}
-	return false, kmsFailure("ListAliases", p, err, s.kmsRequestID())
+// kmsTarget is how Parameter Store calls KMS in scope: as the caller,
+// through forward access. A customer managed key asks for the caller's own
+// permission; the default key's policy grants every principal of the
+// account that calls through Parameter Store (ssm-parameters.md 5.6).
+func kmsTarget(scope aws.Scope) kernel.Target {
+	return kernel.Target{Scope: scope, As: kernel.AsCaller{}, Via: ref.KMSForward}
 }
 
 // seal encrypts plaintext as the value of the parameter canonical of scope
@@ -94,11 +53,7 @@ func (s *Service) isDefaultKey(ctx context.Context, c *kernel.Call, scope aws.Sc
 // (ssm-parameters.md 5.2). It runs before the caller takes its cell, since
 // an internal call under a cell lock is a bug (ARCHITECTURE.md 8 rule 1).
 func (s *Service) seal(ctx context.Context, c *kernel.Call, scope aws.Scope, canonical, keyRef, plaintext string) (sealedValue, *awserr.Error) {
-	t, err := s.kmsTarget(ctx, c, scope, keyRef, forWrite)
-	if err != nil {
-		return sealedValue{}, err
-	}
-	out, err := kernel.Invoke(ctx, s.k, c, kmsapi.OpEncrypt, t, &kmsapi.EncryptInput{
+	out, err := kernel.Invoke(ctx, s.k, c, kmsapi.OpEncrypt, kmsTarget(scope), &kmsapi.EncryptInput{
 		KeyId:             keyRef,
 		Plaintext:         []byte(plaintext),
 		EncryptionContext: encryptionContext(parameterARN(scope, canonical)),
@@ -112,11 +67,7 @@ func (s *Service) seal(ctx context.Context, c *kernel.Call, scope aws.Scope, can
 // open decrypts a SecureString value of the parameter canonical of scope.
 // Like seal, it runs outside any cell.
 func (s *Service) open(ctx context.Context, c *kernel.Call, scope aws.Scope, canonical string, v sealedValue) (string, *awserr.Error) {
-	t, err := s.kmsTarget(ctx, c, scope, v.KeyRef, forRead)
-	if err != nil {
-		return "", err
-	}
-	out, err := kernel.Invoke(ctx, s.k, c, kmsapi.OpDecrypt, t, &kmsapi.DecryptInput{
+	out, err := kernel.Invoke(ctx, s.k, c, kmsapi.OpDecrypt, kmsTarget(scope), &kmsapi.DecryptInput{
 		CiphertextBlob:    v.Ciphertext,
 		EncryptionContext: encryptionContext(parameterARN(scope, canonical)),
 	})

@@ -313,10 +313,14 @@ func kmsTarget(home Home) kernel.Target {
 // kmsError is S3's answer for a KMS refusal: the KMS code under S3's
 // "KMS." prefix with KMS's message (s3.md 5.7), except that S3 words a key
 // pending deletion as "<key ARN> is pending deletion." without KMS's
-// replica clause (recorded through S3). An internal failure and any other
-// refusal pass through as they are.
+// replica clause (recorded through S3). A KMS access denial is S3's 403
+// AccessDenied carrying KMS's message (iam-enforcement-surfaces.md 8.7,
+// IAM-ENF-28). An internal failure and any other refusal pass through as
+// they are.
 func kmsError(err *awserr.Error) *awserr.Error {
 	switch err.ID.Shape {
+	case kmsapi.DenialError().Shape:
+		return s3api.ErrAccessDenied(err.Message)
 	case kmsapi.IdentityNotFoundException().Shape:
 		return s3api.ErrKMSNotFoundException(err.Message)
 	case kmsapi.IdentityDisabledException().Shape:

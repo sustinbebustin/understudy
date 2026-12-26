@@ -146,7 +146,7 @@ func (s *Service) mint(c *kernel.Call, m mintRef) (Key, *awserr.Error) {
 			tx.Unchanged()
 			return k, nil
 		}
-		k, err := s.newKey(a.in, now, kmsapi.KeyManagerTypeAws, m.key.description, m.key.policy(a.in))
+		k, err := newKey(a.in, s.managed.of(m), now, kmsapi.KeyManagerTypeAws, m.key.description, m.key.policy(a.in))
 		if err != nil {
 			return Key{}, err
 		}
@@ -307,9 +307,9 @@ func managedKeyFor(name string) (managedKey, bool) {
 	return managedKeys()[i], true
 }
 
-// newKey makes an enabled key with fresh material in scope: the default key
-// policy when policy is empty.
-func (s *Service) newKey(scope aws.Scope, now clock.Instant, manager kmsapi.KeyManagerType, description, policy string) (Key, *awserr.Error) {
+// newKey makes the enabled key id with fresh material in scope: the default
+// key policy when policy is empty.
+func newKey(scope aws.Scope, id string, now clock.Instant, manager kmsapi.KeyManagerType, description, policy string) (Key, *awserr.Error) {
 	material, err := randomBytes(materialBytes)
 	if err != nil {
 		return Key{}, err
@@ -317,7 +317,6 @@ func (s *Service) newKey(scope aws.Scope, now clock.Instant, manager kmsapi.KeyM
 	if policy == "" {
 		policy = defaultPolicy(scope)
 	}
-	id := string(s.ids.KMSKeyID())
 	return Key{
 		ID:          id,
 		Created:     now,

@@ -83,22 +83,65 @@ func TestDecideRootKeepsBucketPolicyManagement(t *testing.T) {
 	}
 }
 
-// A key policy statement naming "*" lets any principal use the key
-// "whenever they have corresponding permissions in their own account"
-// (iam-evaluation.md 4.4, K-OVR #key-policy-elements): in one account too,
-// it delegates to IAM policies and grants nothing alone.
-func TestDecideKeyPolicyWildcardDelegatesToIAMPolicies(t *testing.T) {
-	const key = "arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
-	star := authz.KeyPolicy{Document: docOf(t, `[{"Effect":"Allow","Principal":{"AWS":"*"},"Action":"kms:Decrypt","Resource":"*"}]`)}
-	alice := userOf("111122223333", "Alice", "AIDAALICEEXAMPLE0001")
-	implicit().check(t, "same account, no IAM policy", decide(t, alice, "kms:Decrypt", on(key, "111122223333"), nil, policySet{resource: star}).Decision)
-	iam := []authz.Policy{inlinePolicy(t, "decrypt", `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"kms:Decrypt","Resource":"`+key+`"}]}`)}
-	allow().check(t, "same account, an IAM policy", decide(t, alice, "kms:Decrypt", on(key, "111122223333"), nil, policySet{resource: star, identity: iam}).Decision)
+// The statement every AWS managed key grants its own account through
+// allows a caller of that account directly while kms:CallerAccount and
+// kms:ViaService hold, as a session allowed only ssm: actions using
+// alias/aws/ssm shows (SSM-22 steps 08a and 08b, recorded 2026-11-03; that
+// key's policy was not recorded and is inferred to be this one). Where a
+// condition fails, the account statement delegates nothing for the action
+// and the denial names the resource-based policy, as AWS answered an
+// administrator's direct kms:Decrypt (SSM-22 step 03;
+// iam-evaluation.md 4.3).
+func TestDecideKeyPolicyManagedKeyStatement(t *testing.T) {
+	const (
+		key = "arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+		via = "ssm.us-west-2.amazonaws.com"
+	)
+	managed := authz.KeyPolicy{Document: docOf(t, `{"Version":"2012-10-17","Statement":[`+
+		`{"Effect":"Allow","Principal":{"AWS":["*"]},"Action":["kms:Encrypt","kms:Decrypt"],"Resource":"*",`+
+		`"Condition":{"StringEquals":{"kms:CallerAccount":"111122223333","kms:ViaService":"`+via+`"}}},`+
+		`{"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::111122223333:root"]},"Action":["kms:Describe*","kms:Get*","kms:List*","kms:RevokeGrant"],"Resource":"*"}]}`)}
+	app := sessionOf("111122223333", "app", "AROAAPPEXAMPLE000001", "s")
+	admin := []authz.Policy{inlinePolicy(t, "all", allowAll)}
+	through := contextKeys("kms:CallerAccount", "111122223333", "kms:ViaService", via)
+	k := on(key, "111122223333")
+
+	allow().check(t, "through the service, no kms permission", decide(t, app, "kms:Decrypt", k, through, policySet{resource: managed}).Decision)
+	direct := decide(t, app, "kms:Decrypt", k, contextKeys("kms:CallerAccount", "111122223333"), policySet{resource: managed, identity: admin}).Decision
+	if got, ok := direct.(authz.ImplicitDeny); !ok || got.PolicyType != authz.ResourceBased {
+		t.Errorf("an administrator's direct use = %#v, want ImplicitDeny{%s}", direct, authz.ResourceBased)
+	}
+	implicit().check(t, "metadata is delegated to IAM policies", decide(t, app, "kms:DescribeKey", k, contextKeys("kms:CallerAccount", "111122223333"), policySet{resource: managed}).Decision)
 }
 
-// Whether a permissions boundary limits a key policy grant to a role ARN
-// is UNVERIFIED for KMS (iam-evaluation.md 4.3, IAM-EVAL-27): switch
-// kms.key-policy.role-boundary decides.
+// Whether a permissions boundary or a session policy limits a key policy
+// grant to "*" is unrecorded for KMS: understudy follows the queue policy
+// IAM-EVAL-19 recorded, where neither does, and switch
+// kms.key-policy.wildcard-boundary says so (iam-evaluation.md 4.3,
+// IAM-EVAL-37).
+func TestDecideKeyPolicyWildcardGrantFollowsItsSwitch(t *testing.T) {
+	var want outcome
+	switch v := evalSwitch(t, "kms.key-policy.wildcard-boundary"); v {
+	case "not-limited":
+		want = allow()
+	case "limited":
+		want = implicit()
+	default:
+		t.Fatalf("kms.key-policy.wildcard-boundary = %q, a value this test does not know (iam-evaluation.md 12.3)", v)
+	}
+	const key = "arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+	star := authz.KeyPolicy{Document: docOf(t, `[{"Effect":"Allow","Principal":{"AWS":"*"},"Action":"kms:Decrypt","Resource":"*"}]`)}
+	const narrowText = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:ListAllMyBuckets","Resource":"*"}]}`
+	narrow := managedPolicy(t, "arn:aws:iam::111122223333:policy/narrow", narrowText)
+	app := sessionOf("111122223333", "app", "AROAAPPEXAMPLE000001", "s")
+	k := on(key, "111122223333")
+	want.check(t, "a session with a narrow boundary", decide(t, app, "kms:Decrypt", k, nil, policySet{resource: star, boundary: &narrow}).Decision)
+	want.check(t, "a session with a narrow session policy", decide(t, app, "kms:Decrypt", k, nil, policySet{resource: star, session: []authz.Policy{inlinePolicy(t, "session", narrowText)}}).Decision)
+}
+
+// A permissions boundary limits a key policy grant to a role ARN, as
+// IAM-EVAL-27 recorded (iam-evaluation.md 4.3): switch
+// kms.key-policy.role-boundary.
 func TestDecideKeyPolicyRoleGrantFollowsItsSwitch(t *testing.T) {
 	var want outcome
 	switch v := evalSwitch(t, "kms.key-policy.role-boundary"); v {

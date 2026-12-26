@@ -346,7 +346,7 @@ What else the policy includes and leaves out:
 - `sts:GetCallerIdentity` needs no permission, so the policy leaves it out; `iam usage` still lists its calls.
 - Calls that failed are included, because handled failures need permissions too.
 - Injected faults are left out, and so are calls `--sigv4 verify` refused at authentication (a bad signature, an unknown key, a missing or expired session token), which on AWS never reach IAM.
-- Writing and reading an SSE-KMS object records `kms:GenerateDataKey` and `kms:Decrypt` on the key for the caller, as AWS requires.
+- Writing and reading an SSE-KMS object under a customer managed key adds `kms:GenerateDataKey` and `kms:Decrypt` on the key, as AWS requires. Under the AWS managed key `alias/aws/s3` it adds neither, since that key's own policy allows them ([Review before use](#review-before-use)).
 
 Likewise, an action the policy grants on a minted id's wildcard is left out of a statement on an exact ARN the wildcard matches. A REST API, a read of it, and a read and a delete of an id that names no API:
 
@@ -423,7 +423,7 @@ The output is built from what your tests exercised. Check it before it goes into
   arn:aws:iam::000000000000:role/worker-role  execution-role  sqs:SendMessage  arn:aws:sqs:us-east-1:000000000000:worker-results  1      0         2026-11-13T20:22:38Z
   ```
 - **A role's permission a Scheduler invocation checks before it calls the target** is recorded for the schedule's execution role, in mode `execution-role`: `kms:Decrypt` on the schedule's `KmsKeyArn`, beside the target action the invocation then records.
-- **`*` for the first use of an AWS managed key.** The first call that uses an `alias/aws/<service>` alias creates that key, such as an SSE-KMS `PutObject` without a key id (`alias/aws/s3`) or a `CreateSecret` without `KmsKeyId` (`alias/aws/secretsmanager`). understudy authorizes the call before the key exists, so `kms:GenerateDataKey`, `kms:Encrypt`, `kms:GenerateDataKeyWithoutPlaintext`, `kms:DescribeKey` or `kms:ReEncryptTo` is recorded on `*`, and the policy grants it on `*`. Later uses are recorded on the key. Replace `*` with the key's ARN, which `aws kms describe-key --key-id alias/aws/<service>` prints.
+- **KMS actions on an AWS managed key are listed, not granted.** An SSE-KMS `PutObject` without a key id (`alias/aws/s3`), a secret without `KmsKeyId` (`alias/aws/secretsmanager`), a SecureString without `--key-id` (`alias/aws/ssm`) or a send to a queue on `alias/aws/sqs` calls KMS as the caller, so `iam usage` lists `kms:GenerateDataKey`, `kms:Encrypt` or `kms:Decrypt` on the key. The managed key's own policy allows every principal of the account that calls through the key's service, so the caller needs no `kms:` permission and the policy grants none. An identity policy that denies the action still refuses the call. A `kms:Encrypt`, `kms:Decrypt` or data-key call your code makes to KMS itself on a managed key is in the policy, but AWS refuses it whatever the identity policy says.
 
 Only code paths your tests ran appear. A branch that never ran, or a request member your tests never sent, needs permissions the record cannot know.
 

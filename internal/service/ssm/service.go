@@ -84,13 +84,6 @@ const (
 	reservedText = "unrecorded, understudy's choice: another name whose first level is aws answers PutParameter's recorded " +
 		"AccessDeniedException text (No access to reserved parameter name: <name>.), where AWS's text for this operation may differ"
 
-	// The default key is called as ssm.amazonaws.com (ssm-parameters.md
-	// 5.6, inferred), so step 8 never sees the caller's kms: actions on it.
-	defaultKeyEncrypt = "under iam.enforce, a SecureString on the default key alias/aws/ssm is encrypted as SSM itself, " +
-		"so an explicit identity-policy deny of kms:Encrypt on that key is not applied"
-	defaultKeyDecrypt = "under iam.enforce, a SecureString on the default key alias/aws/ssm is decrypted as SSM itself, " +
-		"so an explicit identity-policy deny of kms:Decrypt on that key is not applied"
-
 	notePutParameter = reserved + "; parameter policies answer 501; DataType aws:ec2:image answers 501, since understudy has no EC2 to validate an AMI; " +
 		"an Advanced-tier SecureString, including an Intelligent-Tiering one that resolves to Advanced, answers 501; " +
 		"AllowedPattern is compiled as Go RE2, where AWS's dialect is Java's: a pattern RE2 cannot compile, such as a lookahead or a possessive quantifier, " +
@@ -99,25 +92,24 @@ const (
 		"the default tier is always Standard (the service setting is unbound); " +
 		"a {{...}} value's refusal leaves out the value AWS's message quotes; " +
 		"unrecorded, understudy's choice: the count refusal's message is understudy's own; " +
-		noDescriptionEvent + "; " + defaultKeyEncrypt
+		noDescriptionEvent
 	noteGetParameter = "no AWS public parameters: names under /aws/service/ answer 501, where AWS answers AccessDeniedException for a name it does not publish; " +
 		"Secrets Manager references (names under /aws/reference/secretsmanager/) answer 501; " +
 		"the legacy Query protocol (?Action= without X-Amz-Target), which AWS also serves, answers 501 for this and every SSM operation; " +
-		defaultKeyDecrypt + "; " + reservedText
+		reservedText
 	noteGetParameters = "no AWS public parameters: a name under /aws/service/ makes the call answer 501; " +
 		"a Secrets Manager reference (a name under /aws/reference/secretsmanager/) makes the call answer 501; " +
 		"unrecorded, understudy's choice: a parameter asked by name and by ARN is answered once per spelling; " +
-		defaultKeyDecrypt + "; " + reservedText
+		reservedText
 	noteGetParametersByPath = "no AWS public parameters or Secrets Manager references: paths under /aws/service/ or /aws/reference/secretsmanager/ answer 501; " +
-		"results come in name order across pages, where AWS's pages are ordered within but not across (switch ssm.list.order); " +
-		defaultKeyDecrypt
+		"results come in name order across pages, where AWS's pages are ordered within but not across (switch ssm.list.order)"
 	noteDescribeParameters = "AWS public parameters and Secrets Manager references are never listed: " +
 		"a Name or Path filter value under /aws/service/ or /aws/reference/secretsmanager/ answers 501; " +
 		"Shared lists nothing, since no parameter can be shared (resource policies are unbound); " +
 		"the deprecated Filters member alone answers 501 (use ParameterFilters); " +
 		"results come in name order across pages, where AWS's pages are ordered within but not across (switch ssm.list.order); " +
 		"unrecorded, understudy's choice: the values of one filter match any of them"
-	noteGetParameterHistory = reserved + "; " + defaultKeyDecrypt + "; " + reservedText
+	noteGetParameterHistory = reserved + "; " + reservedText
 	noteDeleteParameter     = reserved + "; " + noDescriptionEvent + "; " + reservedText
 	noteDeleteParameters    = reserved + "; unrecorded, understudy's choice: each deleted parameter sends its own " +
 		"Parameter Store Change Delete event, in request order; " + noDescriptionEvent + "; " + reservedText
