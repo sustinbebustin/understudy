@@ -79,14 +79,16 @@ understudy journal trace 36
   40     2027-01-01T00:00:58.283267095Z  delivery       000000000000/us-east-1 sns-to-sqs orders -> orders-worker attempt 1 delivered
 ```
 
-A Lambda invocation's tree holds the calls the function made:
+A Lambda invocation's tree holds the calls the function made, and Lambda's own. `iam.ResolveRole` is Lambda reading the execution role before it starts an environment, so a warm invocation has none:
 
 ```text
-57     2027-01-01T00:01:50.906421813Z  api-call       000000000000/us-east-1 lambda.Invoke ok
-  58     2027-01-01T00:01:51.323086988Z  api-call       000000000000/us-east-1 sqs.GetQueueUrl ok
-  59     2027-01-01T00:01:51.324639693Z  api-call       000000000000/us-east-1 sqs.SendMessage ok
-  60     2027-01-01T00:01:50.906421813Z  invocation     000000000000/us-east-1 hello ok cold 191.27588ms
-  61     2027-01-01T00:01:50.906421813Z  api-call       000000000000/us-east-1 logs.CreateLogGroup ok
+5      2027-01-01T00:00:05.428108971Z  api-call       000000000000/us-east-1 lambda.Invoke ok
+  6      2027-01-01T00:00:05.428108971Z  api-call       000000000000/us-east-1 iam.ResolveRole ok
+  7      2027-01-01T00:00:07.384007562Z  api-call       000000000000/us-east-1 sqs.GetQueueUrl ok
+  8      2027-01-01T00:00:07.387137248Z  api-call       000000000000/us-east-1 sqs.SendMessage ok
+  9      2027-01-01T00:00:07.399522463Z  api-call       000000000000/us-east-1 sts.GetCallerIdentity ok
+  10     2027-01-01T00:00:05.428108971Z  invocation     000000000000/us-east-1 hello ok cold 1.122116063s
+  11     2027-01-01T00:00:05.428108971Z  api-call       000000000000/us-east-1 logs.CreateLogGroup ok
 ```
 
 `trace --canonical` prints the tree with ids, times and request ids normalized away, so two runs of the same workload print the same thing and a test can assert on it.

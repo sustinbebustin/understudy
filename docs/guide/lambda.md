@@ -174,6 +174,11 @@ aws lambda invoke --function-name layered out.json && cat out.json
 
 understudy sets `AWS_ENDPOINT_URL` in the function's environment to an address the container can reach, and mints execution-role credentials for the function's role. An SDK built with default configuration therefore calls understudy, as that role, with no code change. Those calls appear in [the journal](journal.md) under the invocation that made them, and in the role's [generated policy](policy.md).
 
+The credentials are a session of the role that carries the role's unique id, as on AWS. For a role IAM holds, `sts:GetCallerIdentity` inside a function `hello` returns a `UserId` such as `AROAFUS2SGX4OYXZVBXMJ:hello`, the role's `RoleId` and the session name. SQS shows the same as a message's `SenderId`, S3 as a notification's `principalId`, and a policy can test it as `aws:userid`. Lambda reads the id when it starts an execution environment:
+
+- A role created with CloudFormation, Terraform or `create-role` has an id. Without `--iam-enforce`, a function may name a role that was never created; it runs, its calls show `:hello`, with no id before the colon, and the journal has a failed `iam.ResolveRole` (`NoSuchEntityException`) for each environment started.
+- A role deleted and created again has a new id. Environments started before keep the old one until they are replaced: after an update of the function, 10 minutes idle, a timeout or a crash.
+
 understudy links a call to its invocation by the credentials it minted, so a function whose configuration sets its own credentials, such as `AWS_ACCESS_KEY_ID=test`, makes calls that are served as usual but root traces of their own. Where understudy sees the function container's own address on the call, it journals an `unminted-credentials` advisory naming the function for each such call:
 
 ```sh
