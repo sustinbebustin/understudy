@@ -227,21 +227,25 @@ func TestPropertyRegexRepetitionBounds(t *testing.T) {
 // start a repetition, which is where the text before it is an expression of
 // its own. That leaves out the inside of a character class and the brace
 // after a backslash. The reference writes the zero in at those places and
-// nowhere else, so a {,n} elsewhere, a count RE2 does not take ({,02}), {,}
+// nowhere else, so a {,n} elsewhere, a count RE2 reads as text ({,02}), {,}
 // and an unclosed {,2 all reach RE2 as written: AWS's reading of them is
-// unknown (logs-filter-patterns.md rule N4).
+// unknown (logs-filter-patterns.md rule N4). A count over RE2's limit of
+// 1000 is refused, as {0,1001} is.
 func TestPropertyOmittedMinimumIsARepetitionWhereRE2StartsOne(t *testing.T) {
 	t.Parallel()
 	omitted := regexp.MustCompile(`\{,(0|[1-9]\d*)\}`)
-	counts := []string{"{,2}", "{,0}", "{,02}", "{,}", "{,2", "{2,}"}
+	counts := []string{"{,2}", "{,0}", "{,02}", "{,}", "{,2", "{2,}", "{,1000}", "{,1001}"}
 	// A class may open with a member ], hold a POSIX name and stay unclosed.
+	// Its - makes a range of the characters around it, so the [ of a [: that
+	// ends a range opens no name, while a - after a name or a \d is a member.
 	class := rapid.Custom(func(t *rapid.T) string {
 		open := rapid.SampledFrom([]string{"[", "[^", "[]", "[^]"}).Draw(t, "open")
-		members := rapid.SliceOfN(rapid.SampledFrom(append([]string{"a", "[:alpha:]", "[", ":", `\]`}, counts...)), 0, 3).Draw(t, "members")
+		members := rapid.SliceOfN(rapid.SampledFrom(append([]string{"a", "A", "-", "[:alpha:]", "[", ":", "^", `\]`, `\d`, `\x41`}, counts...)), 0, 4).Draw(t, "members")
 		closer := rapid.SampledFrom([]string{"]", "]", "]", ""}).Draw(t, "closer")
 		return open + strings.Join(members, "") + closer
 	})
-	piece := rapid.OneOf(class, rapid.SampledFrom(append([]string{"a", "{", "}", "]", `\{`, `\[`, `\\`, "|", "*"}, counts...)))
+	// A lone [ opens a class that runs on into the pieces after it.
+	piece := rapid.OneOf(class, rapid.SampledFrom(append([]string{"a", "{", "}", "[", "]", "-", ":", `\{`, `\[`, `\\`, `\d`, "|", "*"}, counts...)))
 	rapid.Check(t, func(t *rapid.T) {
 		body := strings.Join(rapid.SliceOfN(piece, 1, 6).Draw(t, "body"), "")
 		var reference strings.Builder

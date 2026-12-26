@@ -90,10 +90,19 @@ var residuals = []residual{
 	{"C4", omittedMinimumSwitch, `[a=%^x{,2}$%, b]`, "xxx y", noMatch, noMatch},
 	{"C4", omittedMinimumSwitch, `%^b[a]{,3}d$%`, "baaad", match, match},
 	{"C4", omittedMinimumSwitch, `%^b[[:]{,3}d$%`, "b:[d", match, match},
+	// A [ that ends a range opens no POSIX name: the class below is A to [
+	// and the letters of :alpha:, closed by the name's own ].
+	{"C4", omittedMinimumSwitch, `%^[A-[:alpha:]{,3}$%`, "aaa", match, match},
+	{"C4", omittedMinimumSwitch, `%^[A-[:alpha:]{,3}$%`, "a{,3}", noMatch, noMatch},
+	{"C4", noSwitch, `%^[A-[:alpha:]{0,3}$%`, "aaa", match, match},
 	// It is a repetition wherever {0,3} would be one, so with nothing to
-	// repeat it is refused as %{0,3}% is.
+	// repeat it is refused as %{0,3}% is, and so is a count over 1000, the
+	// most RE2 repeats. AWS documents no limit for {m, n}.
 	{"C4", omittedMinimumSwitch, `%{,3}%`, "{,3}", badSyntax, badSyntax},
 	{"C4", noSwitch, `%{0,3}%`, "x", badSyntax, badSyntax},
+	{"C4", omittedMinimumSwitch, `%^a{,1000}$%`, "aaa", match, match},
+	{"C4", omittedMinimumSwitch, `%a{,1001}%`, "a{,1001}", badSyntax, badSyntax},
+	{"C4", noSwitch, `%a{0,1001}%`, "a", badSyntax, badSyntax},
 	// After a backslash and inside a character class it is the text it
 	// always was: a zero written in there would add 0 to the class.
 	{"C4", noSwitch, `%^ba\{,3}d$%`, "ba{,3}d", match, match},

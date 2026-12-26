@@ -49,4 +49,6 @@
 //     body RE2 rejects reads "invalid regular expression", without RE2's own
 //     wording. What RE2 reads as text stays text: {,}, an unclosed {,3, a
 //     count with a leading zero and the spaced {0, 3} of AWS's syntax page.
+//     A repetition count over 1000 is rejected, {,1001} as {0,1001}: the
+//     limit is RE2's, and AWS documents none.
 package logsfilter
