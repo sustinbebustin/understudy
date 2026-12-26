@@ -20,7 +20,7 @@ func TestStateMachineEntryRoundTrip(t *testing.T) {
 	e.Request.Mechanism = delivery.SchedulerToStates
 	e.Request.Target = delivery.StateMachine{ARN: machine, Input: e.Request.Invocation.Template, Name: e.Request.Invocation.ExecutionID}
 	e.Request.Invocation.TargetARN = machine.String()
-	st.Entries[e.ID] = e
+	st.put(e)
 	data, err := c.Marshal(&st)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)

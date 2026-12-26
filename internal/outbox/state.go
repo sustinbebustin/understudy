@@ -39,17 +39,25 @@ const stateVersion = 7
 
 // State is the outbox of one account and region, the scope of the targets
 // its deliveries land in: every accepted delivery not yet delivered,
-// dead-lettered or dropped, by id. Entries are values, replaced on change.
-// Its persisted form is stateRecord.
+// dead-lettered or dropped, by id. Entries are values, changed through put,
+// update and remove alone, which keep lanes in step. Its persisted form is
+// stateRecord.
 type State struct {
-	Entries map[ids.DeliveryID]Entry
+	entries map[ids.DeliveryID]Entry
+	// lanes holds the place of each entry of each FIFO lane, in lane order,
+	// so finding the next delivery of a lane does not read the backlog. A
+	// lane with no entry has no key. It follows from entries: a snapshot
+	// omits it and a load rebuilds it.
+	lanes map[lane][]place
 }
 
-func newState(aws.Scope) State { return State{Entries: map[ids.DeliveryID]Entry{}} }
+func newState(aws.Scope) State {
+	return State{entries: map[ids.DeliveryID]Entry{}, lanes: map[lane][]place{}}
+}
 
 // IsZero reports whether the scope has nothing pending; snapshots skip it
 // then.
-func (s *State) IsZero() bool { return len(s.Entries) == 0 }
+func (s *State) IsZero() bool { return len(s.entries) == 0 }
 
 // Partitioned finds IsZero by a type assertion; this keeps a rename from
 // silently dropping the skip.
@@ -58,8 +66,8 @@ var _ store.Zeroer = (*State)(nil)
 // lastSeq returns the greatest Seq of the pending entries, 0 for none.
 func (s *State) lastSeq() uint64 {
 	var last uint64
-	for id := range s.Entries {
-		last = max(last, s.Entries[id].Seq)
+	for id := range s.entries {
+		last = max(last, s.entries[id].Seq)
 	}
 	return last
 }
@@ -67,8 +75,8 @@ func (s *State) lastSeq() uint64 {
 // lastOrder returns the greatest Order of the pending entries, 0 for none.
 func (s *State) lastOrder() uint64 {
 	var last uint64
-	for id := range s.Entries {
-		last = max(last, s.Entries[id].Order)
+	for id := range s.entries {
+		last = max(last, s.entries[id].Order)
 	}
 	return last
 }
@@ -805,9 +813,9 @@ func codec() store.Codec {
 			if !ok {
 				return nil, &CodecError{Type: fmt.Sprintf("%T", v)}
 			}
-			out := stateRecord{Entries: make(map[ids.DeliveryID]entryRecord, len(st.Entries))}
-			for id := range st.Entries {
-				e := st.Entries[id]
+			out := stateRecord{Entries: make(map[ids.DeliveryID]entryRecord, len(st.entries))}
+			for id := range st.entries {
+				e := st.entries[id]
 				out.Entries[id] = recordOf(&e)
 			}
 			return c.Marshal(&out)
@@ -823,14 +831,16 @@ func codec() store.Codec {
 			}
 			// Sorted, so a snapshot with several bad entries always names
 			// the same one.
+			entries := make([]Entry, 0, len(in.Entries))
 			for _, id := range slices.Sorted(maps.Keys(in.Entries)) {
 				r := in.Entries[id]
 				e, err := entryOf(id, &r)
 				if err != nil {
 					return err
 				}
-				st.Entries[id] = e
+				entries = append(entries, e)
 			}
+			st.load(entries)
 			return nil
 		},
 	}

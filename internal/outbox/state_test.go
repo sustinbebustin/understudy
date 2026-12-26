@@ -23,7 +23,7 @@ func TestStateRoundTrip(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		st := newState(aws.Scope{})
 		for _, e := range rapid.SliceOfN(genEntry(), 0, 4).Draw(t, "entries") {
-			st.Entries[e.ID] = e
+			st.put(e)
 		}
 		data, err := c.Marshal(&st)
 		if err != nil {
@@ -300,15 +300,15 @@ func TestLambdaEntryRecordWireShape(t *testing.T) {
 	fn := aws.ARN{Partition: "aws", Service: "lambda", Region: "us-east-1", Account: "000000000000", Resource: "function:worker"}
 	at := clock.FromWire(time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC))
 	st := newState(aws.Scope{})
-	st.Entries["d-1"] = Entry{ID: "d-1", Accepted: at, NextAt: at, Request: delivery.Request{
+	st.put(Entry{ID: "d-1", Accepted: at, NextAt: at, Request: delivery.Request{
 		Source: fn, Mechanism: delivery.LambdaToSQS, Policy: delivery.None{},
 		Target: delivery.SQSQueue{ARN: queue, Body: "{}", TraceHeader: "Root=1-5759e988-bd862e3fe1be46a994272793"},
 		Sender: &delivery.LambdaSender{Role: role, Carries: delivery.DeadLetter},
-	}}
-	st.Entries["d-2"] = Entry{ID: "d-2", Accepted: at, NextAt: at, Request: delivery.Request{
+	}})
+	st.put(Entry{ID: "d-2", Accepted: at, NextAt: at, Request: delivery.Request{
 		Source:    aws.ARN{Partition: "aws", Service: "sns", Region: "us-east-1", Account: "000000000000", Resource: "orders"},
 		Mechanism: delivery.SNSToSQS, Policy: delivery.SNSManaged{}, Target: delivery.SQSQueue{ARN: queue, Body: "{}"},
-	}}
+	}})
 	data, err := c.Marshal(&st)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)

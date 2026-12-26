@@ -30,11 +30,9 @@ func (o *Outbox) Export() ([]store.Section, error) {
 // entry's, so entries accepted after the load order after them. Rearm then
 // arms their attempts.
 //
-// A snapshot load calls it under the gate's exclusive side, where reading a
-// cell would wait on the gate the load itself holds (store.Gate), so the
-// loaded entries' numbers are read from the sections, not from the cells
-// they became. A cell Import does not replace holds only entries this
-// outbox numbered itself, which the counters are already past.
+// A snapshot load calls it under the gate's exclusive side, where store.Read
+// would wait on the gate the load itself holds (store.Gate), so the loaded
+// entries' numbers are read with Partitioned.Each.
 func (o *Outbox) Import(ss []store.Section) error {
 	e := o.e.Load()
 	if e == nil {
@@ -43,10 +41,11 @@ func (o *Outbox) Import(ss []store.Section) error {
 	if err := e.cells.Import(store.ScopeKeys(), stateVersion, ss); err != nil {
 		return err
 	}
-	last, lastOrder, err := lastNumbers(ss)
-	if err != nil {
-		return err
-	}
+	var last, lastOrder uint64
+	e.cells.Each(func(_ aws.Scope, st *State) {
+		last = max(last, st.lastSeq())
+		lastOrder = max(lastOrder, st.lastOrder())
+	})
 	e.k.RaiseOrder(lastOrder)
 	for {
 		cur := e.seq.Load()
@@ -54,22 +53,6 @@ func (o *Outbox) Import(ss []store.Section) error {
 			return nil
 		}
 	}
-}
-
-// lastNumbers returns the greatest Seq and the greatest Order of the
-// entries in ss, 0 for none. A failure is a bug in this package: the
-// sections decode as the Import before it just decoded them.
-func lastNumbers(ss []store.Section) (seq, order uint64, err error) {
-	c := codec()
-	for _, sec := range ss {
-		st := newState(aws.Scope{})
-		if err := c.Unmarshal(sec.Data, &st); err != nil {
-			return 0, 0, fmt.Errorf("outbox: section %q is loaded, but the Seq and Order of its deliveries could not be read, so deliveries accepted from now on may order before them: %w", sec.Path, err)
-		}
-		seq = max(seq, st.lastSeq())
-		order = max(order, st.lastOrder())
-	}
-	return seq, order, nil
 }
 
 // Reset drops the pending deliveries into the scopes rs covers. Their armed
@@ -132,7 +115,7 @@ func (o *Outbox) Resources(scope aws.Scope) []kernel.Resource {
 		return nil
 	}
 	return store.Read(cell, func(st *State) []kernel.Resource {
-		out := make([]kernel.Resource, 0, len(st.Entries))
+		out := make([]kernel.Resource, 0, len(st.entries))
 		for _, en := range st.sorted() {
 			req := en.Request
 			res := kernel.Resource{

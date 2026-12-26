@@ -50,7 +50,11 @@ func TestSnapshotRoundTrip(t *testing.T) {
 		if got := h.quota().SentLast24Hours; got != 0 {
 			h.Errorf("SentLast24Hours = %v after Reset, want 0", got)
 		}
-		if err := h.svc.Import(sections); err != nil {
+		// A load imports under the gate's exclusive side.
+		release := h.Kernel.Gate().Exclusive()
+		err = h.svc.Import(sections)
+		release()
+		if err != nil {
 			h.Fatal(err)
 		}
 		if got := h.status(sender); got != sesapi.VerificationStatusSuccess {

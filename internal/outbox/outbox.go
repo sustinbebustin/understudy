@@ -198,11 +198,11 @@ func (e *engine) enqueue(req delivery.Request, cause ref.Cause, accepted clock.I
 			if inLane {
 				head, busy = st.nextInLane(l)
 			}
-			st.Entries[entry.ID] = entry
+			st.put(entry)
 			switch {
 			case !busy:
 				sched.Arm(key, accepted)
-			case !head.Running && inLaneBefore(&entry, &head) < 0:
+			case !head.Running && placeOf(&entry).compare(placeOf(&head)) < 0:
 				sched.Disarm(e.attempt.Key(timerID(scope, head.ID)))
 				sched.Arm(key, accepted)
 			}

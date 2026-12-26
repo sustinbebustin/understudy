@@ -251,6 +251,27 @@ func TestPartitionedExportRefusesTwoKeysEncodingToOnePath(t *testing.T) {
 	wantSectionError(t, err, "bucket.json", store.DuplicateKey)
 }
 
+// A snapshot load reads the cells it imported before it releases the gate:
+// Each visits every one, where a Read would wait for the load itself.
+func TestEachReadsEveryCellUnderTheExclusiveGate(t *testing.T) {
+	t.Parallel()
+	g := &store.Gate{}
+	p := store.NewPartitioned(g, jsonCodec(), func(string) queues { return queues{} })
+	release := g.Exclusive()
+	defer release()
+	if err := p.Import(store.StringKeys(), 1, []store.Section{
+		{Path: "a.json", Version: 1, Data: []byte(`{"bodies":["one"]}`)},
+		{Path: "b.json", Version: 1, Data: []byte(`{"bodies":["two","three"]}`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	p.Each(func(k string, q *queues) { got[k] = slices.Clone(q.Bodies) })
+	if want := map[string][]string{"a": {"one"}, "b": {"two", "three"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Each visited %v, want %v", got, want)
+	}
+}
+
 // A handler that decides inside its write to delete the cell, and deletes it
 // there, never removes a cell a concurrent load put at the same key: either
 // the delete runs first and the load replaces nothing, or the load retires

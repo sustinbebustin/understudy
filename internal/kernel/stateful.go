@@ -22,9 +22,9 @@ type Stateful interface {
 	// Import refuses a section whose version differs from SchemaVersion,
 	// unless the service declares it reads that older version
 	// (snapshot.OlderReader). A snapshot load calls it, like Reset, under
-	// the gate's exclusive side, so it reads no cell: store.Read would wait
-	// for the gate its own caller holds. What it needs to know about the
-	// loaded state it reads from ss.
+	// the gate's exclusive side, so it reads what it loaded with
+	// Partitioned.Each: store.Read would wait for the gate its own caller
+	// holds.
 	Import(ss []store.Section) error
 	Reset(scope ResetScope)
 	// Rearm rebuilds the timers state implies; timers are never saved.
