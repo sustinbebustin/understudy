@@ -554,9 +554,10 @@ test_bucket_lifecycle_round_trip_and_delete() {
   aws_error NoSuchLifecycleConfiguration 404 s3api get-bucket-lifecycle-configuration --bucket "$BUCKET"
 }
 
-# A rule's ID is optional (API_LifecycleRule: "ID ... Required: No") and S3
-# generates the missing one. Only its presence is asserted: the form is
-# unrecorded (docs/research/s3.md 4.2.8).
+# A rule's ID is optional (API_LifecycleRule: "ID ... Required: No") and
+# AWS's SDK documentation says S3 generates the missing one; no recording
+# shows it. Only the ID's presence is asserted: its form is unrecorded too
+# (docs/research/s3.md 4.2.8).
 test_bucket_lifecycle_rule_without_id() {
   mkbucket
   local cfg='{"Rules":[{"Status":"Enabled","Filter":{"Prefix":"tmp/"},"Expiration":{"Days":7}},{"Status":"Enabled","Filter":{"Prefix":"logs/"},"Expiration":{"Days":30}}]}'

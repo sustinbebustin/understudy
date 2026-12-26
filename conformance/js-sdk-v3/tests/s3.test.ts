@@ -536,9 +536,10 @@ describe("S3 bucket subresources: round trips", () => {
     expect(got.Rules).toEqual(rules);
   });
 
-  // A rule's ID is optional (API_LifecycleRule: "ID ... Required: No") and S3
-  // generates the missing one. Only its presence is asserted: the form is
-  // unrecorded (docs/research/s3.md 4.2.8).
+  // A rule's ID is optional (API_LifecycleRule: "ID ... Required: No") and
+  // AWS's SDK documentation says S3 generates the missing one; no recording
+  // shows it. Only the ID's presence is asserted: its form is unrecorded too
+  // (docs/research/s3.md 4.2.8).
   test("lifecycle rule without an ID reads back with a generated one", async () => {
     const bucket = await makeBucket();
     const rules = [

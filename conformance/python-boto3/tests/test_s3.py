@@ -1203,10 +1203,11 @@ def test_bucket_lifecycle_round_trip(s3: Any, make_bucket: Callable[..., str]) -
 
 
 def test_bucket_lifecycle_rule_without_id(s3: Any, make_bucket: Callable[..., str]) -> None:
-    """A rule's ID is optional (API_LifecycleRule: "ID ... Required: No"); S3 generates the missing one.
+    """A rule's ID is optional (API_LifecycleRule: "ID ... Required: No"); S3 is documented to generate the missing one.
 
     The rules are the legacy-Prefix pair of ceph/s3-tests test_lifecycle_get_no_id and a Filter rule.
-    Only the presence of an ID is asserted: its form is unrecorded (docs/research/s3.md 4.2.8).
+    No recording shows the acceptance. Only the presence of an ID is asserted: its form is unrecorded too
+    (docs/research/s3.md 4.2.8).
     """
     bucket = make_bucket()
     rules = [

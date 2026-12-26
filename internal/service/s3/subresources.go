@@ -369,8 +369,9 @@ func (s *Service) putBucketLifecycle(ctx context.Context, c *kernel.Call, in *s3
 const lifecycleRuleIDNote = "a rule sent without an ID is stored under a generated one, as AWS documents, in a form that is inferred (the base64 of a UUID); a rule with an empty ID is refused with MalformedXML, and what AWS answers to it is unrecorded"
 
 // withRuleIDs is rules with an ID from mint for each rule sent without
-// one: a rule's ID is optional (API_LifecycleRule, "Required: No") and S3
-// generates the missing one (s3.md 4.2.8). A minted ID another rule already
+// one: a rule's ID is optional (API_LifecycleRule, "Required: No") and
+// AWS's SDK documentation says S3 generates the missing one, which no
+// recording shows (s3.md 4.2.8). A minted ID another rule already
 // has is drawn again, so the IDs stay unique when a client sends back an ID
 // a seeded run minted before. A rule sent with an ID is stored as sent,
 // which Terraform's read-back needs (tf-storage.md 2.6).
@@ -671,6 +672,12 @@ func atMidnight(t time.Time) bool {
 	return t.Equal(t.Truncate(24 * time.Hour))
 }
 
+// replicationRuleIDNote is what the coverage of PutBucketReplication says of
+// a rule sent without an ID: the put stores it as sent, where S3 returned a
+// generated ID for one (REC test_replication_config, s3.md 4.2.8). The
+// recording masks the ID, so its form is unrecorded.
+const replicationRuleIDNote = "a rule sent without an ID is stored and returned without one, where a third-party recording shows AWS returning a generated ID"
+
 func (s *Service) bindReplication(b s3api.Binder) {
 	get := func(in *s3api.GetBucketReplicationInput) access { return at(in.Bucket, in.ExpectedBucketOwner) }
 	b.GetBucketReplication(reader(s, get, func(_ *s3api.GetBucketReplicationInput, b *Bucket) (*s3api.GetBucketReplicationOutput, *awserr.Error) {
@@ -680,13 +687,15 @@ func (s *Service) bindReplication(b s3api.Binder) {
 		return &s3api.GetBucketReplicationOutput{ReplicationConfiguration: b.Replication}, nil
 	}), stored("the replication configuration is"), touches(s, get))
 	put := func(in *s3api.PutBucketReplicationInput) access { return at(in.Bucket, in.ExpectedBucketOwner) }
+	putCoverage := stored("the replication configuration is")
+	putCoverage.Note += "; " + replicationRuleIDNote
 	b.PutBucketReplication(writer[s3api.PutBucketReplicationInput, s3api.PutBucketReplicationOutput](s, put, func(in *s3api.PutBucketReplicationInput, b *Bucket) *awserr.Error {
 		if b.versioning() != versionsEnabled {
 			return errReplicationNeedsVersioning()
 		}
 		b.Replication = &in.ReplicationConfiguration
 		return nil
-	}), checksumUnchecked(stored("the replication configuration is")), touches(s, put))
+	}), checksumUnchecked(putCoverage), touches(s, put))
 	del := func(in *s3api.DeleteBucketReplicationInput) access { return at(in.Bucket, in.ExpectedBucketOwner) }
 	b.DeleteBucketReplication(writer[s3api.DeleteBucketReplicationInput, s3api.DeleteBucketReplicationOutput](s, del, func(_ *s3api.DeleteBucketReplicationInput, b *Bucket) *awserr.Error {
 		b.Replication = nil

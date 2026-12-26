@@ -392,8 +392,9 @@ func TestS3Buckets(t *testing.T) {
 	})
 
 	// A rule's ID is optional (API_LifecycleRule: "ID ... Required: No"),
-	// and S3 stores a rule sent without one under an ID it generates. The
-	// test asserts only that an ID is there: its form is unrecorded
+	// and AWS's SDK documentation says S3 stores a rule sent without one
+	// under an ID it generates; no recording shows it. The test asserts only
+	// that an ID is there: its form is unrecorded too
 	// (docs/research/s3.md 4.2.8).
 	t.Run("lifecycle rule without an ID", func(t *testing.T) {
 		b := createBucket(t, client)
