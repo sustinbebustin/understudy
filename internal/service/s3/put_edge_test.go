@@ -4,6 +4,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -63,7 +64,11 @@ func (e objectEdge) signedFor(region aws.Region) objectEdge {
 
 // newObjectEdge builds an objectEdge on k; the blob store closes when the
 // test ends.
-func newObjectEdge(k *kerneltest.K) objectEdge {
+func newObjectEdge(k *kerneltest.K) objectEdge { return newLoggedObjectEdge(k, nil) }
+
+// newLoggedObjectEdge is newObjectEdge whose edge writes its diagnostics
+// to log.
+func newLoggedObjectEdge(k *kerneltest.K, log *slog.Logger) objectEdge {
 	t := k.T
 	blobs, err := blob.NewMemory(t.TempDir(), 0)
 	if err != nil {
@@ -82,7 +87,7 @@ func newObjectEdge(k *kerneltest.K) objectEdge {
 		Codecs:       map[ref.ProtocolID]edge.Codec{ref.RESTXML: xmlCodec{c: restxml.Codec{Dialect: s3Dialect}}},
 		BucketExists: svc.BucketExists, S3BaseDomains: []string{"localhost"},
 		UnmatchedRoute: map[ref.ServiceID]func(*http.Request) (*awserr.Error, bool){s3api.Service().ID: s3.UnmatchedRoute},
-		Listener:       ref.ListenerMain, Unclaimed: ref.RESTXML,
+		Listener:       ref.ListenerMain, Unclaimed: ref.RESTXML, Log: log,
 	})
 	if err != nil {
 		t.Fatal(err)

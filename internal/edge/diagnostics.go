@@ -39,8 +39,9 @@ func (w *warnings) first(key string) bool {
 	return true
 }
 
-// noteUnimplemented warns, once per operation, that a client called an
-// operation understudy models but does not implement, so the developer
+// noteUnimplemented warns, once per operation, that a client called an AWS
+// operation understudy does not implement, whether the vendored model
+// defines it or, like S3's POST Object, leaves it out, so the developer
 // watching the server sees what the client got 501 for.
 func (h *Handler) noteUnimplemented(ctx context.Context, x *exchange, e *awserr.Error) {
 	u, ok := e.Origin.(awserr.Unimplemented)

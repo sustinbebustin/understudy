@@ -2,10 +2,12 @@ package s3
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"maps"
+	"mime"
 	"net/http"
 	"slices"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/blob"
 	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/kernel"
+	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/registry"
 	"github.com/sustinbebustin/understudy/internal/service/s3/notify"
 	"github.com/sustinbebustin/understudy/internal/serviceevent"
@@ -457,22 +460,52 @@ func errMethodNotAllowed(method, resourceType string) *awserr.Error {
 // (testdata/parity/s3/R12/14-post-without-upload-id.json).
 const objectMethods = "HEAD, DELETE, GET, PUT"
 
-// UnmatchedRoute is S3's answer to a path-style request that no S3 route
-// matches, which the edge uses in place of the unknown-operation answer:
-// on an object, 405 MethodNotAllowed naming the method and the OBJECT
-// resource. A POST naming none of uploadId, uploads, restore and select is
-// AWS-recorded (testdata/parity/s3/R12/14-post-without-upload-id.json);
-// every other method no object route takes is inferred to answer the
-// same. A request to the service or a bucket is left to the
-// unknown-operation answer, since AWS's answer there is unrecorded.
+// UnmatchedRoute is S3's answer to a request, in its path-style form, that
+// no S3 route matches, which the edge uses in place of the
+// unknown-operation answer. On an object it is 405 MethodNotAllowed naming
+// the method and the OBJECT resource: a POST naming none of uploadId,
+// uploads, restore and select is AWS-recorded
+// (testdata/parity/s3/R12/14-post-without-upload-id.json); every other
+// method no object route takes is inferred to answer the same. A form
+// upload to a bucket is POST Object, which understudy does not serve
+// (errPostObjectNotImplemented). Any other request to the service or a
+// bucket is left to the unknown-operation answer, since AWS's answer there
+// is unrecorded.
 func UnmatchedRoute(r *http.Request) (*awserr.Error, bool) {
-	_, key, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
-	if !ok || key == "" {
-		return nil, false
+	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	switch {
+	case key != "":
+		e := errMethodNotAllowed(r.Method, "OBJECT")
+		e.Headers = append(e.Headers, awserr.Header{Name: "Allow", Value: objectMethods})
+		return e, true
+	case bucket != "" && isFormUpload(r):
+		return errPostObjectNotImplemented(), true
 	}
-	e := errMethodNotAllowed(r.Method, "OBJECT")
-	e.Headers = append(e.Headers, awserr.Header{Name: "Allow", Value: objectMethods})
-	return e, true
+	return nil, false
+}
+
+// isFormUpload reports whether r, a request to a bucket, is POST Object: an
+// HTML form's multipart/form-data POST
+// (https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTObjectPOST.html).
+func isFormUpload(r *http.Request) bool {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil && !errors.Is(err, mime.ErrInvalidMediaParameter) {
+		return false
+	}
+	return r.Method == http.MethodPost && mediaType == "multipart/form-data"
+}
+
+// errPostObjectNotImplemented answers POST Object with the 501 of an
+// unimplemented operation (ADR 0003). The operation is not in the Smithy
+// model, so the kernel has none to answer for and coverage cannot list it:
+// the message names it and what to use instead.
+func errPostObjectNotImplemented() *awserr.Error {
+	return &awserr.Error{
+		ID: awserr.NotImplemented(),
+		Message: "understudy does not implement S3 POST Object, the multipart/form-data upload an HTML form or a presigned POST sends; nothing was stored. " +
+			"Upload with PutObject or a presigned PUT URL instead; to ask for it, see https://github.com/sustinbebustin/understudy/issues?q=s3.PostObject",
+		Origin: awserr.Unimplemented{Op: ref.OperationID{Service: s3api.Service().ID, Name: "PostObject"}},
+	}
 }
 
 func errInvalidVersionID(id string) *awserr.Error {
