@@ -3,6 +3,7 @@ package logsfilter
 import (
 	"encoding/json"
 	"regexp"
+	"regexp/syntax"
 	"strconv"
 	"strings"
 	"testing"
@@ -197,8 +198,10 @@ func TestPropertyNumericConditionsAgreeWithExactDecimals(t *testing.T) {
 	})
 }
 
-// A counted repetition matches between its bounds. The form without a
-// minimum, {,n}, is not checked here.
+// A counted repetition matches between its bounds. Either bound can be left
+// out: "Either m or n can be omitted if you chose not to define a minimum or
+// maximum", says AWS's syntax page of {m, n}, so {,n} counts from zero
+// (logs-filter-patterns.md rule N4; documentation only, no recording).
 func TestPropertyRegexRepetitionBounds(t *testing.T) {
 	t.Parallel()
 	rapid.Check(t, func(t *rapid.T) {
@@ -209,12 +212,54 @@ func TestPropertyRegexRepetitionBounds(t *testing.T) {
 		for bounds, want := range map[string]bool{
 			strconv.Itoa(lo):                          k == lo,
 			strconv.Itoa(lo) + ",":                    k >= lo,
+			"," + strconv.Itoa(hi):                    k <= hi,
 			strconv.Itoa(lo) + "," + strconv.Itoa(hi): lo <= k && k <= hi,
 		} {
 			pattern := "%^a{" + bounds + "}$%"
 			if got := Match(mustCompile(t, Options{}, pattern), message); got != want {
 				t.Fatalf("%s on %q = %t, want %t", pattern, message, got, want)
 			}
+		}
+	})
+}
+
+// A {,n} is a repetition exactly where {0,n} would be one: where RE2 would
+// start a repetition, which is where the text before it is an expression of
+// its own. That leaves out the inside of a character class and the brace
+// after a backslash. The reference writes the zero in at those places and
+// nowhere else, so a {,n} elsewhere, a count RE2 does not take ({,02}), {,}
+// and an unclosed {,2 all reach RE2 as written: AWS's reading of them is
+// unknown (logs-filter-patterns.md rule N4).
+func TestPropertyOmittedMinimumIsARepetitionWhereRE2StartsOne(t *testing.T) {
+	t.Parallel()
+	omitted := regexp.MustCompile(`\{,(0|[1-9]\d*)\}`)
+	counts := []string{"{,2}", "{,0}", "{,02}", "{,}", "{,2", "{2,}"}
+	// A class may open with a member ], hold a POSIX name and stay unclosed.
+	class := rapid.Custom(func(t *rapid.T) string {
+		open := rapid.SampledFrom([]string{"[", "[^", "[]", "[^]"}).Draw(t, "open")
+		members := rapid.SliceOfN(rapid.SampledFrom(append([]string{"a", "[:alpha:]", "[", ":", `\]`}, counts...)), 0, 3).Draw(t, "members")
+		closer := rapid.SampledFrom([]string{"]", "]", "]", ""}).Draw(t, "closer")
+		return open + strings.Join(members, "") + closer
+	})
+	piece := rapid.OneOf(class, rapid.SampledFrom(append([]string{"a", "{", "}", "]", `\{`, `\[`, `\\`, "|", "*"}, counts...)))
+	rapid.Check(t, func(t *rapid.T) {
+		body := strings.Join(rapid.SliceOfN(piece, 1, 6).Draw(t, "body"), "")
+		var reference strings.Builder
+		copied := 0
+		for _, at := range omitted.FindAllStringIndex(body, -1) {
+			if _, err := syntax.Parse(body[:at[0]], syntax.Perl); err == nil {
+				reference.WriteString(body[copied:at[0]] + "{0")
+				copied = at[0] + 1
+			}
+		}
+		reference.WriteString(body[copied:])
+		_, wantErr := regexp.Compile(reference.String())
+		got, err := compileRegex(body, 0)
+		if (err == nil) != (wantErr == nil) {
+			t.Fatalf("compileRegex(%q) = %v, but RE2 on %q = %v", body, err, reference.String(), wantErr)
+		}
+		if err == nil && got.String() != reference.String() {
+			t.Fatalf("compileRegex(%q) compiled %q, want %q", body, got.String(), reference.String())
 		}
 	})
 }

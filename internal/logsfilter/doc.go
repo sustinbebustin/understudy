@@ -11,7 +11,9 @@
 // the logs service as a fidelity switch with the metadata Options.Switches
 // returns. Each is decided in one function (termMatches,
 // fieldCountAllows), so a recording changes one place and the table rows
-// that name the switch.
+// that name the switch. A third switch has one value and no field: a %regex%
+// repetition that leaves out its minimum, {,n}, is {0,n}, as AWS's syntax
+// page documents and no recording shows (zeroOmittedMinimums; rule N4).
 //
 // Smaller choices made here without a recording, each pinned by a case in
 // residual_test.go:
@@ -45,5 +47,6 @@
 //   - %regex% runs on Go's RE2 after the rule N4 character check; $ means end
 //     of text and ^ start of text, with no multi-line mode and no flags. A
 //     body RE2 rejects reads "invalid regular expression", without RE2's own
-//     wording.
+//     wording. What RE2 reads as text stays text: {,}, an unclosed {,3, a
+//     count with a leading zero and the spaced {0, 3} of AWS's syntax page.
 package logsfilter

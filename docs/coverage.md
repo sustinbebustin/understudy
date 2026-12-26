@@ -1005,7 +1005,7 @@ Raw operations:
 | UntagLogGroup | full | inferred, 1 of 2 claims |  |
 | CreateLogGroup | partial | inferred, 1 of 4 claims | kmsKeyId must name an enabled KMS key and is stored and echoed; events are not encrypted with it; a statement on log-group:<name>:* allows it, as AWS does, without the x-amzn-log-group-authz: outdated header AWS adds (switch logs.authz.outdated-header; secrets-logs-events-alarms.md 3.10) |
 | DescribeLogGroups | partial | aws-doc, 1 of 2 claims | no linked accounts: accountIdentifiers and includeLinkedAccounts select nothing more |
-| FilterLogEvents | partial | inferred, 3 of 6 claims | unmask is ignored: no data protection policies; logStreamNames that name no stream are skipped |
+| FilterLogEvents | partial | inferred, 3 of 7 claims | unmask is ignored: no data protection policies; logStreamNames that name no stream are skipped |
 | GetLogEvents | partial | inferred, 2 of 4 claims | unmask is ignored: no data protection policies |
 | ListTagsForResource | partial | aws-recorded, 1 of 1 claim | log groups only; destination and delivery ARNs name no resource |
 | PutLogEvents | partial | inferred, 2 of 4 claims | entity is accepted and ignored; sequenceToken is ignored, as AWS documents |
@@ -1803,7 +1803,7 @@ Internal operations:
 
 Named behavior choice points, labelled by what backs their values, with the research they rest on and the parity scenario step that settles them, or why none does. A recorded deviation, where AWS was recorded doing otherwise, keeps the label of understudy's own choice and a reason that opens "AWS contradicts it". The count and order follow the label the code states; the Label column shows the recording's verdict where a replayed step settles or contradicts the switch.
 
-245 switches: 151 aws-recorded, 1 third-party-recorded, 14 aws-doc, 79 inferred.
+246 switches: 151 aws-recorded, 1 third-party-recorded, 15 aws-doc, 79 inferred.
 
 | Switch | Value | Label | Reference | Settled by |
 |---|---|---|---|---|
@@ -1966,6 +1966,7 @@ Named behavior choice points, labelled by what backs their values, with the rese
 | `iam.assumeRole` | `strict` | aws-doc | docs/ARCHITECTURE.md#7-identity-auth-accounts-and-regions | none: the switch decides AssumeRole of a role IAM does not hold, which no recording asks; sts/R15#06-assume-denied names a role that exists, refused by its trust policy |
 | `lambda.stateTransitions` | `final` | aws-doc | docs/ARCHITECTURE.md#9-the-clock | none: a deliberate default (ARCHITECTURE.md 9), which a recording of AWS's transient states does not change |
 | `logs.delivery.retention-days` | `2` | aws-doc | https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CloudWatch_Logs_Log_Classes.html | none: unrecorded: no recording creates a DELIVERY-class log group |
+| `logs.filter.regex-omitted-minimum` | `zero` | aws-doc | docs/research/logs-filter-patterns.md#3 | none: unrecorded: no recording sends a %regex% filter pattern |
 | `logs.retention.expiry` | `at-expiry` | aws-doc | docs/research/secrets-logs-events-alarms.md#32-retention | none: AWS deletes expired events lazily, typically within 72 hours, so no recording pins the instant |
 | `s3.create-bucket.public-acl` | `InvalidBucketAclWithObjectOwnership` | aws-doc | docs/research/s3.md#32-createbucket | none: unrecorded: no recording creates a bucket with a public canned ACL under BucketOwnerEnforced |
 | `s3.eventbridge.detail` | `documented-examples` | aws-doc | docs/research/s3.md#133-eventbridge | none: unrecorded: S3-05 waits in the recording queue (s3.md 15) |

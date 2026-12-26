@@ -15,7 +15,7 @@ const corpusDoc = "../../../docs/research/logs-filter-patterns.md"
 
 // corpusRows is the number of rows section 8 holds; a parse that finds
 // fewer has stopped reading the table.
-const corpusRows = 167
+const corpusRows = 172
 
 // fixtures are the event messages section 8 names by id, written out in
 // full: the document's fixture table abbreviates some of them.

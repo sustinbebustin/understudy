@@ -180,11 +180,90 @@ func compileRegex(body string, offset int) (*regexp.Regexp, *Error) {
 			return nil, invalidPattern("unsupported escape in regular expression", offset)
 		}
 	}
-	re, err := regexp.Compile(body)
+	re, err := regexp.Compile(zeroOmittedMinimums(body))
 	if err != nil {
 		return nil, invalidPattern("invalid regular expression", offset)
 	}
 	return re, nil
+}
+
+// zeroOmittedMinimums writes the zero into every repetition that leaves its
+// minimum out, so RE2 reads a{,3} as a{0,3}. AWS documents that "either m or
+// n can be omitted" from {m, n} (rule N4); RE2 takes {3,} but reads {,3} as
+// its five characters. Only a {,n} that RE2 would read as a repetition once
+// the zero is there is rewritten: not after a backslash, not inside a
+// character class, and with a count RE2 takes. {,} and an unclosed {,3 stay
+// the text RE2 makes of them, since AWS's reading of those is unknown.
+//
+// body has passed compileRegex's escape check, so a byte follows every
+// backslash.
+func zeroOmittedMinimums(body string) string {
+	if !strings.Contains(body, "{,") {
+		return body
+	}
+	var b strings.Builder
+	copied := 0
+	for i := 0; i < len(body); i++ {
+		switch body[i] {
+		case '\\':
+			i++
+		case '[':
+			i = classEnd(body, i)
+		case '{':
+			if omitsMinimum(body[i:]) {
+				b.WriteString(body[copied : i+1])
+				b.WriteByte('0')
+				copied = i + 1
+			}
+		}
+	}
+	b.WriteString(body[copied:])
+	return b.String()
+}
+
+// omitsMinimum reports whether s opens with {,n} where n is a count as RE2
+// reads one: digits without a leading zero. RE2 reads {0,03} as text, so a
+// zero written into {,03} would only change which text it is.
+func omitsMinimum(s string) bool {
+	count, ok := strings.CutPrefix(s, "{,")
+	if !ok {
+		return false
+	}
+	end := digits(count, 0)
+	if end == 0 || end == len(count) || count[end] != '}' {
+		return false
+	}
+	return end == 1 || count[0] != '0'
+}
+
+// classEnd returns the index of the ] that closes the character class opened
+// at body[open], or len(body) when none does, as RE2 reads a class: a ]
+// straight after the [ or [^ is a member, and so is the one that ends a
+// POSIX name such as [:alpha:].
+func classEnd(body string, open int) int {
+	i := open + 1
+	if i < len(body) && body[i] == '^' {
+		i++
+	}
+	if i < len(body) && body[i] == ']' {
+		i++
+	}
+	for ; i < len(body); i++ {
+		switch body[i] {
+		case '\\':
+			i++
+		case ']':
+			return i
+		case '[':
+			// RE2 looks for the :] of a name after its [:, so [:] is no name.
+			if name, ok := strings.CutPrefix(body[i:], "[:"); ok {
+				if end := strings.Index(name, ":]"); end >= 0 {
+					i += len("[:") + end + len(":")
+				}
+			}
+		}
+	}
+	return len(body)
 }
 
 // numberForm is how a run of text reads under the number rule.
