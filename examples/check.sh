@@ -129,11 +129,13 @@ echo "==> understudy is serving on $endpoint"
 
 # sealed_run ENDPOINT COMMAND... runs a command sealed off from real AWS.
 # VIRTUAL_ENV is dropped because sealed itself runs in a uv environment,
-# which uv in the examples would otherwise warn about.
+# which uv in the examples would otherwise warn about. UV_FROZEN keeps uv
+# from rewriting an example's tracked uv.lock when the machine's uv version
+# or settings differ from those that wrote it.
 sealed_run() {
   local at=$1
   shift
-  "$sealed" --endpoint "$at" env -u VIRTUAL_ENV "$@"
+  "$sealed" --endpoint "$at" env -u VIRTUAL_ENV UV_FROZEN=1 "$@"
 }
 
 # The run_* functions are called as an if condition, where set -e does not
