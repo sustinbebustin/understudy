@@ -50,8 +50,10 @@ func checkRoleTrust(ctx context.Context, c *kernel.Call, fn functionRef, role *s
 // 0015, amendment 2026-10-31, decides so for Scheduler's sessions). Any
 // other failure is understudy's own, an IAM fault or bug the journal has
 // as the read's outcome: it is logged, and the function runs without the
-// id rather than not at all. The error is a configured role that is no IAM
-// role's ARN. Call it holding no lock.
+// id rather than not at all. The read continues r's cause, as the
+// function's own calls do, so the journal shows it in the invocation's
+// tree. The error is a configured role that is no IAM role's ARN. Call it
+// holding no lock.
 func (x *Execution) readRole(ctx context.Context, r *run) (sessionRole, error) {
 	role, err := parseRole(r.target.role)
 	if err != nil {
@@ -60,7 +62,7 @@ func (x *Execution) readRole(ctx context.Context, r *run) (sessionRole, error) {
 	scope := r.target.ref.scope
 	scope.Account = role.account
 	out, aerr := kernel.Invoke(ctx, x.k, r.parent, iamapi.OpResolveRole,
-		kernel.Target{Scope: scope, As: kernel.AsPlatform{Name: lambdaService}, Via: ref.LambdaRole},
+		kernel.Target{Scope: scope, As: kernel.AsPlatform{Name: lambdaService}, Via: ref.LambdaRole, Resume: r.cause},
 		&iamapi.ResolveRoleInput{RoleArn: r.target.role.String()})
 	switch {
 	case aerr == nil:

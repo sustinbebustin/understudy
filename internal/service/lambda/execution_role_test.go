@@ -16,10 +16,13 @@ import (
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
 	"github.com/sustinbebustin/understudy/internal/awserr"
 	"github.com/sustinbebustin/understudy/internal/identity"
+	"github.com/sustinbebustin/understudy/internal/ids"
+	"github.com/sustinbebustin/understudy/internal/journal"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
 	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/registry"
+	"github.com/sustinbebustin/understudy/internal/service/lambda/launcher"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/pool/pooltest"
 )
 
@@ -221,6 +224,93 @@ func TestEnvironmentCredentialsOfARoleIAMDoesNotAnswerFor(t *testing.T) {
 				t.Errorf("an error naming the role was logged: %v, want %v; log:\n%s", got, c.logged, logs.String())
 			}
 		})
+	}
+}
+
+// The read of the role is a child of what caused the invocation, as the
+// function's own calls are, so the invocation's tree shows it: for an
+// asynchronous invocation the Invoke that queued it, not the timer that
+// ran the attempt.
+func TestTheRoleReadIsInTheInvocationsTree(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		in   *lambdaapi.InvokeInput
+	}{
+		{"synchronous", invokeInput("fn", `{}`)},
+		{"asynchronous", fnEvent(`{}`)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			runExec(t, pooltest.Echo, func(h *execHarness) {
+				h.createFunction("fn")
+				h.invoke(c.in)
+				h.settle()
+				invoke := h.Journal.Query(journal.Filter{Kind: journal.KindAPICall, Operation: lambdaapi.OpInvoke.Descriptor().ID}).Events
+				reads := h.Journal.Query(journal.Filter{Kind: journal.KindAPICall, Operation: iamapi.OpResolveRole.Descriptor().ID}).Events
+				if len(invoke) != 1 || len(reads) != 1 {
+					t.Fatalf("the journal has %d Invoke calls and %d reads of the role, want 1 and 1", len(invoke), len(reads))
+				}
+				if want := (ref.Cause{Parent: invoke[0].ID, Trace: invoke[0].Cause.Trace}); reads[0].Cause != want {
+					t.Errorf("the read of the role has cause %+v, want %+v, the Invoke call", reads[0].Cause, want)
+				}
+			})
+		})
+	}
+}
+
+// An environment can go away while an invocation prepares to run in it:
+// here its container crashes while the function's image is resolved again,
+// which another function's failed start had made necessary. No container
+// started afterwards may run on its credentials.
+func TestEnvironmentCredentialsAreNeverReusedByAnotherContainer(t *testing.T) {
+	runExec(t, pooltest.Echo, func(h *execHarness) {
+		h.createFunction("fn")
+		h.createFunction("other")
+		h.invoke(invokeInput("fn", `{}`))
+		h.launcher.FailNextStart(errors.New("the test fails a start"))
+		h.invokeFails(invokeInput("other", `{}`))
+		h.images.setDuring(func() {
+			h.launcher.Crash(h.launcher.Started()[0].Container.ID, launcher.Exited{Code: 137})
+			synctest.Wait()
+		})
+		h.invoke(invokeInput("fn", `{}`))
+		seen := map[ids.AccessKeyID]bool{}
+		for _, spec := range h.started() {
+			if key := spec.Credentials.AccessKeyID; seen[key] {
+				t.Errorf("two containers run on the credentials %s, want a session of the role for each", key)
+			} else {
+				seen[key] = true
+			}
+		}
+	})
+}
+
+// A start that fails used no credentials, so the next one takes those
+// minted for it: how often a start failed does not show in the seeded
+// identifiers. They are minted again only when the role has a new id.
+func TestEnvironmentCredentialsOfAFailedStartServeTheNext(t *testing.T) {
+	const recreated = "AROA3TXGELV7K3CH7MPNM"
+	run := func(failures int, id string) (key ids.AccessKeyID) {
+		runExec(t, pooltest.Echo, func(h *execHarness) {
+			h.createFunction("fn")
+			for range failures {
+				h.launcher.FailNextStart(errors.New("the test fails a start"))
+				h.invokeFails(invokeInput("fn", `{}`))
+			}
+			h.roles.set(func(r *iamRoles) { r.held[role] = id })
+			h.invoke(invokeInput("fn", `{}`))
+			if got := h.session(0).Role.ID; got != id {
+				t.Errorf("after %d failed starts the environment's role id = %q, want %q", failures, got, id)
+			}
+			key = h.started()[0].Credentials.AccessKeyID
+		})
+		return key
+	}
+	first := run(0, roleID)
+	if got := run(3, roleID); got != first {
+		t.Errorf("after three failed starts the access key is %s, want %s, the one of a first start that succeeds", got, first)
+	}
+	if got := run(3, recreated); got == first {
+		t.Errorf("the role was created again after the failed starts, but the environment runs on %s, minted before", got)
 	}
 }
 

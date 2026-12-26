@@ -277,9 +277,17 @@ type fakeImages struct {
 	built map[string]string // tag -> image ID
 	refs  []string
 	pulls []string
+	// during, when set, runs inside every request, before it answers.
+	during func()
 }
 
 func (f *fakeImages) EnsureImage(_ context.Context, image string, arch launcher.Architecture, _ func(docker.Progress)) (launcher.Image, error) {
+	f.mu.Lock()
+	during := f.during
+	f.mu.Unlock()
+	if during != nil {
+		during()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.refs = append(f.refs, image)
@@ -306,6 +314,13 @@ func (f *fakeImages) pulled() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.pulls)
+}
+
+// setDuring makes fn run inside every later request.
+func (f *fakeImages) setDuring(fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.during = fn
 }
 
 // build makes tag a local build with image ID id.

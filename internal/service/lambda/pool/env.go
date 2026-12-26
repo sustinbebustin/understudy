@@ -19,7 +19,8 @@ type Env struct {
 	// started with.
 	logStream string
 	state     EnvState
-	// leased: a caller holds the environment between Acquire and Release.
+	// leased: a caller holds the environment between Acquire or Reserve
+	// and Release.
 	leased bool
 	// drain, when set, is why the environment drains on release.
 	drain DrainReason
@@ -58,6 +59,21 @@ func (e *Env) State() EnvState {
 	e.pool.mu.Lock()
 	defer e.pool.mu.Unlock()
 	return e.state
+}
+
+// Reserve leases e again if it is idle, and reports whether it did. Unlike
+// Acquire it never starts another environment in e's place, so a caller
+// that keeps something per environment, such as its credentials, decides
+// what a replacement gets.
+func (e *Env) Reserve() bool {
+	p := e.pool
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, idle := e.state.(Idle); !idle {
+		return false
+	}
+	p.reserveLocked(e)
+	return true
 }
 
 // Invoke runs one invocation in the leased environment and returns its

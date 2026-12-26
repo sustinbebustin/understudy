@@ -63,8 +63,10 @@ type generations struct {
 // one invocation at a time, so the access key on a request a function
 // makes names the invocation (ARCHITECTURE.md 10).
 type slot struct {
-	id    identity.EnvID
-	fn    fnVersion
+	id identity.EnvID
+	fn fnVersion
+	// role is the execution role creds are a session of.
+	role  sessionRole
 	creds launcher.Credentials
 	// trees are the code store trees the slot's environments mount, held
 	// from mint to revocation: the extracted package (none for an overlay
@@ -77,8 +79,9 @@ type slot struct {
 	// retired slots belong to an older generation: their credentials are
 	// revoked once no invocation runs.
 	retired bool
-	// env is the pool environment the slot's last invocation ran in, and
-	// stream its log stream; a lease of another environment is a cold start.
+	// env is the pool environment started with creds, and stream its log
+	// stream; nil until a start succeeds. The lease that starts it is a cold
+	// start. The slot never gets another: a replacement is another slot.
 	env    *pool.Env
 	stream *logStream
 	// addr is the address byAddr holds the slot under, guarded by the
@@ -125,7 +128,7 @@ type leaseFor struct {
 
 // environments keeps the slots of every function version. Its lock is a
 // leaf lock apart from calls into the identity store, the code trees and
-// the pool (an environment's state), whose locks are leaves.
+// the pool (reserving an environment), whose locks are leaves.
 type environments struct {
 	identity *identity.Store
 	clock    *clock.Clock
@@ -147,25 +150,25 @@ func newEnvironments(store *identity.Store, clk *clock.Clock, trees *codeTrees) 
 	}
 }
 
-// leaseWarm takes a slot whose environment waits for an invocation, if v's
-// current generation is the one w asks for and has one, and returns that
-// generation's number. Without one, the caller reads the execution role
-// and calls lease.
-func (e *environments) leaseWarm(v fnVersion, w leaseFor) (*slot, uint64, bool) {
+// leaseWarm takes a slot whose environment waits for an invocation and
+// reserves the environment, if v's current generation is the one w asks
+// for and has one. Without one, the caller reads the execution role and
+// calls lease.
+func (e *environments) leaseWarm(v fnVersion, w leaseFor) (*slot, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	vs, ok := e.versions[v]
 	if !ok || !vs.serves(w) {
-		return nil, 0, false
+		return nil, false
 	}
-	s, ok := vs.takeWarm(w.cause)
-	return s, vs.gen.exec, ok
+	return vs.takeWarm(w.cause)
 }
 
 // lease takes a slot of v's current generation for an invocation: a warm
-// one, which may have come free since leaseWarm found none, or a new one
-// minted as a session of role. A code or overlay generation, trees or
-// incarnation other than the last one seen, or the first lease after a
+// one, its environment reserved, which may have come free since leaseWarm
+// found none, or one without an environment, for the caller to start, whose
+// credentials are a session of role. A code or overlay generation, trees
+// or incarnation other than the last one seen, or the first lease after a
 // drop, starts a new execution generation, whose number lease returns, and
 // retires the older slots. The incarnation tells a function deleted and
 // created again apart, whose generations start over.
@@ -185,14 +188,18 @@ func (e *environments) lease(v fnVersion, w leaseFor, role sessionRole) (*slot, 
 	if s, ok := vs.takeWarm(w.cause); ok {
 		return s, vs.gen.exec, nil
 	}
+	if s, ok := vs.takeUnstarted(role, w.cause); ok {
+		return s, vs.gen.exec, nil
+	}
 	s, err := e.mintLocked(v, role, vs.trees)
 	if err != nil {
 		return nil, 0, err
 	}
 	s.running = &w.cause
-	// The free slots are those whose environment is gone. They go after the
-	// new slot holds the generation's trees, which are then never given back
-	// only to be built again.
+	// The free slots are those whose environment is gone, or never started
+	// and whose role has another id by now. They go after the new slot holds
+	// the generation's trees, which are then never given back only to be
+	// built again.
 	vs.slots = append(slices.DeleteFunc(vs.slots, func(old *slot) bool {
 		if old.running != nil {
 			return false
@@ -204,16 +211,28 @@ func (e *environments) lease(v fnVersion, w leaseFor, role sessionRole) (*slot, 
 }
 
 // takeWarm takes a slot whose environment waits for an invocation, for the
-// one cause names. A free slot whose environment was removed (idle too
-// long, timed out, crashed) is none: the environment that replaces it is a
-// new session of the execution role, with credentials of its own. Callers
-// hold the environments' lock.
+// one cause names, and reserves the environment, so nothing removes it
+// before the invocation runs. A free slot whose environment was removed
+// (idle too long, timed out, crashed) is none: the environment that
+// replaces it is a new session of the execution role, with credentials of
+// its own. Callers hold the environments' lock.
 func (vs *versionSlots) takeWarm(cause ref.Cause) (*slot, bool) {
 	for _, s := range vs.slots {
-		if s.running != nil || s.env == nil {
-			continue
+		if s.running == nil && s.env != nil && s.env.Reserve() {
+			s.running = &cause
+			return s, true
 		}
-		if _, idle := s.env.State().(pool.Idle); idle {
+	}
+	return nil, false
+}
+
+// takeUnstarted takes a slot whose environment failed to start, so no
+// container ever had its credentials, if they are a session of role: a
+// retried start then draws no new ones from the seeded identifiers.
+// Callers hold the environments' lock.
+func (vs *versionSlots) takeUnstarted(role sessionRole, cause ref.Cause) (*slot, bool) {
+	for _, s := range vs.slots {
+		if s.running == nil && s.env == nil && s.role == role {
 			s.running = &cause
 			return s, true
 		}
@@ -368,7 +387,7 @@ func (e *environments) mintLocked(v fnVersion, role sessionRole, trees []treeKey
 	if tmp, ok := creds.Lifetime.(identity.Temporary); ok {
 		token = tmp.SessionToken
 	}
-	s := &slot{id: id, fn: v, trees: trees, creds: launcher.Credentials{AccessKeyID: creds.AccessKeyID, SecretAccessKey: creds.SecretAccessKey, SessionToken: token}}
+	s := &slot{id: id, fn: v, role: role, trees: trees, creds: launcher.Credentials{AccessKeyID: creds.AccessKeyID, SecretAccessKey: creds.SecretAccessKey, SessionToken: token}}
 	e.byID[id] = s
 	for _, t := range trees {
 		e.trees.hold(t)
