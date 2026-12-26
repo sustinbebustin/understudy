@@ -641,7 +641,9 @@ func (s *Service) completeWrite(req completeRequest, plan completion, obj *Objec
 		v := s.newVersion(b, completedSeq(b, u), u.Initiated, lockedAt(b, obj, u.Initiated))
 		released := b.Objects.add(req.key, v)
 		b.Uploads.remove(req.id)
-		s.commitObject(w, b, event{key: req.key, versionID: v.ID, change: notify.Created{Action: notify.CreatedCompleteMultipartUpload, Size: obj.Size, ETag: obj.ETag}})
+		s.commitObject(w, b, event{key: req.key, versionID: v.ID, change: notify.Created{
+			Action: notify.CreatedCompleteMultipartUpload, Size: obj.Size, ETag: obj.ETag, UploadID: req.id,
+		}})
 		return committed{version: v, reported: writtenVersion(b, v.ID)}, append(blobsOf(released), u.blobs()...), nil
 	}
 }

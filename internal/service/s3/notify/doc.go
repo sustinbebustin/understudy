@@ -3,8 +3,11 @@
 // the configurations an object change matches, and builds the record
 // (eventVersion 2.6, URL-encoded key, unquoted eTag, sequencer) and the
 // s3:TestEvent message as delivery requests under the S3Notification retry
-// policy (s3.md 13, lambda-events.md 6). The builders are pure; the s3
-// package stores the configuration and raises the deliveries.
+// policy (s3.md 13, lambda-events.md 6). For a configuration that enables
+// EventBridge it also builds the event S3 puts on the default bus, a
+// detail-type and a detail (EventBridge; s3.md 13.3). The builders are
+// pure; the s3 package stores the configuration, raises the deliveries
+// and sends the EventBridge events.
 //
 // Decisions the research leaves open:
 //
@@ -69,6 +72,11 @@
 //     marker's, which is the empty object's (recorded). Only a copy's record
 //     carries hasObjectAnnotation, false, after the sequencer (recorded).
 //   - Fan-out order is document order: topics, then queues, then functions.
-//     An EventBridgeConfiguration is stored and read back; nothing is sent to
-//     EventBridge.
+//   - The EventBridge event of a change is built for Created, Removed,
+//     Tagged and Retained changes, with the detail members in the order of
+//     AWS's examples and event-version 1.3 (aws-doc, no recording). What
+//     the examples do not show is inferred and listed on EventBridge: the
+//     tagging details, the key as stored, the record's sequencer form, a
+//     copy's has-object-annotation, a retain-until date's fraction and an
+//     anonymous caller's missing requester. The envelope is EventBridge's.
 package notify

@@ -4,6 +4,10 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Added
+
+- An S3 bucket whose notification configuration has an `EventBridgeConfiguration` puts its object events on the default EventBridge bus of the bucket owner's account, in the bucket's Region, where the configuration was stored and sent nothing: source `aws.s3`, the bucket's ARN in `resources`, and detail-types `Object Created` (`reason` `PutObject`, `CopyObject` or `CompleteMultipartUpload`), `Object Deleted` (`deletion-type` `Permanently Deleted` or `Delete Marker Created`), `Object Tags Added`, `Object Tags Deleted` and `Object Retention Updated`. Every change of the bucket is sent, whatever its key and whatever the bucket's queue, topic and function configurations select, and a refused request sends nothing. The event's `time` is the instant the change committed, the object's `LastModified`. No recording of these events exists: the envelope and details follow AWS's documentation, and what it does not show is inferred and listed as the eight `s3.eventbridge.*` fidelity switches. `Object Multipart Upload Part Created` and `Object Multipart Upload Aborted` are not sent, since their documented examples leave too much of their `object` to guess, and events start with the next object change where AWS takes about five minutes ([differences](docs/guide/differences.md#s3)).
+
 ### Changed
 
 - S3 `ListObjects`, `ListObjectsV2` and `ListObjectVersions` no longer collect and sort every key of the bucket for each page: a bucket keeps its keys in listing order, and a page reads on from its marker and passes over the keys under a common prefix. A page costs what it lists, so a ten-key page of a bucket of 100,000 keys takes what one of a bucket of 1,000 keys takes, where it took more than 100 times as long, and walking a bucket is linear in its keys, where a walk of 100,000 keys took about 14 times as long as it does now. The exception is the keys under a delete marker: a `ListObjects` or `ListObjectsV2` page still reads each one it passes, so in a versioned bucket of 100,000 keys that were all deleted a page takes what it took before. Buckets of a few thousand keys were never slow. What the listings answer is unchanged.
@@ -32,6 +36,7 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 - Parameter Store calls KMS as the caller for a SecureString on the default key `alias/aws/ssm`, as it does for a customer managed key, where it called KMS as itself. Under `--iam-enforce enforce` an explicit `Deny` of `kms:Encrypt` or `kms:Decrypt` on that key now refuses the call, and `iam usage` lists both actions; a caller still needs no `kms:` permission. That AWS applies such a deny on the default key is inferred.
 - Under `--iam-enforce enforce`, a KMS `DryRun` call the caller may not make answers `AccessDeniedException`, as AWS documents, where it answered `DryRunOperationException`.
 - S3 answers a request KMS denies the caller with 403 `AccessDenied` carrying KMS's message, as AWS recorded, where it answered 400 `AccessDeniedException`.
+- A CloudWatch alarm event or a Parameter Store Change event could be lost, with a warning, when two requests changed resources of the same service at the same moment: the request that was sending the service's events could send another request's event while that request still held its state lock, which the kernel refuses. An event now waits until its own request has finished its writes, and events still reach the default bus in the order of the changes. The warning for an event that EventBridge fails to take now gives the error's code or, for an internal failure, its cause, where it gave only the generic message.
 
 ## [0.2.1] - 2026-12-24
 
