@@ -148,9 +148,13 @@ func TestSnapshotHoldsTextThatIsNotUTF8(t *testing.T) {
 		}
 		return got.body
 	}
-	mustSFN("CreateStateMachine", "{\"name\":\"m\",\"roleArn\":\"arn:aws:iam::000000000000:role/r\","+
-		"\"definition\":\"{\\\"StartAt\\\":\\\"\xf2\\\",\\\"States\\\":{\\\"\xf2\\\":{\\\"Type\\\":\\\"Wait\\\",\\\"Seconds\\\":60,\\\"End\\\":true}}}\"}")
-	mustSFN("StartExecution", "{\"stateMachineArn\":\"arn:aws:states:us-east-1:000000000000:stateMachine:m\",\"name\":\"x\",\"input\":\"{\\\"v\\\":\\\"\xff\\\"}\"}")
+	// Each execution waits, over the load, in a state of this name.
+	waitsIn := map[string]string{"invalid-byte": "\xf2", "lone-surrogate": `\\ud800`}
+	for machine, state := range waitsIn {
+		mustSFN("CreateStateMachine", `{"name":"`+machine+`","roleArn":"arn:aws:iam::000000000000:role/r",`+
+			`"definition":"{\"StartAt\":\"`+state+`\",\"States\":{\"`+state+`\":{\"Type\":\"Wait\",\"Seconds\":60,\"End\":true}}}"}`)
+		mustSFN("StartExecution", `{"stateMachineArn":"arn:aws:states:us-east-1:000000000000:stateMachine:`+machine+`","name":"x","input":"{\"v\":\"`+"\xff"+`\"}"}`)
+	}
 	settleServer(t, c)
 
 	saveAndLoad(t, c)
@@ -165,8 +169,10 @@ func TestSnapshotHoldsTextThatIsNotUTF8(t *testing.T) {
 		t.Fatal(err)
 	}
 	settleServer(t, c)
-	if got := mustSFN("DescribeExecution", `{"executionArn":"arn:aws:states:us-east-1:000000000000:execution:m:x"}`); !strings.Contains(got, `"status":"SUCCEEDED"`) {
-		t.Errorf("the execution after the load is %s, want SUCCEEDED", got)
+	for machine := range waitsIn {
+		if got := mustSFN("DescribeExecution", `{"executionArn":"arn:aws:states:us-east-1:000000000000:execution:`+machine+`:x"}`); !strings.Contains(got, `"status":"SUCCEEDED"`) {
+			t.Errorf("the execution of %s after the load is %s, want SUCCEEDED", machine, got)
+		}
 	}
 	if _, err := c.Reset(t.Context(), admin.ResetRequest{}); err != nil {
 		t.Errorf("Reset = %v", err)

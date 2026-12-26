@@ -827,7 +827,7 @@ func generatedMachineRuns(t *rapid.T) {
 	script := rapid.SliceOfN(rapid.Byte(), 0, 6).Draw(t, "script")
 	whole := drive(t, def, input, script, false)
 	checkRun(t, def, in, whole)
-	checkReload(t, def, input, script, whole)
+	checkReload(t, def, in, input, script, whole)
 }
 
 // Every generated machine, loops, failing paths, retries, timeouts and

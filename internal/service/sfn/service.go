@@ -70,6 +70,8 @@ const (
 		"Every problem in a definition is reported in one message, as AWS joins them; wording for problems no recording covers is understudy's (ASL-01). " +
 		"A '.$' field of an object inside an array of a payload template is checked like one outside an array, with the same diagnostic at the template's location; " +
 		"AWS's diagnostic for it is unrecorded (ASL-21). " +
+		"A state name that is not UTF-8, or that escapes a lone surrogate, is accepted and reads with U+FFFD for each such byte, so two names that differ only there are duplicates; " +
+		"AWS's answer is unrecorded. " +
 		"loggingConfiguration and tracingConfiguration are validated, stored and echoed; no log events or traces are emitted. " +
 		"The role ARN is checked for syntax. AWS checks neither the role's existence nor its trust at create; understudy checks its trust " +
 		"policy under iam.enforce=enforce, with understudy's message (SFN-08)"

@@ -66,6 +66,12 @@ const (
 	seedNotUTF8 = `{"StartAt":"P","States":{"P":{"Type":"Parallel","Branches":[{"StartAt":"A","States":{"A":{"Type":"Pass",
 		"Parameters":{"r.$":"States.ArrayGetItem($.` + "\xf2" + `a, -1)"},"End":true}}}],
 		"Catch":[{"ErrorEquals":["States.ALL"],"Next":"C"}],"End":true},"C":{"Type":"Pass","End":true}}}`
+	// State names that are not UTF-8, as bytes and as escapes of lone
+	// surrogates, in every field that names a state.
+	seedNamesNotUTF8 = `{"StartAt":"\ud800","States":{"\ud800":{"Type":"Wait","Seconds":1,"Next":"` + "\xf2\xf2" + `"},
+		"` + "\xf2\xf2" + `":{"Type":"Choice","Choices":[{"Variable":"$.x","IsPresent":true,"Next":"\udc00b"}],"Default":"\udc00a"},
+		"\udc00a":{"Type":"Task","Resource":"` + functionArn + `","Catch":[{"ErrorEquals":["States.ALL"],"Next":"\udc00b"}],"Next":"\udc00b"},
+		"\udc00b":{"Type":"Wait","Seconds":1,"End":true}}}`
 )
 
 // extraSeed is one FuzzRun seed: a definition, an execution input and the
@@ -100,6 +106,8 @@ func extraSeeds() []extraSeed {
 		{seedStopped, `{"items":[]}`, []byte{0}},
 		{seedNotUTF8, `{}`, []byte{2, 1, 4, 3}},
 		{seedNotUTF8, "{\"\xf2a\":[\"\xff\"]}", nil},
+		{seedNamesNotUTF8, `{}`, []byte{1}},
+		{seedNamesNotUTF8, `{"x":1}`, nil},
 	}
 }
 
@@ -432,10 +440,12 @@ func checkRun(f fataler, def, in string, r run) {
 
 // checkReload fails unless driving def again, saving and loading the
 // execution on the way (drive), writes the history whole wrote (ADR 0009). A
-// run whose saves replaced text must only save and load.
-func checkReload(f fataler, def string, input document.Value, script []byte, whole run) {
+// run whose saves replaced text may take another way, but must still go as
+// every execution does (checkRun).
+func checkReload(f fataler, def, in string, input document.Value, script []byte, whole run) {
 	again := drive(f, def, input, script, true)
 	if again.replaced {
+		checkRun(f, def, in, again)
 		return
 	}
 	if got, want := fingerprint(again.d.history), fingerprint(whole.d.history); got != want {
@@ -472,7 +482,7 @@ func FuzzRun(f *testing.F) {
 		}
 		whole := drive(t, def, input, script, false)
 		checkRun(t, def, in, whole)
-		checkReload(t, def, input, script, whole)
+		checkReload(t, def, in, input, script, whole)
 	})
 }
 

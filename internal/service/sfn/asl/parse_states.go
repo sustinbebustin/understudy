@@ -198,10 +198,11 @@ func (p *parser) setMessage(f *draft, field string, m message) {
 // scope.
 func (p *parser) transition(v document.Value, field, at string, names map[string]bool) string {
 	s, ok := p.str(v, field, at)
-	if ok && !names[s] {
-		p.fail(codeMissingTarget, "Missing '"+field+"' target: "+s, at)
+	name := stateName(s)
+	if ok && !names[name] {
+		p.fail(codeMissingTarget, "Missing '"+field+"' target: "+name, at)
 	}
-	return s
+	return name
 }
 
 // exclusive reports a state that has more than one of fields, in AWS's
