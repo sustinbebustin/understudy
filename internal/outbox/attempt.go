@@ -137,7 +137,8 @@ type attempt struct {
 	e *engine
 	c *kernel.Call
 	// cell is the cell the entry was read from; once a reset or snapshot
-	// load retires it, the attempt's outcome is stale.
+	// load retires it, the attempt makes no further call (overtaken) and
+	// its outcome is stale (finish).
 	cell     *store.Cell[State]
 	scope    aws.Scope
 	entry    Entry
@@ -296,16 +297,46 @@ func (a *attempt) release() {
 	})
 }
 
-// run makes the attempt and returns how it ended; false when the kernel
-// stopped first, which leaves the delivery pending for the next Rearm.
+// overtaken reports whether the attempt's delivery is no longer its own to
+// make: the kernel stopped, which leaves the delivery pending for the next
+// Rearm, or a reset or snapshot load retired the cell the entry was read
+// from, which dropped the delivery or handed it to the loaded state for
+// Rearm to attempt afresh. Either way the attempt makes no further call:
+// its outcome would be discarded (finish), so a call would commit for a
+// delivery that is gone or will be made again.
 //
-// An attempt the stop finds still queued neither advises nor calls its
-// target: kernel.Invoke does not refuse a done context, so the call would
-// commit while its outcome is discarded, and the Rearm would deliver it
-// again. It journals only the fault hits onAttempt decided for it, whose
-// budgets are spent.
+// The answer does not hold across the call that follows: the call takes
+// the gate itself, so the gate cannot be held over it. The kernel therefore
+// asks again on the attempt's behalf (as, kernel.Target.Withdrawn): when a
+// request-phase latency rule's hold on the call ends, and at the write its
+// handler makes, under the gate, where no reset can come between the
+// answer and the write. What a reset cannot recall is a call doing its work
+// outside a write when the reset lands: a function a synchronous invoke
+// waits for, a POST to an HTTP endpoint.
+func (a *attempt) overtaken(ctx context.Context) bool {
+	return ctx.Err() != nil || a.retired()
+}
+
+// retired reports whether a reset or snapshot load retired the cell the
+// attempt's entry was read from. It reads Retired under the gate's shared
+// side, whose exclusive side Reset and Import retire cells under, so an
+// attempt that asks during a reset or load waits for it and sees the
+// retirement.
+func (a *attempt) retired() bool {
+	return store.Read(a.cell, func(*State) bool { return a.cell.Retired() })
+}
+
+// run makes the attempt and returns how it ended; false when the attempt
+// was overtaken first.
+//
+// An attempt overtaken while still queued neither advises nor calls its
+// target: kernel.Invoke refuses neither a done context nor a delivery a
+// reset dropped, so the call would commit while its outcome is discarded,
+// in a queue created after the reset or a second time after the Rearm. It
+// journals only the fault hits onAttempt decided for it, whose budgets are
+// spent.
 func (a *attempt) run(ctx context.Context) (journal.DeliveryOutcome, bool) {
-	if ctx.Err() != nil {
+	if a.overtaken(ctx) {
 		a.journalSpent(ctx, a.decision)
 		return nil, false
 	}
@@ -359,7 +390,8 @@ func rendered(req delivery.Request, attempt int) delivery.Target {
 }
 
 // end is the outcome of an attempt whose target call answered err, nil
-// when it delivered; false when the kernel stopped first.
+// when it delivered; false when the kernel stopped first, or a reset or
+// load overtook the attempt before its dead letter (overtaken).
 func (a *attempt) end(ctx context.Context, err *awserr.Error) (journal.DeliveryOutcome, bool) {
 	if ctx.Err() != nil {
 		return nil, false
@@ -426,7 +458,8 @@ func (a *attempt) permanent(ctx context.Context, f failure) (journal.DeliveryOut
 }
 
 // endHTTP is the outcome of an HTTPEndpoint attempt that ended as r; false
-// when the kernel stopped first. By the reading sns-http-delivery.md 6.1
+// when the kernel stopped first, or a reset or load overtook the attempt
+// before its dead letter (overtaken). By the reading sns-http-delivery.md 6.1
 // recommends and SNSH-05 recorded, 429, 5xx and a failed or timed-out
 // exchange are retried; any other answer delivers, 3xx and 4xx included.
 // 6.1 leaves UNVERIFIED whether a connection-level failure is retried
@@ -473,8 +506,9 @@ func (a *attempt) retry(ctx context.Context, f failure, ended clock.Instant) (jo
 // retry is scheduled from the end of the 15-second deadline it stands for
 // (3.1), as a real timeout's is under a running or scaled clock; on a
 // frozen clock that end is the due instant. decided is true when a rule
-// decided the attempt; ok is false when the kernel stopped during an
-// injected delay.
+// decided the attempt; ok is false when the attempt was overtaken during an
+// injected delay, which it waits out on its own goroutine, where a reset or
+// load does not find it.
 func (a *attempt) faults(ctx context.Context) (outcome journal.DeliveryOutcome, decided, ok bool) {
 	decision := a.decision
 	for {
@@ -492,7 +526,8 @@ func (a *attempt) faults(ctx context.Context) (outcome journal.DeliveryOutcome, 
 			return outcome, true, ok
 		case fault.Delay:
 			a.journal(ctx, journal.FaultInjected{Rule: d.Rule, Hit: d.Hit, Of: d.Of})
-			if !a.wait(ctx, d.Wall) {
+			a.wait(ctx, d.Wall)
+			if a.overtaken(ctx) {
 				a.journalSpent(ctx, d.Then)
 				return nil, false, false
 			}
@@ -527,11 +562,10 @@ func (a *attempt) journalSpent(ctx context.Context, decision fault.Decision) {
 }
 
 // wait holds the attempt for d of wall time, which a frozen clock cannot
-// stretch; false when the kernel stopped first.
-func (a *attempt) wait(ctx context.Context, d time.Duration) bool {
+// stretch, or until the kernel stops.
+func (a *attempt) wait(ctx context.Context, d time.Duration) {
 	clk := a.e.k.Clock()
 	<-clk.Until(ctx, clk.WallDeadline(clk.Wall().Add(d)))
-	return ctx.Err() == nil
 }
 
 // advise journals an Advisory when the target's stored resource policy
@@ -584,7 +618,11 @@ func (a *attempt) advise(ctx context.Context) {
 // EventBridge dead letter (iam-enforcement-surfaces.md 8.1), so its
 // aws:SourceAccount following the delivery's is inferred. A request-phase
 // latency on any of these calls, the dead letter's included, hands the
-// sequencer on (sequencer).
+// sequencer on (sequencer). Every call is withdrawn once a reset or load
+// has retired the attempt's cell (kernel.Target.Withdrawn): the kernel
+// asks when such a hold ends and again at the handler's write, under the
+// gate, so the target commits nothing for a delivery that is gone, and
+// the attempt records no outcome for the answer it gets (finish).
 func (a *attempt) as(scope aws.Scope) kernel.Target {
 	req := a.entry.Request
 	var as kernel.PrincipalMode = kernel.AsService{Name: servicePrincipal(req.Mechanism), Source: req.Source, SourceAccount: req.SourceAccount}
@@ -603,6 +641,8 @@ func (a *attempt) as(scope aws.Scope) kernel.Target {
 		At:        a.due,
 		Resume:    a.entry.Cause,
 		OnLatency: a.onLatency,
+		// The atomic flag, not retired: the kernel asks under the gate.
+		Withdrawn: a.cell.Retired,
 	}
 }
 
@@ -622,7 +662,10 @@ func (a *attempt) deadLetterAs(scope aws.Scope) kernel.Target {
 
 // deadLetter sends the delivery's dead letter to its dead-letter queue, or
 // drops it when it has none or the queue refuses it. f is how the last
-// attempt failed and end why it was not retried again.
+// attempt failed and end why it was not retried again. false when the
+// attempt was overtaken: its target call can have taken wall time, or
+// failed because a reset dropped the target, and a delivery that is gone
+// or reloaded sends no dead letter.
 func (a *attempt) deadLetter(ctx context.Context, f failure, end ending) (journal.DeliveryOutcome, bool) {
 	a.failure = f
 	why := end.reason(f)
@@ -637,6 +680,9 @@ func (a *attempt) deadLetter(ctx context.Context, f failure, end ending) (journa
 	m, msgErr := deadLetterOf(&a.entry, *dlq, f, end)
 	if msgErr != nil {
 		return journal.Dropped{Reason: fmt.Sprintf("%s; its dead letter for %s could not be written: %v", why, dlq, msgErr)}, true
+	}
+	if a.overtaken(ctx) {
+		return nil, false
 	}
 	sendErr := a.sendSQS(ctx, a.deadLetterAs(scope), m)
 	if ctx.Err() != nil {

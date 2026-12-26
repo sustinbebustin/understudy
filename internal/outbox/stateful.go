@@ -29,6 +29,12 @@ func (o *Outbox) Export() ([]store.Section, error) {
 // raises the Seq counter and the kernel's order counter past every loaded
 // entry's, so entries accepted after the load order after them. Rearm then
 // arms their attempts.
+//
+// A snapshot load calls it under the gate's exclusive side, where reading a
+// cell would wait on the gate the load itself holds (store.Gate), so the
+// loaded entries' numbers are read from the sections, not from the cells
+// they became. A cell Import does not replace holds only entries this
+// outbox numbered itself, which the counters are already past.
 func (o *Outbox) Import(ss []store.Section) error {
 	e := o.e.Load()
 	if e == nil {
@@ -37,14 +43,9 @@ func (o *Outbox) Import(ss []store.Section) error {
 	if err := e.cells.Import(store.ScopeKeys(), stateVersion, ss); err != nil {
 		return err
 	}
-	var last, lastOrder uint64
-	for _, scope := range e.cells.Keys(store.ScopeKeys()) {
-		cell, ok := e.cells.Lookup(scope)
-		if !ok {
-			continue
-		}
-		last = max(last, store.Read(cell, (*State).lastSeq))
-		lastOrder = max(lastOrder, store.Read(cell, (*State).lastOrder))
+	last, lastOrder, err := lastNumbers(ss)
+	if err != nil {
+		return err
 	}
 	e.k.RaiseOrder(lastOrder)
 	for {
@@ -55,8 +56,26 @@ func (o *Outbox) Import(ss []store.Section) error {
 	}
 }
 
+// lastNumbers returns the greatest Seq and the greatest Order of the
+// entries in ss, 0 for none. A failure is a bug in this package: the
+// sections decode as the Import before it just decoded them.
+func lastNumbers(ss []store.Section) (seq, order uint64, err error) {
+	c := codec()
+	for _, sec := range ss {
+		st := newState(aws.Scope{})
+		if err := c.Unmarshal(sec.Data, &st); err != nil {
+			return 0, 0, fmt.Errorf("outbox: section %q is loaded, but the Seq and Order of its deliveries could not be read, so deliveries accepted from now on may order before them: %w", sec.Path, err)
+		}
+		seq = max(seq, st.lastSeq())
+		order = max(order, st.lastOrder())
+	}
+	return seq, order, nil
+}
+
 // Reset drops the pending deliveries into the scopes rs covers. Their armed
-// attempts find nothing when they fire.
+// attempts find nothing when they fire, and their attempts already claimed,
+// queued on the sequencer or waiting out a delay, make no call
+// (attempt.overtaken).
 func (o *Outbox) Reset(rs kernel.ResetScope) {
 	if e := o.e.Load(); e != nil {
 		e.cells.Reset(func(k aws.Scope) bool { return !rs.Covers(k) })

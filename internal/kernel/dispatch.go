@@ -218,7 +218,10 @@ func (k *Kernel) pipeline(ctx context.Context, c *Call, d Decoded, bnd *binding,
 // rule answers the call; a latency rule holds the call for its wall time
 // and lets the rules after it decide. Evaluate decides every rule at once,
 // so the call's Target.OnLatency is signalled, before the first hold, only
-// once the call has drawn all its fault hits.
+// once the call has drawn all its fault hits. A hold the client left, or
+// one that ended on an internal call its caller withdrew meanwhile
+// (Target.Withdrawn), stops the call there: time passed during the hold, so
+// what the caller checked before the call may no longer be true.
 func (k *Kernel) before(ctx context.Context, c *Call, items int) (Result, *fault.Injection, bool) {
 	if k.faults == nil {
 		return nil, nil, false
@@ -235,7 +238,11 @@ func (k *Kernel) before(ctx context.Context, c *Call, items int) (Result, *fault
 				c.onLatency = nil
 				signal()
 			}
-			if err := k.wallDelay(ctx, d.Wall); err != nil {
+			err := k.wallDelay(ctx, d.Wall)
+			if err == nil && c.withdrawn != nil && c.withdrawn() {
+				err = withdrawal()
+			}
+			if err != nil {
 				k.journalSpent(ctx, c, d.Then)
 				return Failure{Err: err}, nil, true
 			}
@@ -246,9 +253,20 @@ func (k *Kernel) before(ctx context.Context, c *Call, items int) (Result, *fault
 	}
 }
 
+// withdrawal is the answer of an internal call whose caller withdrew it
+// (Target.Withdrawn), when a latency hold ended or at a Write:
+// RequestAborted, as for a client that left, in words the journal reader
+// can tell from that.
+func withdrawal() *awserr.Error {
+	err := awserr.RequestAborted()
+	err.Message = "The caller withdrew the call before it took effect."
+	return err
+}
+
 // journalSpent journals the hits of decision, the rules after a latency
-// hold the client left: Evaluate decided them with the latency rule, so
-// their budgets are spent although they never answer the call.
+// hold the client left or the caller withdrew the call during: Evaluate
+// decided them with the latency rule, so their budgets are spent although
+// they never answer the call.
 func (k *Kernel) journalSpent(ctx context.Context, c *Call, decision fault.Decision) {
 	for {
 		switch d := decision.(type) {

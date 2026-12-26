@@ -154,6 +154,26 @@
 // no second attempt. The claim is never saved; an entry a snapshot load
 // brings back is attempted afresh.
 //
+// A reset or snapshot load retires the cells it replaces, and an attempt
+// asks whether its cell was retired (attempt.overtaken) before it advises
+// or calls its target, after an injected delay, between the HeadBucket and
+// the PutObject of a Lambda record for S3, and before its dead letter. An
+// attempt still queued on the sequencer, or waiting out a delay, when the
+// reset lands therefore makes no call. It still journals the fault hits
+// decided for it, whose budgets are spent.
+//
+// That question and the call after it are two steps, because the call
+// takes the gate the reset holds, so the kernel asks again for the attempt
+// (kernel.Target.Withdrawn): when a request-phase latency rule's hold on
+// the call ends, and at the write the call's handler makes, under the
+// gate's shared side, where no reset can come between the answer and the
+// write. A call withdrawn at either point changes nothing. Nothing of a
+// dropped delivery is therefore committed to a resource created after the
+// reset, and a loaded delivery is sent by the attempt Rearm arms, not by
+// the stale one as well. What is not recalled is work already under way
+// outside a write when the reset lands: a function a synchronous invoke
+// waits for, a POST to an HTTP endpoint. Its outcome is discarded.
+//
 // An SNS-to-Lambda dead letter is the SQS notification envelope, which only
 // SNS can write: SNS builds it and hands it over as
 // delivery.Request.DLQMessage, and the outbox sends it as it is (sns.md

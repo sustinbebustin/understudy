@@ -583,7 +583,7 @@ func TestSNSHTTPSnapshotKeepsThePendingRetry(t *testing.T) {
 	})
 	ok := answeringHook(http.StatusOK)
 	runHTTP(t, ok, func(k *kerneltest.K, o *outbox.Outbox) {
-		if err := o.Import(sections); err != nil {
+		if err := load(k, o, sections); err != nil {
 			k.Fatal(err)
 		}
 		o.Rearm(k.Clock.Now())
