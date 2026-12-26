@@ -3,6 +3,7 @@ package clock
 import (
 	"cmp"
 	"slices"
+	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -42,6 +43,15 @@ func TestSchedulerFiresInDueThenArmOrder(t *testing.T) {
 
 		if timers.Len() != len(model) {
 			t.Fatalf("Len = %d, model has %d", timers.Len(), len(model))
+		}
+		now, due := time.Duration(rapid.IntRange(-1, 11).Draw(t, "now"))*time.Second, 0
+		for _, m := range model {
+			if m.due <= now {
+				due++
+			}
+		}
+		if n, _ := timers.DueOrFiring(epoch.Add(now)); n != due {
+			t.Fatalf("DueOrFiring(%v) = %d, model has %d due", now, n, due)
 		}
 		want := make([]TimerKey, 0, len(model))
 		for k := range model {
@@ -174,6 +184,23 @@ func TestDueOrFiringSignalsDisarmAndClear(t *testing.T) {
 			t.Errorf("after %s: DueOrFiring = %d, want 0", name, n)
 		}
 		timers.Clear()
+	}
+}
+
+// TestDueOrFiringReadsOnlyDueTimers checks the cost of a count: Settle takes
+// one after every piece of work that ends, so a count that read every armed
+// timer, such as the retention timer of each message of a deep queue, would
+// make a burst's settling quadratic. The timers below the first that is not
+// due are taken out of the heap, so reading one panics.
+func TestDueOrFiringReadsOnlyDueTimers(t *testing.T) {
+	timers := NewScheduler(func(TimerKey, Instant) {})
+	timers.Arm(TimerKey{Kind: "k", ID: "due"}, epoch)
+	for i := range 100 {
+		timers.Arm(TimerKey{Kind: "k", ID: strconv.Itoa(i)}, epoch.Add(time.Hour))
+	}
+	clear(timers.heap[3:])
+	if n, _ := timers.DueOrFiring(epoch); n != 1 {
+		t.Errorf("DueOrFiring = %d, want 1", n)
 	}
 }
 
