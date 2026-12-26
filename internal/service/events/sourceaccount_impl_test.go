@@ -7,6 +7,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/delivery"
 	"github.com/sustinbebustin/understudy/internal/evidence"
+	"github.com/sustinbebustin/understudy/internal/ids"
 	"github.com/sustinbebustin/understudy/internal/service/events/envelope"
 )
 
@@ -17,7 +18,9 @@ import (
 // events.delivery.source-account-sqs, aws-recorded, IAM-ENF-22), although
 // the EventBridge troubleshooting page says a SourceAccount setting
 // prevents EventBridge from invoking a function. A topic follows the queue
-// (inferred).
+// (inferred). A state machine has no resource policy to read the key: the
+// target's role session starts it (8.4), and only its dead letter carries
+// the account (outbox).
 func TestADeliverySendsTheSourceAccountItsTargetGets(t *testing.T) {
 	t.Parallel()
 	scope := aws.Scope{Partition: aws.PartitionAWS(), Account: aws.DefaultAccount(), Region: aws.DefaultRegion()}
@@ -29,13 +32,14 @@ func TestADeliverySendsTheSourceAccountItsTargetGets(t *testing.T) {
 		{"arn:aws:lambda:us-east-1:000000000000:function:worker", scope.Account},
 		{"arn:aws:sqs:us-east-1:000000000000:queue", scope.Account},
 		{"arn:aws:sns:us-east-1:000000000000:topic", scope.Account},
+		{"arn:aws:states:us-east-1:000000000000:stateMachine:flow", aws.AccountID{}},
 	}
 	for _, c := range cases {
 		dt, ok := targetOf(scope, c.target)
 		if !ok {
 			t.Fatalf("targetOf(%s) names no delivery target", c.target)
 		}
-		var f fanOut
+		f := fanOut{mint: func(ids.Kind) string { return "own" }}
 		f.send(rule, &Target{ID: "t", ARN: c.target, Input: ConstantInput{JSON: "{}"}}, dt, envelope.Event{}, clock.Instant{})
 		if len(f.requests) != 1 {
 			t.Fatalf("send to %s queued %d deliveries (skipped %+v), want 1", c.target, len(f.requests), f.skipped)

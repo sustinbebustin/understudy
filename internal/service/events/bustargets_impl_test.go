@@ -161,8 +161,8 @@ func TestPutTargetsRefusesEventBridgeARNsThatAreNoBus(t *testing.T) {
 			"arn:aws-cn:events:cn-north-1:000000000000:event-bus/orders",
 		} {
 			out := must(h, eventbridgeapi.OpPutTargets, &eventbridgeapi.PutTargetsInput{Rule: "fwd", Targets: []eventbridgeapi.Target{{Id: "bus", Arn: arn}}})
-			want := "understudy delivers EventBridge targets to Lambda functions, SQS queues and SNS topics in the rule's region (us-east-1) " +
-				"and to event buses in any region, in an account it serves, and " + arn + " is none of them; the target was not added. " +
+			want := "understudy delivers EventBridge targets to Lambda functions, SQS queues and SNS topics in the rule's region (us-east-1), " +
+				"to Step Functions state machines in the rule's account and region and to event buses in any region, in an account it serves, and " + arn + " is none of them; the target was not added. " +
 				"Run 'understudy coverage --service eventbridge' for what is supported."
 			if out.FailedEntryCount != 1 || deref(out.FailedEntries[0].ErrorCode) != "NotImplemented" || deref(out.FailedEntries[0].ErrorMessage) != want {
 				t.Errorf("PutTargets %s = %+v, want NotImplemented %q", arn, out, want)

@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/eventbridge/types"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
+	"github.com/aws/aws-sdk-go-v2/service/sfn"
 	sqstypes "github.com/aws/aws-sdk-go-v2/service/sqs/types"
 )
 
@@ -547,6 +548,60 @@ func TestEventBridgeSchedule(t *testing.T) {
 	}
 	if !strings.HasSuffix(ev.Time, "Z") || strings.Contains(ev.Time, ".") {
 		t.Errorf("scheduled event time %q, want whole-second UTC RFC 3339", ev.Time)
+	}
+}
+
+// A rule's state machine target starts one execution per matched event as
+// the target's RoleArn: named <event id>_<uuid-shaped id>, its input the
+// whole event (recorded, testdata/parity/sfn/SFN-09/04-list.json and
+// 05-describe.json; stepfunctions-api.md 10.1). Without a RoleArn the call
+// is refused (testdata/parity/events/SFN-09/01-target-without-role.json).
+func TestEventBridgeStateMachineTarget(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	states := sfn.NewFromConfig(awsCfg)
+	machine := createMachine(t, states, name(t, "eb-flow"), `{"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}}`, statesRole(t))
+	roleName := name(t, "eb-start")
+	role := createRole(t, roleName, eventsTrustPolicy).Arn
+	iamClient := iam.NewFromConfig(awsCfg)
+	// The role may start the machine's executions
+	// (iam-enforcement-surfaces.md 8.4).
+	_, err := iamClient.PutRolePolicy(ctx, &iam.PutRolePolicyInput{
+		RoleName: aws.String(roleName), PolicyName: aws.String("start"),
+		PolicyDocument: aws.String(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"states:StartExecution","Resource":"` + machine + `"}]}`),
+	})
+	ok(t, err, "PutRolePolicy on "+roleName)
+	t.Cleanup(func() {
+		_, _ = iamClient.DeleteRolePolicy(context.Background(), &iam.DeleteRolePolicyInput{RoleName: aws.String(roleName), PolicyName: aws.String("start")})
+	})
+
+	source, rule := "conformance."+name(t, "app"), name(t, "eb-start")
+	putRule(t, &eventbridge.PutRuleInput{Name: aws.String(rule), EventPattern: aws.String(`{"source":["` + source + `"]}`)})
+	client := eventbridge.NewFromConfig(awsCfg)
+	_, err = client.PutTargets(ctx, &eventbridge.PutTargetsInput{Rule: aws.String(rule), Targets: []types.Target{{Id: aws.String("sfn"), Arn: aws.String(machine)}}})
+	apiErr(t, err, "PutTargets of a state machine without RoleArn", "ValidationException")
+	wantMessage(t, err, "PutTargets of a state machine without RoleArn", "RoleArn is required for target "+machine+".")
+	putTargets(t, rule, types.Target{Id: aws.String("sfn"), Arn: aws.String(machine), RoleArn: role})
+
+	put, err := client.PutEvents(ctx, &eventbridge.PutEventsInput{Entries: []types.PutEventsRequestEntry{
+		{Source: aws.String(source), DetailType: aws.String("Order Placed"), Detail: aws.String(`{"k":"v"}`)},
+	}})
+	ok(t, err, "PutEvents")
+	settleEmulator(t)
+	listed, err := states.ListExecutions(ctx, &sfn.ListExecutionsInput{StateMachineArn: aws.String(machine)})
+	ok(t, err, "ListExecutions")
+	if len(listed.Executions) != 1 {
+		t.Fatalf("%d executions, want one for the event", len(listed.Executions))
+	}
+	id := aws.ToString(put.Entries[0].EventId)
+	if got := aws.ToString(listed.Executions[0].Name); !strings.HasPrefix(got, id+"_") || len(got) != 73 {
+		t.Errorf("execution name = %q, want %s_<uuid-shaped id>, 73 characters", got, id)
+	}
+	var ev ebEvent
+	input := aws.ToString(describeExecution(t, states, aws.ToString(listed.Executions[0].ExecutionArn)).Input)
+	ok(t, json.Unmarshal([]byte(input), &ev), "decoding the execution's input")
+	if ev.ID != id || ev.Source != source || ev.DetailType != "Order Placed" || ev.Region != region() || string(ev.Detail) != `{"k":"v"}` {
+		t.Errorf("execution input = %s, want the event %s", input, id)
 	}
 }
 

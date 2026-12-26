@@ -309,8 +309,8 @@ type envelope struct {
 	Detail     json.RawMessage `json:"detail"`
 }
 
-// body returns what a delivery sends: an SQS body, a Lambda event or an SNS
-// message.
+// body returns what a delivery sends: an SQS body, a Lambda event, an SNS
+// message or an execution's input.
 func body(t *testing.T, d kernel.Delivery) string {
 	t.Helper()
 	switch target := d.Request.Target.(type) {
@@ -320,7 +320,9 @@ func body(t *testing.T, d kernel.Delivery) string {
 		return string(target.Event)
 	case delivery.SNSTopic:
 		return target.Message
-	case delivery.EventBus, delivery.S3Object, delivery.HTTPEndpoint, delivery.StateMachine:
+	case delivery.StateMachine:
+		return target.Input
+	case delivery.EventBus, delivery.S3Object, delivery.HTTPEndpoint:
 	}
 	t.Fatalf("delivery target %T", d.Request.Target)
 	return ""
@@ -348,7 +350,9 @@ func targetARNs(ds []kernel.Delivery) []string {
 			out[i] = target.ARN.String()
 		case delivery.EventBus:
 			out[i] = target.ARN.String()
-		case delivery.S3Object, delivery.HTTPEndpoint, delivery.StateMachine:
+		case delivery.StateMachine:
+			out[i] = target.ARN.String()
+		case delivery.S3Object, delivery.HTTPEndpoint:
 			// No rule target names one; the empty ARN fails the comparison.
 		}
 	}

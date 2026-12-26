@@ -168,6 +168,22 @@ func detailIntegerRange() fidelity.Switch[string] {
 	}
 }
 
+// executionName is the name EventBridge gives the execution a rule starts
+// of a state machine target (stateMachineTarget.receiver). The form is
+// recorded for a PutEvents event; a scheduled event's execution takes the
+// same one, which is inferred.
+func executionName() fidelity.Switch[string] {
+	return fidelity.Switch[string]{
+		Name:    "sfn.events.target-execution-name",
+		Value:   executionNameForm,
+		Label:   evidence.AWSRecorded,
+		Ref:     "docs/research/stepfunctions-api.md#101-eventbridge-targets",
+		Record:  "SFN-09",
+		Ops:     []string{"eventbridge.PutEvents"},
+		Settles: fidelity.NoScenario{Reason: "recorded in sfn/SFN-09 (04-list, 2026-11-03); the replayer does not observe deliveries"},
+	}
+}
+
 // Switches lists the service's fidelity switches: its own, the status of a
 // denial and its deliveries under enforcement (iam-enforcement-surfaces.md
 // 12.8), and those of its Event Ruler profile, with the label, operations
@@ -176,8 +192,8 @@ func (s *Service) Switches() []fidelity.Entry {
 	profile := ruler.Switches(s.profile)
 	table := rulerSwitches()
 	buses := busSwitches()
-	out := make([]fidelity.Entry, 0, 8+len(buses)+len(profile))
-	out = append(out, rateRestart().Entry(), unmatchedInputPath().Entry(), detailIntegerRange().Entry(),
+	out := make([]fidelity.Entry, 0, 9+len(buses)+len(profile))
+	out = append(out, rateRestart().Entry(), unmatchedInputPath().Entry(), detailIntegerRange().Entry(), executionName().Entry(),
 		authz.RecordedSwitch("events.denial.status", "AccessDeniedException 400", "3.2", "IAM-ENF-08", authz.SessionUnreplayed, s.k.Bindings().AuthorizedOps(eventbridgeapi.Service())))
 	out = append(out, deliverySwitches()...)
 	for _, sw := range buses {

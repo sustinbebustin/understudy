@@ -41,6 +41,7 @@ var mechanismNames = []struct {
 	{delivery.SchedulerToEvents, "scheduler-to-events"},
 	{delivery.SchedulerToSNS, "scheduler-to-sns"},
 	{delivery.SchedulerToStates, "scheduler-to-states"},
+	{delivery.EventsToStates, "events-to-states"},
 }
 
 func TestMechanismWireNamesAreStable(t *testing.T) {

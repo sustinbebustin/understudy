@@ -582,8 +582,10 @@ func (a *attempt) wait(ctx context.Context, d time.Duration) {
 // destination's resource policy must grant the role as well
 // (iam-evaluation.md 2.4). A Scheduler delivery (req.As) runs as a session
 // of the schedule's execution role too, which needs no grant in the
-// target's resource policy (scheduler.md 1 item 1, 14.4.4). Under
-// iam.enforce the attempt's calls are decided as the principal as() names:
+// target's resource policy (scheduler.md 1 item 1, 14.4.4), and so does an
+// events-to-states delivery, whose state machine has no resource policy.
+// Under iam.enforce the attempt's calls are decided as the principal as()
+// names:
 // an event bus target with a RoleArn as a session of that role
 // (iam-enforcement-surfaces.md 8.4), one without as events.amazonaws.com
 // against the receiving bus's policy.
@@ -610,19 +612,17 @@ func (a *attempt) advise(ctx context.Context) {
 // as is how every call of the attempt runs: in scope, as the delivering
 // service on behalf of the source, with the aws:SourceAccount the request
 // says it sends, as the function's execution role for a Lambda delivery
-// (lambda-destinations-layers.md 2.5, 11.3.2), or as the session of the
-// schedule's execution role a Scheduler delivery names in Request.As
-// (scheduler.md 14.4.4), admitted at the due instant
+// (lambda-destinations-layers.md 2.5, 11.3.2), or as the role session
+// Request.As names, a schedule's execution role (scheduler.md 14.4.4) or an
+// EventBridge target's RoleArn (asTargetRole), admitted at the due instant
 // and caused by the source call, like the attempt's Delivery event. A dead
-// letter is sent the same way: AWS documents only aws:SourceArn for an
-// EventBridge dead letter (iam-enforcement-surfaces.md 8.1), so its
-// aws:SourceAccount following the delivery's is inferred. A request-phase
-// latency on any of these calls, the dead letter's included, hands the
-// sequencer on (sequencer). Every call is withdrawn once a reset or load
-// has retired the attempt's cell (kernel.Target.Withdrawn): the kernel
-// asks when such a hold ends and again at the handler's write, under the
-// gate, so the target commits nothing for a delivery that is gone, and
-// the attempt records no outcome for the answer it gets (finish).
+// letter is sent as deadLetterAs says. A request-phase latency on any of
+// these calls, the dead letter's included, hands the sequencer on
+// (sequencer). Every call is withdrawn once a reset or load has retired the
+// attempt's cell (kernel.Target.Withdrawn): the kernel asks when such a hold
+// ends and again at the handler's write, under the gate, so the target
+// commits nothing for a delivery that is gone, and the attempt records no
+// outcome for the answer it gets (finish).
 func (a *attempt) as(scope aws.Scope) kernel.Target {
 	req := a.entry.Request
 	var as kernel.PrincipalMode = kernel.AsService{Name: servicePrincipal(req.Mechanism), Source: req.Source, SourceAccount: req.SourceAccount}
@@ -647,15 +647,20 @@ func (a *attempt) as(scope aws.Scope) kernel.Target {
 }
 
 // deadLetterAs is how the delivery's dead letter is sent: as every call of
-// the attempt (as), except that an event bus target's dead letter is sent
+// the attempt (as), except that an EventBridge target's dead letter is sent
 // as events.amazonaws.com even when the delivery runs as its RoleArn: the
 // queue's policy grants EventBridge, not the role (eb-rule-dlq.html;
-// iam-enforcement-surfaces.md 8.1). A Scheduler dead letter is sent as the
-// execution role (scheduler.md 14.4.4).
+// iam-enforcement-surfaces.md 8.1). It then carries the rule's account as
+// aws:SourceAccount, which the delivery to the target does not, so one queue
+// policy admits the dead letters of all of a rule's targets. That an
+// EventBridge dead letter carries the key is inferred from its deliveries to
+// queues (events.delivery.source-account-sqs): the page names only
+// aws:SourceArn. A Scheduler dead letter is sent as the execution role
+// (scheduler.md 14.4.4).
 func (a *attempt) deadLetterAs(scope aws.Scope) kernel.Target {
 	t := a.as(scope)
-	if a.entry.Request.Mechanism == delivery.EventsToEvents {
-		t.As = kernel.AsService{Name: servicePrincipal(delivery.EventsToEvents), Source: a.entry.Request.Source, SourceAccount: a.entry.Request.SourceAccount}
+	if req := a.entry.Request; asTargetRole(req.Mechanism) {
+		t.As = kernel.AsService{Name: servicePrincipal(req.Mechanism), Source: req.Source, SourceAccount: accountOf(req.Source)}
 	}
 	return t
 }
@@ -787,8 +792,8 @@ func servicePrincipal(m delivery.Mechanism) string {
 		return "sns.amazonaws.com"
 	case delivery.S3ToSQS, delivery.S3ToSNS, delivery.S3ToLambda:
 		return "s3.amazonaws.com"
-	case delivery.EventsToLambda, delivery.EventsToSQS, delivery.EventsToSNS, delivery.EventsToEvents:
-		return "events.amazonaws.com"
+	case delivery.EventsToLambda, delivery.EventsToSQS, delivery.EventsToSNS, delivery.EventsToEvents, delivery.EventsToStates:
+		return eventsPrincipal
 	case delivery.CloudWatchToSNS:
 		// The topic policy grants cloudwatch.amazonaws.com SNS:Publish
 		// (cloudwatch-alarms.md 5.3).
