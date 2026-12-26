@@ -238,6 +238,30 @@ func TestParseAcceptsInvocationTypes(t *testing.T) {
 	}
 }
 
+// A lambda:invoke InvocationType written with no ".$" field in it is
+// refused at create unless it is RequestResponse or Event, whatever its
+// JSON type: nothing in it is left to run time (SFN-13). The refusal and
+// its wording are understudy's.
+func TestParseRefusesLiteralInvocationTypes(t *testing.T) {
+	for _, written := range []string{
+		`"DryRun"`,
+		`5`,
+		`["Event"]`,
+		`{"a":1}`,
+		`[{"a":1}]`,
+		`[[{"a":1}],"Event"]`,
+		`{"a":[{"b":null}]}`,
+	} {
+		t.Run(written, func(t *testing.T) {
+			def := `{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"FunctionName":"` +
+				functionArn + `","InvocationType":` + written + `},"End":true}}}`
+			wantRefused(t, def, allFeatures, asl.CodeUnsupported,
+				unsupportedPrefix+"lambda:invoke with InvocationType "+written+"; only RequestResponse and Event are. "+unsupportedSuffix,
+				"/States/T/Parameters")
+		})
+	}
+}
+
 // Each feature's constructs are accepted with the feature and refused with
 // UNSUPPORTED_BY_UNDERSTUDY without it, so a construct is accepted only
 // once its runtime has landed.

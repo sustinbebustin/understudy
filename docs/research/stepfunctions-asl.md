@@ -166,6 +166,14 @@ Pass uses `InputPath`, `Parameters` (or `Result`), `ResultPath`, `OutputPath`. C
 
 A payload template (`Parameters`, `ResultSelector`, `ItemSelector`, and JSONPath `Assign`) is a JSON object processed recursively; a field whose name ends in `.$` is renamed without the suffix and its value is a Path (`$...`, applied to the template's input), a context Path (`$$...`, applied to the context object), a variable reference (`$name...`), or an intrinsic function ([Spec] [spec#payload-template](https://states-language.net/spec.html#payload-template); [D] [dg/workflow-variables](https://docs.aws.amazon.com/step-functions/latest/dg/workflow-variables.html)). After renaming, field names must be unique ([Spec] same). Values without `.$` are copied literally even when they look like paths (`"not-evaluated": "$customerName"` stays a string, [D] [dg/transforming-data](https://docs.aws.amazon.com/step-functions/latest/dg/transforming-data.html)).
 
+"Recursively" goes through arrays: a `.$` field of an object that is an array element is evaluated, at any depth. No exchange records it (no recorded definition, LocalStack's or understudy's, has a `.$` key inside an array of a template); the sources are:
+
+- [Spec] "If any field within the Payload Template (however deeply nested) has a name ending with the characters ".$", its value is transformed according to the following rules and the field is renamed to strip the ".$" suffix" ([spec#payload-template](https://states-language.net/spec.html#payload-template)).
+- [D] `dg/connect-ecs` as archived on 2023-11-18 ([web.archive.org](https://web.archive.org/web/20231118134812/https://docs.aws.amazon.com/step-functions/latest/dg/connect-ecs.html); the live page now shows JSONata): `"Overrides": {"ContainerOverrides": [{"Name": "container-name", "Command.$": "$.commands"}]}`, followed by "The `"Command.$": "$.commands"` line in `ContainerOverrides` passes the commands from the state input to the container"; its task-token example has a context path two arrays down, `"ContainerOverrides":[{"Name":"container-name","Environment":[{"Name":"TASK_TOKEN_ENV_VARIABLE","Value.$":"$$.Task.Token"}]}]`.
+- [C] AWS CDK renders such templates (`aws-cdk` main, `packages/aws-cdk-lib/aws-stepfunctions/lib/private/json-path.ts`, `resolveArray`, retrieved 2026-12-24): an object in an array is rendered as a template object and an array in an array recursively, while a path as an array element is refused, `Cannot use JsonPath fields in an array, they must be used in objects`, because "there is no key to append a '.$' to". So a string element such as `"$.x"` is a literal.
+
+UNVERIFIED: the diagnostic (message and location) for a `.$` field inside an array whose value is no path or intrinsic call, and the cause when its path selects nothing (ASL-21). understudy gives those of the same field outside an array (3.5, 4.6), at the template's location.
+
 Key order of the produced object is not the template order in every recording:
 
 - template `{"FunctionName.$", "Payload": {"ThisContextObject.$", "ThisState.$"}}` produced `{"Payload": {"ThisContextObject", "ThisState"}, "FunctionName"}` (localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L10406-L10440 [R 2023-10-24]; template `templates/scenarios/statemachines/lambda_service_invoke_with_retry_extended_input.json5`);
@@ -541,6 +549,7 @@ From terraform-provider-aws v6.68.0 sfn/state_machine.go:
 | `sfn.choice.missing-variable` | `States.Runtime` | aws-recorded (ASL-08, 2026-11-03) | 6.4 | ASL-08 | switch |
 | `sfn.choice.no-match` | `States.Runtime`, terminal | aws-recorded (ASL-08, 2026-11-03) | 6.4 | ASL-08 | switch |
 | `sfn.payload.key-order` | template order | differs from AWS: a hash-like order (ASL-02, 2026-11-03) | 4.3 | ASL-02 | coverage note (GetExecutionHistory, ASL-02) |
+| `sfn.payload.array-field-errors` | the diagnostic and the missing-path cause of the same `.$` field outside an array, at the template's location | inferred; that the field is evaluated is aws-doc | 4.3 | ASL-21 | coverage notes (CreateStateMachine, ValidateStateMachineDefinition, StartExecution, ASL-21) |
 | `sfn.history.concurrent-order` | branch or item index first, then step, for steps due at the same instant | aws-recorded for the runs of ASL-13 (2026-11-03) | 9.1, 11.2 | ASL-13 | coverage note (GetExecutionHistory, ASL-13) |
 | `sfn.intrinsic.format-container` | Java `Map.toString`/`List.toString`; decimals as Java's `Double.toString` | third-party-recorded; numbers aws-recorded (ASL-06, 2026-11-03) | 5.2 | ASL-06 | implemented as recorded |
 | `sfn.intrinsic.integer-rounding` | half up, `floor(x + 0.5)` | third-party-recorded | 5.3 | ASL-06 (other functions) | implemented as documented |
@@ -933,6 +942,22 @@ aws iam delete-role --role-name "$P-asl20-fn"
 ```
 
 Expected, read from `01-history.http` per iteration index: the events each sibling gets after item 0's `FailStateEntered` (for item 1 a `TaskStateAborted` or nothing after `TaskStarted`, for item 2 the same after `ActivityScheduled`, for item 3 `ParallelStateAborted` and the inner `WaitStateAborted`, for item 4 `MapStateAborted` and its iterations' `MapIterationAborted` and `WaitStateAborted`), in what order, and which event each points at; and from `02-function-log`, whether the Lambda call still ran to `end` (9.1: running Lambda functions are not stopped). The answers mark the Map sibling line of 9.1 recorded for Task and nested siblings; until then understudy's abort of those siblings is inferred from the Wait case.
+
+**ASL-21. `.$` fields in objects inside arrays of a payload template** (settles 4.3 for arrays, `sfn.payload.array-field-errors`). USD 0.00, 5 minutes, no resources beyond the machines.
+
+```sh
+asl_validate ASL-21/01-invalid-in-array '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{"list":[{"Value.$":"not a path"}]},"End":true}}}'
+asl_validate ASL-21/02-invalid-nested '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{"list":[1,[{"x.$":"nope"}]]},"End":true}}}'
+asl_validate ASL-21/03-duplicate-in-array '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{"list":[{"a":1,"a.$":"$.b"}]},"End":true}}}'
+asl_validate ASL-21/04-string-element '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{"list":["not a path","States.Format("]},"End":true}}}'
+asl_create ASL-21/05-create tplarr '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{"top.$":"$.foo","list":[{"Name":"FOO","Value.$":"$.foo","ctx.$":"$$.State.Name","fn.$":"States.Format('"'"'<{}>'"'"', $.foo)"},"$.foo",["$.foo",{"x.$":"$.foo"}]]},"End":true}}}'
+asl_run ASL-21/06-run tplarr '{"foo":"bar"}'
+asl_create ASL-21/07-create-missing tplmiss '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{"list":[{"v.$":"$.nope"}]},"End":true}}}'
+asl_run ASL-21/08-missing tplmiss '{"a":1}'
+asl_rm tplarr tplmiss
+```
+
+Expected: `06-run-describe` output `{"top":"bar","list":[{"Name":"FOO","Value":"bar","ctx":"A","fn":"<bar>"},"$.foo",["$.foo",{"x":"bar"}]]}`, member order aside (4.3), which marks the array paragraph of 4.3 recorded; from `01` to `03` the code, message and location of each diagnostic, and from `04` whether a string element is left unchecked (`OK`); from `08-missing` the error name and the cause's text. A difference from understudy's reuse of the texts of 3.5 and 4.6 is a finding.
 
 ### 16.3 Teardown for the session
 
