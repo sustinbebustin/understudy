@@ -1,10 +1,14 @@
 package ses_test
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/sustinbebustin/understudy/internal/api/sesapi"
 	"github.com/sustinbebustin/understudy/internal/api/sesv2api"
@@ -53,6 +57,71 @@ func TestRecordedV2IdentityTexts(t *testing.T) {
 		_, err = call(h, sesv2api.OpCreateEmailIdentity, &sesv2api.CreateEmailIdentityInput{EmailIdentity: "us1103-dup@example.com"})
 		wantErr(h, err, sesv2api.IdentityAlreadyExistsException(), "Email identity us1103-dup@example.com already exist.")
 	})
+}
+
+// SES-12 step 03 and SES-13 steps 01 to 03, in the Region that recorded
+// them: the v2 create of an address has no DKIM block, that of a domain
+// reads NOT_STARTED where GetEmailIdentity reads PENDING, and
+// GetEmailIdentity of either has the MAIL FROM default, an empty Policies
+// and a VerificationInfo that holds nothing (ses.md 5.4). understudy leaves out the members AWS sends as null, so an
+// empty string in one of their places fails too.
+func TestRecordedV2IdentityBodies(t *testing.T) {
+	const addressCreated = `{"DkimAttributes":null,"IdentityType":"EMAIL_ADDRESS","VerifiedForSendingStatus":false}`
+	const address = `{"ConfigurationSetName":null,"DkimAttributes":{"CurrentSigningKeyLength":null,"LastKeyGenerationTimestamp":null,"NextSigningKeyLength":"RSA_1024_BIT","SigningAttributesOrigin":"AWS_SES","SigningEnabled":false,"SigningHostedZone":null,"Status":"NOT_STARTED","Tokens":null},"FeedbackForwardingStatus":true,"IdentityType":"EMAIL_ADDRESS","MailFromAttributes":{"BehaviorOnMxFailure":"USE_DEFAULT_VALUE","MailFromDomain":null,"MailFromDomainStatus":null},"Policies":{},"Tags":[],"VdmAttributes":null,"VerificationInfo":{"ErrorType":null,"LastCheckedTimestamp":null,"LastSuccessTimestamp":null,"SOARecord":null},"VerificationStatus":"PENDING","VerifiedForSendingStatus":false}`
+	const domainCreated = `{"DkimAttributes":{"CurrentSigningKeyLength":"RSA_2048_BIT","LastKeyGenerationTimestamp":1.79372414535E9,"NextSigningKeyLength":"RSA_2048_BIT","SigningAttributesOrigin":"AWS_SES","SigningEnabled":true,"SigningHostedZone":"dkim.amazonses.com","Status":"NOT_STARTED","Tokens":["3xrs2fceorio55jhnhudc7ecwjkx3ylw","x5srfsxsxpvy7ubmsbadktv7or2kzxkn","c4nlvyg2yps45wxp4trsfixwof2afsy2"]},"IdentityType":"DOMAIN","VerifiedForSendingStatus":false}`
+	const domain = `{"ConfigurationSetName":null,"DkimAttributes":{"CurrentSigningKeyLength":"RSA_2048_BIT","LastKeyGenerationTimestamp":1.79372414535E9,"NextSigningKeyLength":"RSA_2048_BIT","SigningAttributesOrigin":"AWS_SES","SigningEnabled":true,"SigningHostedZone":"dkim.amazonses.com","Status":"PENDING","Tokens":["3xrs2fceorio55jhnhudc7ecwjkx3ylw","x5srfsxsxpvy7ubmsbadktv7or2kzxkn","c4nlvyg2yps45wxp4trsfixwof2afsy2"]},"FeedbackForwardingStatus":true,"IdentityType":"DOMAIN","MailFromAttributes":{"BehaviorOnMxFailure":"USE_DEFAULT_VALUE","MailFromDomain":null,"MailFromDomainStatus":null},"Policies":{},"Tags":[],"VdmAttributes":null,"VerificationInfo":{"ErrorType":null,"LastCheckedTimestamp":null,"LastSuccessTimestamp":null,"SOARecord":null},"VerificationStatus":"PENDING","VerifiedForSendingStatus":false}`
+	run(t, func(h *harness) {
+		h.Scope.Region = parseRegion(h, "us-east-2")
+		for _, step := range []struct{ name, method, target, body, want string }{
+			{"SES-12/03-v2-create", http.MethodPost, "/v2/email/identities", `{"EmailIdentity": "us1103-v2@example.com"}`, addressCreated},
+			{"SES-13/01-email", http.MethodGet, "/v2/email/identities/us1103-v2@example.com", "", address},
+			{"SES-13/02-domain-create", http.MethodPost, "/v2/email/identities", `{"EmailIdentity": "us1103.example.org"}`, domainCreated},
+			{"SES-13/03-domain", http.MethodGet, "/v2/email/identities/us1103.example.org", "", domain},
+		} {
+			status, body := h.wire(step.method, step.target, step.body)
+			if status != http.StatusOK {
+				h.Fatalf("%s: status %d %s, want 200", step.name, status, body)
+			}
+			if diff := cmp.Diff(sentMembers(h, step.want), sentMembers(h, body)); diff != "" {
+				h.Errorf("%s (-AWS +understudy):\n%s", step.name, diff)
+			}
+		}
+	})
+}
+
+// sentMembers decodes a v2 identity answer for a comparison: without its
+// null members, and with the minted DKIM tokens and the key generation time
+// masked. An object whose members were all null stays, empty: a client reads
+// it as present (VerificationInfo, SES-13).
+func sentMembers(tb testing.TB, body string) any {
+	tb.Helper()
+	var v map[string]any
+	if err := json.Unmarshal([]byte(body), &v); err != nil {
+		tb.Fatalf("answer %s: %v", body, err)
+	}
+	if dkim, ok := v["DkimAttributes"].(map[string]any); ok {
+		if tokens, ok := dkim["Tokens"].([]any); ok {
+			for i := range tokens {
+				tokens[i] = "token"
+			}
+		}
+		if _, ok := dkim["LastKeyGenerationTimestamp"].(float64); ok {
+			dkim["LastKeyGenerationTimestamp"] = "time"
+		}
+	}
+	dropNulls(v)
+	return v
+}
+
+func dropNulls(v map[string]any) {
+	for name, member := range v {
+		switch member := member.(type) {
+		case nil:
+			delete(v, name)
+		case map[string]any:
+			dropNulls(member)
+		}
+	}
 }
 
 // SES-14: the first page of an unfiltered listing, v1 and v2, held

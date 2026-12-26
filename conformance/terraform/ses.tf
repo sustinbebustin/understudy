@@ -43,6 +43,39 @@ resource "aws_sesv2_email_identity" "domain" {
   tags           = local.updated ? { env = "prod", team = "mail" } : { env = "dev" }
 }
 
+# Easy DKIM key lengths. The update step changes the first domain's from
+# RSA_2048_BIT to RSA_1024_BIT in place
+# (PutEmailIdentityDkimSigningAttributes), as the provider's acceptance test
+# does against AWS; the second asks for RSA_1024_BIT at creation. The plans
+# after each apply are empty only when GetEmailIdentity reads the length back
+# (docs/research/ses.md 9.3).
+resource "aws_sesv2_email_identity" "key_length" {
+  email_identity = "${var.name_prefix}-v2-key.example.org"
+  dkim_signing_attributes {
+    next_signing_key_length = local.updated ? "RSA_1024_BIT" : "RSA_2048_BIT"
+  }
+}
+
+resource "aws_sesv2_email_identity" "short_key" {
+  email_identity = "${var.name_prefix}-v2-short-key.example.org"
+  dkim_signing_attributes {
+    next_signing_key_length = "RSA_1024_BIT"
+  }
+}
+
+# An identity without a custom MAIL FROM domain reads the default behavior
+# and no domain (docs/research/ses.md 5.4).
+data "aws_sesv2_email_identity_mail_from_attributes" "address" {
+  email_identity = aws_sesv2_email_identity.address.email_identity
+
+  lifecycle {
+    postcondition {
+      condition     = self.behavior_on_mx_failure == "USE_DEFAULT_VALUE" && self.mail_from_domain == ""
+      error_message = "MAIL FROM reads behavior ${self.behavior_on_mx_failure} and domain ${self.mail_from_domain}, want USE_DEFAULT_VALUE and none."
+    }
+  }
+}
+
 # A v1 template; the update step changes its text in place (UpdateTemplate).
 # The provider reads the parts back with GetTemplate, so each must echo
 # exactly and an unset one stay unset (docs/research/ses.md 9.4).

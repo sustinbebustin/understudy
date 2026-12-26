@@ -45,6 +45,28 @@
         ]
       }
     },
+    "com.amazonaws.sesv2#MailFromAttributes$MailFromDomain": {
+      "type": "apply",
+      "traits": {
+        "dev.understudy#optionalOutput": {},
+        "dev.understudy#evidence": {
+          "label": "aws-recorded",
+          "source": "testdata/parity/ses/SES-13/01-email.json and 03-domain.json: an identity without a custom MAIL FROM domain sends MailFromDomain as null, although the model marks it required; understudy leaves null members out (docs/research/ses.md#54-v2-identity-operations)",
+          "validated": "2026-11-03"
+        }
+      }
+    },
+    "com.amazonaws.sesv2#MailFromAttributes$MailFromDomainStatus": {
+      "type": "apply",
+      "traits": {
+        "dev.understudy#optionalOutput": {},
+        "dev.understudy#evidence": {
+          "label": "aws-recorded",
+          "source": "testdata/parity/ses/SES-13/01-email.json and 03-domain.json: an identity without a custom MAIL FROM domain sends MailFromDomainStatus as null, although the model marks it required; understudy leaves null members out (docs/research/ses.md#54-v2-identity-operations)",
+          "validated": "2026-11-03"
+        }
+      }
+    },
     "com.amazonaws.sesv2#Message$Subject": {
       "type": "apply",
       "traits": {

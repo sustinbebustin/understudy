@@ -12,6 +12,7 @@ import {
   GetEmailIdentityCommand,
   ListEmailIdentitiesCommand,
   ListTagsForResourceCommand,
+  PutEmailIdentityDkimSigningAttributesCommand,
   SendEmailCommand,
   SESv2Client,
   TagResourceCommand,
@@ -31,6 +32,8 @@ describe("SES v2 email identities", () => {
     );
     expect(created.IdentityType).toBe("DOMAIN");
     expect(created.VerifiedForSendingStatus).toBe(false);
+    // NOT_STARTED in the create's answer, PENDING on the read after it (SES-13).
+    expect(created.DkimAttributes?.Status).toBe("NOT_STARTED");
     // The ses.md 5.4 domain column.
     const got = await sesv2.send(new GetEmailIdentityCommand({ EmailIdentity: domain }));
     expect(got.VerificationStatus).toBe("PENDING");
@@ -39,6 +42,13 @@ describe("SES v2 email identities", () => {
     expect(got.DkimAttributes?.NextSigningKeyLength).toBe("RSA_2048_BIT");
     expect(got.DkimAttributes?.CurrentSigningKeyLength).toBe("RSA_2048_BIT");
     expect(got.DkimAttributes?.LastKeyGenerationTimestamp).toBeInstanceOf(Date);
+    // The zone the domain's DKIM CNAME records point into (ses.md 5.4).
+    expect(got.DkimAttributes?.SigningHostedZone).toBe("dkim.amazonses.com");
+    // No custom MAIL FROM domain, no policy and nothing checked yet (SES-13).
+    expect(got.MailFromAttributes?.BehaviorOnMxFailure).toBe("USE_DEFAULT_VALUE");
+    expect(got.MailFromAttributes?.MailFromDomain).toBeUndefined();
+    expect(got.Policies).toEqual({});
+    expect(got.VerificationInfo).toEqual({});
     const again = await sesv2.send(new GetEmailIdentityCommand({ EmailIdentity: domain }));
     expect(again.DkimAttributes?.Tokens).toEqual(got.DkimAttributes?.Tokens ?? []);
     // Listed regardless of status (ses.md 5.4).
@@ -58,10 +68,38 @@ describe("SES v2 email identities", () => {
     });
   });
 
+  test("an Easy DKIM key length asked for at creation or later reads back as the next one", async () => {
+    // The length asked for (ses.md 5.4), at creation and by the put.
+    const domain = `${uniq("sesv2-key")}.example.org`;
+    const nextLength = async () =>
+      (await sesv2.send(new GetEmailIdentityCommand({ EmailIdentity: domain }))).DkimAttributes?.NextSigningKeyLength;
+    await sesv2.send(
+      new CreateEmailIdentityCommand({
+        EmailIdentity: domain,
+        DkimSigningAttributes: { NextSigningKeyLength: "RSA_1024_BIT" },
+      }),
+    );
+    try {
+      expect(await nextLength()).toBe("RSA_1024_BIT");
+      const put = await sesv2.send(
+        new PutEmailIdentityDkimSigningAttributesCommand({
+          EmailIdentity: domain,
+          SigningAttributesOrigin: "AWS_SES",
+          SigningAttributes: { NextSigningKeyLength: "RSA_2048_BIT" },
+        }),
+      );
+      expect(put.SigningHostedZone).toBe("dkim.amazonses.com");
+      expect(await nextLength()).toBe("RSA_2048_BIT");
+    } finally {
+      await sesv2.send(new DeleteEmailIdentityCommand({ EmailIdentity: domain }));
+    }
+  });
+
   test("an address has a NOT_STARTED DKIM block and v1 reads it Pending", async () => {
     const addr = `${uniq("sesv2-address")}@example.com`;
-    await sesv2.send(new CreateEmailIdentityCommand({ EmailIdentity: addr }));
+    const created = await sesv2.send(new CreateEmailIdentityCommand({ EmailIdentity: addr }));
     try {
+      expect(created.DkimAttributes).toBeUndefined(); // null on AWS (SES-12)
       // The ses.md 5.4 email column.
       const got = await sesv2.send(new GetEmailIdentityCommand({ EmailIdentity: addr }));
       expect(got.DkimAttributes?.Status).toBe("NOT_STARTED");
