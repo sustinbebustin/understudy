@@ -78,6 +78,7 @@ func TestParseRefusesStructuralProblems(t *testing.T) {
 		{"top-level TimeoutSeconds zero", `{"StartAt":"P","TimeoutSeconds":0,"States":{` + terminalP + `}}`, "SCHEMA_VALIDATION_FAILED", "stepfunctions-asl.md 3.1: positive integer"},
 		{"Map without a processor", `{"StartAt":"M","States":{"M":{"Type":"Map","End":true}}}`, "SCHEMA_VALIDATION_FAILED", "stepfunctions-asl.md 3.3"},
 		{"Map with ItemSelector and Parameters", `{"StartAt":"M","States":{"M":{"Type":"Map","ItemSelector":{},"Parameters":{},"Iterator":{"StartAt":"I","States":{"I":{"Type":"Pass","End":true}}},"End":true}}}`, "SCHEMA_VALIDATION_FAILED", "stepfunctions-asl.md 3.3"},
+		{"Iterator with an unknown Mode", `{"StartAt":"M","States":{"M":{"Type":"Map","Iterator":{"ProcessorConfig":{"Mode":"BOGUS"},"StartAt":"I","States":{"I":{"Type":"Pass","End":true}}},"End":true}}}`, "SCHEMA_VALIDATION_FAILED", "stepfunctions-asl.md 9.2: the modes are INLINE and DISTRIBUTED; AWS's diagnostic is unrecorded (ASL-23)"},
 		{"Succeed with Next", `{"StartAt":"S","States":{"S":{"Type":"Succeed","Next":"S"}}}`, "SCHEMA_VALIDATION_FAILED", "stepfunctions-asl.md 3.3"},
 	}
 	for _, tt := range tests {
@@ -96,12 +97,16 @@ func TestParseRefusesStructuralProblems(t *testing.T) {
 
 // Refusals the blind refusal list does not reach: variables in a Choice
 // Variable and in an intrinsic argument, Distributed Map's ExecutionType,
-// and a multi-clause filter inside an intrinsic argument.
+// Distributed Map under the deprecated Iterator, which AWS runs
+// (stepfunctions-asl.md 9.3), and a multi-clause filter inside an intrinsic
+// argument.
 func TestParseRefusesMoreUnsupportedConstructs(t *testing.T) {
 	tests := []struct{ name, def, location string }{
 		{"variable in a Choice", `{"StartAt":"C","States":{"C":{"Type":"Choice","Choices":[{"Variable":"$v","IsNull":true,"Next":"P"}]},` + terminalP + `}}`, "/States/C/Choices[0]/Variable"},
 		{"variable in an intrinsic", `{"StartAt":"P","States":{"P":{"Type":"Pass","Parameters":{"x.$":"States.Format('{}', $v)"},"End":true}}}`, "/States/P/Parameters"},
 		{"ExecutionType", `{"StartAt":"M","States":{"M":{"Type":"Map","ItemProcessor":{"ProcessorConfig":{"ExecutionType":"STANDARD"},"StartAt":"I","States":{"I":{"Type":"Pass","End":true}}},"End":true}}}`, "/States/M/ItemProcessor/ProcessorConfig/ExecutionType"},
+		{"Mode DISTRIBUTED under Iterator", `{"StartAt":"M","States":{"M":{"Type":"Map","Iterator":{"ProcessorConfig":{"Mode":"DISTRIBUTED","ExecutionType":"STANDARD"},"StartAt":"I","States":{"I":{"Type":"Pass","End":true}}},"End":true}}}`, "/States/M/Iterator/ProcessorConfig/Mode"},
+		{"ExecutionType under Iterator", `{"StartAt":"M","States":{"M":{"Type":"Map","Iterator":{"ProcessorConfig":{"ExecutionType":"STANDARD"},"StartAt":"I","States":{"I":{"Type":"Pass","End":true}}},"End":true}}}`, "/States/M/Iterator/ProcessorConfig/ExecutionType"},
 		{"multi-clause filter in an intrinsic", `{"StartAt":"P","States":{"P":{"Type":"Pass","Parameters":{"x.$":"States.Array($.a[?(@.b == 1 && @.c == 2)])"},"End":true}}}`, "/States/P/Parameters"},
 		{"Catch Assign", `{"StartAt":"T","States":{"T":{` + lambdaTask + `,"Catch":[{"ErrorEquals":["States.ALL"],"Assign":{},"Next":"P"}],"Next":"P"},` + terminalP + `}}`, "/States/T/Catch[0]/Assign"},
 	}

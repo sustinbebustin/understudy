@@ -65,6 +65,7 @@ const (
 		"A path with a space after it, which an AWS sample uses, answers AWS's SCHEMA_VALIDATION_FAILED text; AWS's answer is unrecorded (ASL-19). " +
 		"A JSONPath function such as length() is accepted and fails at run time, as AWS fails length() (ASL-19). " +
 		"ToleratedFailurePercentage, which AWS accepts on an inline Map, is refused with Distributed Map's fields (ASL-01). " +
+		"A Map's ProcessorConfig without Mode runs inline, as AWS documents for ItemProcessor; under Iterator AWS's answer is unrecorded (ASL-23). " +
 		"A dynamodb resource outside getItem, putItem, updateItem and deleteItem answers AWS's SCHEMA_VALIDATION_FAILED text. " +
 		"Every problem in a definition is reported in one message, as AWS joins them; wording for problems no recording covers is understudy's (ASL-01). " +
 		"A '.$' field of an object inside an array of a payload template is checked like one outside an array, with the same diagnostic at the template's location; " +

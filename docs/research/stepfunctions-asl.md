@@ -404,11 +404,12 @@ A catcher has `ErrorEquals` and `Next` (required), `ResultPath` (JSONPath, defau
 - Result: array of iteration outputs in item order ([Spec] [spec#writing-results](https://states-language.net/spec.html#writing-results)).
 - `MaxConcurrency` 0 = unbounded, 1 = sequential in order ([Spec] [spec#map-state-concurrency](https://states-language.net/spec.html#map-state-concurrency)); Inline mode "supports up to 40 concurrent iterations" ([D]). `MaxConcurrencyPath` `0` and `1` succeed (localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L15714-L16026 [R 2024-06-19]).
 - Any iteration failure fails the Map and stops the others ([D]); `Retry` on the Map re-runs every iteration ([D]).
-- `Iterator` and `ItemProcessor` produce the same history (`test_map_state_legacy` and `test_map_state` in the same file, L4021 and L735 [R 2023-07]).
+- `Iterator` and `ItemProcessor` produce the same history (`test_map_state_legacy` and `test_map_state` in the same file, L4021 and L735 [R 2023-07]). `Iterator` takes `ProcessorConfig` too: with `{"Mode": "INLINE"}` it is accepted and runs inline, alone and with either `Parameters` or `ItemSelector` (`test_map_state_legacy_config_inline`, `_inline_parameters` and `_inline_item_selector` in the same file, L12066, L12623 and L12848 [R 2024-02-08]).
+- `ProcessorConfig` under `ItemProcessor` is optional and its `Mode` defaults to `INLINE` ([D] [dg/state-map-inline](https://docs.aws.amazon.com/step-functions/latest/dg/state-map-inline.html)). UNVERIFIED: the same default under `Iterator`, whose recordings all state `Mode` (ASL-23). UNVERIFIED: the message and location for a `Mode` that is neither `INLINE` nor `DISTRIBUTED`, under either field (ASL-23). understudy locates it at `.../ProcessorConfig/Mode`; the one recorded `Mode` diagnostic, Distributed Map in Express, leaves `ProcessorConfig` out (3.4).
 
 ### 9.3 Distributed Map
 
-`ProcessorConfig: {"Mode": "DISTRIBUTED", "ExecutionType": ...}` runs each item (or batch) as a child execution, writes `MapRunStarted`/`MapRunSucceeded`/`MapRunFailed` events and creates a Map Run resource (`DescribeMapRun`, `ListMapRuns`, `UpdateMapRun`); it adds `ItemReader` (S3 `getObject`, `listObjectsV2`, CSV/JSON/JSONL/Parquet/manifest, `MaxItems`), `ItemBatcher` (`MaxItemsPerBatch`, `MaxInputBytesPerBatch`, `BatchInput`), `ResultWriter` (S3 `putObject`, `WriterConfig`), failure tolerance and labels ([D] [dg/state-map-distributed](https://docs.aws.amazon.com/step-functions/latest/dg/state-map-distributed.html), [dg/input-output-itemreader](https://docs.aws.amazon.com/step-functions/latest/dg/input-output-itemreader.html), [dg/input-output-itembatcher](https://docs.aws.amazon.com/step-functions/latest/dg/input-output-itembatcher.html), [dg/input-output-resultwriter](https://docs.aws.amazon.com/step-functions/latest/dg/input-output-resultwriter.html)). Recorded `ItemReader` failures are `MapRunFailed {"error": "States.ItemReaderFailed", "cause": "CSV headers cannot contain duplicates."}` and similar (localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L9325, L9714, L14345 [R 2023-09-21, 2024-03-25]). Exceeding the tolerance gives `States.ExceedToleratedFailureThreshold`, `The specified tolerated failure threshold was exceeded` (localstack@8b9a79f v2/test_state/test_state_configuration.snapshot.json:L478 [R 2025-11-18], through `TestState`).
+`ProcessorConfig: {"Mode": "DISTRIBUTED", "ExecutionType": ...}` runs each item (or batch) as a child execution, writes `MapRunStarted`/`MapRunSucceeded`/`MapRunFailed` events and creates a Map Run resource (`DescribeMapRun`, `ListMapRuns`, `UpdateMapRun`); it adds `ItemReader` (S3 `getObject`, `listObjectsV2`, CSV/JSON/JSONL/Parquet/manifest, `MaxItems`), `ItemBatcher` (`MaxItemsPerBatch`, `MaxInputBytesPerBatch`, `BatchInput`), `ResultWriter` (S3 `putObject`, `WriterConfig`), failure tolerance and labels ([D] [dg/state-map-distributed](https://docs.aws.amazon.com/step-functions/latest/dg/state-map-distributed.html), [dg/input-output-itemreader](https://docs.aws.amazon.com/step-functions/latest/dg/input-output-itemreader.html), [dg/input-output-itembatcher](https://docs.aws.amazon.com/step-functions/latest/dg/input-output-itembatcher.html), [dg/input-output-resultwriter](https://docs.aws.amazon.com/step-functions/latest/dg/input-output-resultwriter.html)). Recorded `ItemReader` failures are `MapRunFailed {"error": "States.ItemReaderFailed", "cause": "CSV headers cannot contain duplicates."}` and similar (localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L9325, L9714, L14345 [R 2023-09-21, 2024-03-25]). Exceeding the tolerance gives `States.ExceedToleratedFailureThreshold`, `The specified tolerated failure threshold was exceeded` (localstack@8b9a79f v2/test_state/test_state_configuration.snapshot.json:L478 [R 2025-11-18], through `TestState`). The deprecated `Iterator` takes `{"Mode": "DISTRIBUTED", "ExecutionType": "STANDARD"}` as well and writes the same Map Run events (localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L12263, L12383, L12503 [R 2024-02-08]).
 
 ### 9.4 Tolerated failure fields outside Distributed mode
 
@@ -1019,6 +1020,19 @@ asl_rm zr
 ```
 
 Expected: `01-describe` is `FAILED` with error `E1`; in `02-history-first`, the time from each `FailStateEntered` to the next `ParallelStateStarted` is processing time only (ASL-10 measured 30-50 ms on top of each whole-second delay); in `03-history-last`, retries 1,025 to 1,030 ran with the same gap and the history ends with `ParallelStateFailed` and `ExecutionFailed` as events 2,065 and 2,066. If the execution is still `RUNNING` after the loop, AWS stopped retrying somewhere: note which retry the last `ParallelStateStarted` is and how long it has waited.
+
+**ASL-23. ProcessorConfig edges** (settles 9.2: an omitted `Mode` under `Iterator`, an unknown `Mode`). USD 0.00, 5 minutes.
+
+```sh
+pc() { jq -nc --arg f "$1" --argjson c "$2" '{StartAt:"M",States:{M:{Type:"Map",MaxConcurrency:1,($f):{ProcessorConfig:$c,StartAt:"I",States:{I:{Type:"Pass",End:true}}},End:true}}}'; }
+asl_validate ASL-23/01-iterator-bad-mode "$(pc Iterator '{"Mode":"BOGUS"}')"
+asl_validate ASL-23/02-item-processor-bad-mode "$(pc ItemProcessor '{"Mode":"BOGUS"}')"
+asl_create ASL-23/03-create-iterator-no-mode pcfg "$(pc Iterator '{}')"
+asl_run ASL-23/04 pcfg '["Hello","World"]'
+asl_rm pcfg
+```
+
+Expected: the message and location of 01 and 02, and whether the location names `ProcessorConfig`; whether 03 is accepted, and if so an inline history in 04 (`MapIterationStarted`, no `MapRunStarted`) with output `["Hello","World"]`.
 
 ### 16.3 Teardown for the session
 

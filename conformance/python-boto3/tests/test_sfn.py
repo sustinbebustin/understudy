@@ -119,6 +119,35 @@ def test_state_machine_lifecycle(sfn: Any, make_machine: Callable[[str], str], c
     assert info.value.response["Error"]["Message"] == f"State Machine Does Not Exist: '{arn}'"
 
 
+def test_map_iterator_processor_config(sfn: Any, make_machine: Callable[[str], str], clock: Admin) -> None:
+    """A Map's deprecated Iterator takes ProcessorConfig Mode INLINE and runs as ItemProcessor does
+    (stepfunctions-asl.md 9.2)."""
+    definition = json.dumps(
+        {
+            "StartAt": "MapState",
+            "States": {
+                "MapState": {
+                    "Type": "Map",
+                    "MaxConcurrency": 1,
+                    "Iterator": {
+                        "StartAt": "IteratorInner",
+                        "States": {"IteratorInner": {"Type": "Pass", "End": True}},
+                        "ProcessorConfig": {"Mode": "INLINE"},
+                    },
+                    "Next": "Finish",
+                },
+                "Finish": {"Type": "Succeed"},
+            },
+        }
+    )
+    assert sfn.validate_state_machine_definition(definition=definition)["result"] == "OK"
+    run = sfn.start_execution(stateMachineArn=make_machine(definition), input='["Hello","World"]')["executionArn"]
+    clock.settle()
+    done = sfn.describe_execution(executionArn=run)
+    assert done["status"] == "SUCCEEDED"
+    assert json.loads(done["output"]) == ["Hello", "World"]
+
+
 def test_refusals(sfn: Any, make_client: Callable[..., Any], make_machine: Callable[[str], str], role: str) -> None:
     """JSONata is InvalidDefinition with UNSUPPORTED_BY_UNDERSTUDY (stepfunctions-asl.md 10.4);
     EXPRESS and StartSyncExecution answer 501 (stepfunctions-api.md 13.1). StartSyncExecution
