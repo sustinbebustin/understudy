@@ -8,6 +8,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/awserr"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
+	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/service/logs"
 )
 
@@ -54,6 +55,17 @@ func (h *harness) stream(group, name string) {
 func (h *harness) put(group, stream string, events ...logsapi.InputLogEvent) *logsapi.PutLogEventsOutput {
 	h.Helper()
 	return must(h, logsapi.OpPutLogEvents, &logsapi.PutLogEventsInput{LogGroupName: group, LogStreamName: stream, LogEvents: events})
+}
+
+// feed stores a batch as the Lambda log feed does (ARCHITECTURE.md 14.6).
+func (h *harness) feed(group, stream string, events ...logsapi.InputLogEvent) {
+	h.Helper()
+	_, err := kernel.Invoke(h.Context(), h.Kernel, h.Call(logsapi.OpCreateLogGroup.Descriptor()), logsapi.OpPutLogEventsInternal,
+		kernel.Target{Scope: h.Scope, As: kernel.AsCaller{}, Via: ref.LambdaLogs},
+		&logsapi.PutLogEventsInternalInput{LogGroupName: group, LogStreamName: stream, LogEvents: events})
+	if err != nil {
+		h.Fatalf("PutLogEventsInternal = %s: %s", err.ID.JSONType, err.Message)
+	}
 }
 
 // now is the emulator clock in milliseconds, the unit of event timestamps.
