@@ -36,8 +36,10 @@
 // Codec is Marshal and Unmarshal for store.Codec and other persisted
 // documents. Marshal sorts every object's members, so equal values give
 // equal bytes, except inside a Verbatim value, whose member order is part
-// of the value or already canonical. Unmarshal is strict (unknown members,
-// duplicate names and invalid UTF-8 fail) because a persisted document
+// of the value or already canonical. Text that is not UTF-8 is saved with
+// U+FFFD in place of each invalid byte, so state a request put there can
+// always be saved. Unmarshal is strict (unknown members, duplicate names
+// and invalid UTF-8 fail) because a persisted document
 // that does not match the running binary's types is corrupt or from
 // another schema version.
 //

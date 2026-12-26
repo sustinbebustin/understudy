@@ -53,6 +53,8 @@ the archives are identical
 
 Loading replaces all state, stops running Lambda environments, and sets the clock to the snapshot's time, even if that is earlier. It leaves the journal as it is: the journal is history, not state (`docs/ARCHITECTURE.md` 10). DynamoDB tables are exported through DynamoDB Local when the snapshot is saved and re-created from the archive when it is loaded.
 
+Text a request stored that is not UTF-8, such as a Latin-1 byte in a parameter value, is saved with U+FFFD in place of each invalid byte.
+
 An archive is capped at 1 GiB, counted decompressed. A save that would pass the cap is refused with nothing saved, and a larger archive is refused on load, at start or under `--persist`. Raise the cap up to 4 GiB with `serve --snapshot-max-bytes` (`UNDERSTUDY_SNAPSHOT_MAX_BYTES`, file key `snapshotMaxBytes`).
 
 ## Snapshots as fixtures

@@ -7,6 +7,8 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/sustinbebustin/understudy/internal/protocol/smithy/document"
 )
@@ -47,10 +49,13 @@ type Encoder struct {
 	// verbatim is above 0 while Codec.Marshal writes a Verbatim value, whose
 	// objects keep call order under SortedKeys too.
 	verbatim int
-	buf      []byte
-	open     []container
-	done     bool
-	err      error
+	// replaceSurrogates writes a WTF-8 surrogate as U+FFFD instead of its
+	// \u escape, which the strict Codec.Unmarshal refuses.
+	replaceSurrogates bool
+	buf               []byte
+	open              []container
+	done              bool
+	err               error
 }
 
 // container is an open object or array.
@@ -146,7 +151,7 @@ func (e *Encoder) Name(name string) {
 		top.members = append(top.members, len(e.buf))
 		top.names = append(top.names, name)
 	}
-	e.buf = AppendString(e.buf, name)
+	e.text(name)
 	e.buf = append(e.buf, ':')
 	top.named = true
 }
@@ -209,7 +214,7 @@ func (e *Encoder) Bool(v bool) {
 // String writes a string.
 func (e *Encoder) String(v string) {
 	if e.value("String") {
-		e.buf = AppendString(e.buf, v)
+		e.text(v)
 		e.close()
 	}
 }
@@ -277,6 +282,14 @@ func (e *Encoder) Value(v document.Value) {
 	case nil:
 		e.fail("Value", "the document value is nil; use document.Null{} for null")
 	}
+}
+
+// text appends v as a string literal.
+func (e *Encoder) text(v string) {
+	if e.replaceSurrogates {
+		v = strings.ToValidUTF8(v, string(utf8.RuneError))
+	}
+	e.buf = AppendString(e.buf, v)
 }
 
 func (e *Encoder) float(call string, v float64, bits int) {

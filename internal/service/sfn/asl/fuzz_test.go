@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"pgregory.net/rapid"
 
@@ -60,6 +61,11 @@ const (
 		{"StartAt":"W","States":{"W":{"Type":"Wait","Seconds":1,"Next":"F"},"F":{"Type":"Fail","Error":"E","Cause":"C"}}}],
 		"Catch":[{"ErrorEquals":["States.ALL"],"ResultPath":"$.error","Next":"After"}],"End":true},
 		"After":{"Type":"Wait","Seconds":20,"End":true}}}`
+	// Bytes that are not UTF-8, which a request may carry, in a path and so
+	// in the cause of its failure.
+	seedNotUTF8 = `{"StartAt":"P","States":{"P":{"Type":"Parallel","Branches":[{"StartAt":"A","States":{"A":{"Type":"Pass",
+		"Parameters":{"r.$":"States.ArrayGetItem($.` + "\xf2" + `a, -1)"},"End":true}}}],
+		"Catch":[{"ErrorEquals":["States.ALL"],"Next":"C"}],"End":true},"C":{"Type":"Pass","End":true}}}`
 )
 
 // extraSeed is one FuzzRun seed: a definition, an execution input and the
@@ -92,6 +98,8 @@ func extraSeeds() []extraSeed {
 		{seedSchedule, `{"items":[3,0,1,0,2]}`, nil},
 		{seedStopped, `{"items":[1,2]}`, []byte{4}},
 		{seedStopped, `{"items":[]}`, []byte{0}},
+		{seedNotUTF8, `{}`, []byte{2, 1, 4, 3}},
+		{seedNotUTF8, "{\"\xf2a\":[\"\xff\"]}", nil},
 	}
 }
 
@@ -222,6 +230,8 @@ type run struct {
 	// left is set when the run was left before its end: it wrote more than
 	// historyBudget, or outside -fuzz took more than quickSteps steps.
 	left bool
+	// replaced is set when a save on the way replaced text (reloaded).
+	replaced bool
 }
 
 // drive runs def on input with the scripted Lambda answers until the
@@ -233,27 +243,29 @@ func drive(f fataler, def string, input document.Value, script []byte, reload bo
 	d := newDriver(f, def, rules())
 	d.answer = scripted(script)
 	d.apply(asl.Start{At: t0, Input: input, Context: context(input), Jitter: jitterSeed})
-	counted, written := 0, 0
+	counted, written, replaced := 0, 0, false
 	for step := range stepBudget() {
 		// The script's length shifts the later reloads, so runs of one
 		// definition reload at different steps.
 		if reload && (step < reloadEach || (step+len(script))%reloadEvery == 0) {
-			d.x = reloaded(f, def, d.x, step)
+			var lossy bool
+			d.x, lossy = reloaded(f, def, d.x, step)
+			replaced = replaced || lossy
 		}
 		stepSound(f, def, d, step)
 		if !d.next() {
-			return run{d: d}
+			return run{d: d, replaced: replaced}
 		}
 		for ; counted < len(d.history); counted++ {
 			written += textBytes(d.history[counted].Details)
 		}
 		if written > historyBudget {
-			return run{d: d, left: true}
+			return run{d: d, left: true, replaced: replaced}
 		}
 	}
 	stepSound(f, def, d, stepBudget())
 	_, done := d.x.Outcome()
-	return run{d: d, left: !done && !fuzzing()}
+	return run{d: d, left: !done && !fuzzing(), replaced: replaced}
 }
 
 // textBytes counts the bytes of the strings and numbers in v, keys
@@ -279,21 +291,25 @@ func textBytes(v document.Value) int {
 }
 
 // reloaded is x saved and loaded again. It fails unless the loaded execution
-// saves to the same bytes, so everything written is read back.
-func reloaded(f fataler, def string, x asl.Execution, step int) asl.Execution {
+// saves to the same bytes, so everything written is read back. replaced
+// reports a save that holds U+FFFD, which it writes for each byte of the
+// definition or data that is not UTF-8 (jsonx.Codec.Marshal): the loaded
+// execution may hold other text, and fewer members where two names became
+// equal, so it only has to save.
+func reloaded(f fataler, def string, x asl.Execution, step int) (loaded asl.Execution, replaced bool) {
 	raw, err := x.MarshalJSON()
 	if err != nil {
 		f.Fatalf("MarshalJSON before step %d of %s: %v", step, def, err)
 	}
-	var loaded asl.Execution
 	if err := loaded.UnmarshalJSON(raw); err != nil {
 		f.Fatalf("UnmarshalJSON before step %d of %s: %v\n%s", step, def, err, raw)
 	}
 	again, err := loaded.MarshalJSON()
-	if err != nil || !bytes.Equal(again, raw) {
+	replaced = bytes.ContainsRune(raw, utf8.RuneError)
+	if err != nil || !replaced && !bytes.Equal(again, raw) {
 		f.Fatalf("the execution of %s saved before step %d does not load back whole (%v): it saved as\n%s\nand its loaded copy saves as\n%s", def, step, err, raw, again)
 	}
-	return loaded
+	return loaded, replaced
 }
 
 // stepSound fails unless the execution holds together before step number
@@ -415,9 +431,13 @@ func checkRun(f fataler, def, in string, r run) {
 }
 
 // checkReload fails unless driving def again, saving and loading the
-// execution on the way (drive), writes the history whole wrote (ADR 0009).
+// execution on the way (drive), writes the history whole wrote (ADR 0009). A
+// run whose saves replaced text must only save and load.
 func checkReload(f fataler, def string, input document.Value, script []byte, whole run) {
 	again := drive(f, def, input, script, true)
+	if again.replaced {
+		return
+	}
 	if got, want := fingerprint(again.d.history), fingerprint(whole.d.history); got != want {
 		f.Fatalf("saving and loading the execution of %s on the way changed its history:\n%s\nwant\n%s", def, got, want)
 	}

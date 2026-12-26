@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,5 +121,54 @@ func TestSnapshotLoadKeepsSESMessagesInOrder(t *testing.T) {
 	}
 	if want := []string{"a@example.com", "b@example.com", "c@example.com"}; !slices.Equal(got, want) {
 		t.Errorf("messages after the load are to %q, want %q", got, want)
+	}
+}
+
+// Text that is not UTF-8 is accepted where no source says AWS refuses it,
+// and must not cost the server its state: a snapshot saves and loads, a
+// running execution goes on after the load, and a reset works.
+func TestSnapshotHoldsTextThatIsNotUTF8(t *testing.T) {
+	c, endpoint := adminServer(t, server.Config{})
+	mustJSON := func(service, target, body string) string {
+		t.Helper()
+		status, out := rootJSONCall(t, endpoint, service, target, body)
+		if status != http.StatusOK {
+			t.Fatalf("%s = %d %s", target, status, out)
+		}
+		return out
+	}
+	mustJSON("ssm", "AmazonSSM.PutParameter", "{\"Name\":\"p\",\"Type\":\"String\",\"Value\":\"caf\xe9\"}")
+	mustJSON("kms", "TrentService.CreateKey", "{\"Tags\":[{\"TagKey\":\"\xfe\",\"TagValue\":\"1\"},{\"TagKey\":\"\xff\",\"TagValue\":\"2\"}]}")
+	mustSNS(t, endpoint, url.Values{"Action": {"CreateTopic"}, "Name": {"t"}, "Attributes.entry.1.key": {"DisplayName"}, "Attributes.entry.1.value": {"caf\xe9"}})
+	mustSFN := func(action, body string) string {
+		t.Helper()
+		got := sfnCall(t, s3Root, endpoint, action, body)
+		if got.status != http.StatusOK {
+			t.Fatalf("%s = %d %s", action, got.status, got.body)
+		}
+		return got.body
+	}
+	mustSFN("CreateStateMachine", "{\"name\":\"m\",\"roleArn\":\"arn:aws:iam::000000000000:role/r\","+
+		"\"definition\":\"{\\\"StartAt\\\":\\\"\xf2\\\",\\\"States\\\":{\\\"\xf2\\\":{\\\"Type\\\":\\\"Wait\\\",\\\"Seconds\\\":60,\\\"End\\\":true}}}\"}")
+	mustSFN("StartExecution", "{\"stateMachineArn\":\"arn:aws:states:us-east-1:000000000000:stateMachine:m\",\"name\":\"x\",\"input\":\"{\\\"v\\\":\\\"\xff\\\"}\"}")
+	settleServer(t, c)
+
+	saveAndLoad(t, c)
+	var got struct{ Parameter struct{ Value string } }
+	if err := json.Unmarshal([]byte(mustJSON("ssm", "AmazonSSM.GetParameter", `{"Name":"p"}`)), &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := "caf\ufffd"; got.Parameter.Value != want {
+		t.Errorf("the parameter after the load is %q, want %q, which it read as before", got.Parameter.Value, want)
+	}
+	if _, err := c.ChangeClock(t.Context(), admin.Advance{By: 2 * time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+	settleServer(t, c)
+	if got := mustSFN("DescribeExecution", `{"executionArn":"arn:aws:states:us-east-1:000000000000:execution:m:x"}`); !strings.Contains(got, `"status":"SUCCEEDED"`) {
+		t.Errorf("the execution after the load is %s, want SUCCEEDED", got)
+	}
+	if _, err := c.Reset(t.Context(), admin.ResetRequest{}); err != nil {
+		t.Errorf("Reset = %v", err)
 	}
 }
