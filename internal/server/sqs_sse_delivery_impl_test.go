@@ -63,15 +63,7 @@ func deliverIntoKeyedQueue(t *testing.T, mode server.IAMEnforce, principal strin
 		})
 		mustSNS(t, endpoint, url.Values{"Action": {"Publish"}, "TopicArn": {topic}, "Message": {"hello"}})
 	case "events.amazonaws.com":
-		events := func(target, body string) {
-			t.Helper()
-			if w := jsonCall(t, dummy, endpoint, "events", "1.1", "AWSEvents."+target, body); w.status != http.StatusOK {
-				t.Fatalf("%s = %d %s", target, w.status, w.body)
-			}
-		}
-		events("PutRule", `{"Name":"nightly","EventPattern":"{\"source\":[\"app\"]}"}`)
-		events("PutTargets", `{"Rule":"nightly","Targets":[{"Id":"q","Arn":"`+keyedQueueARN+`","DeadLetterConfig":{"Arn":"`+lettersARN+`"}}]}`)
-		events("PutEvents", `{"Entries":[{"Source":"app","DetailType":"tick","Detail":"{\"hello\":1}"}]}`)
+		putTickThroughRule(t, endpoint, `{"Id":"q","Arn":"`+keyedQueueARN+`","DeadLetterConfig":{"Arn":"`+lettersARN+`"}}`)
 	case "s3.amazonaws.com":
 		if got := s3Call(t, dummy, http.MethodPut, endpoint+"/uploads", ""); got.status != http.StatusOK {
 			t.Fatalf("CreateBucket = %d %s", got.status, got.body)
@@ -186,6 +178,52 @@ func (d keyedDelivery) refused(t *testing.T, principal, outcome string, letters 
 		return strings.Contains(text, principal) && strings.Contains(text, "kms:GenerateDataKey")
 	}) {
 		t.Errorf("access-denied advisories = %q, want one for %s calling kms:GenerateDataKey", d.denied, principal)
+	}
+}
+
+// EventBridge publishing to an encrypted topic is the pair whose KMS call
+// carries no source keys: "Adding the aws:SourceAccount, aws:SourceArn, and
+// aws:SourceOrgID to a AWS KMS policy is not supported for
+// EventBridge-to-encrypted topics" (iam-enforcement-surfaces.md 8.1). So a
+// key that admits EventBridge only without them serves the topic, and
+// refuses the same rule's delivery into an encrypted queue, whose KMS call
+// carries them. understudy's SNS calls no KMS today; this fails if it starts
+// to and forwards the event's source keys.
+func TestEventBridgeSendsAnEncryptedTopicNoSourceKeys(t *testing.T) {
+	withoutSource := keyAllowing("events.amazonaws.com", `{"Null":{"aws:SourceArn":"true","aws:SourceAccount":"true"}}`)
+	t.Run("queue", func(t *testing.T) {
+		deliverIntoKeyedQueue(t, server.IAMEnforceEnforce, "events.amazonaws.com", withoutSource).refused(t, "events.amazonaws.com", "dead-lettered", 1)
+	})
+	t.Run("topic", func(t *testing.T) {
+		c, endpoint, _ := enforced(t, server.IAMEnforceEnforce)
+		topic := element(t, mustSNS(t, endpoint, url.Values{
+			"Action": {"CreateTopic"}, "Name": {"alerts"},
+			"Attributes.entry.1.key": {"KmsMasterKeyId"}, "Attributes.entry.1.value": {withoutSource(t, endpoint)},
+			"Attributes.entry.2.key": {"Policy"}, "Attributes.entry.2.value": {`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"events.amazonaws.com"},` +
+				`"Action":"sns:Publish","Resource":"arn:aws:sns:us-east-1:000000000000:alerts"}]}`},
+		}), "TopicArn")
+		mustSQS(t, endpoint, "CreateQueue", `{"QueueName":"inbox"}`)
+		setQueuePolicy(t, endpoint, "inbox", accountPolicy("sns.amazonaws.com", "inbox", "000000000000"))
+		mustSNS(t, endpoint, url.Values{"Action": {"Subscribe"}, "TopicArn": {topic}, "Protocol": {"sqs"}, "Endpoint": {"arn:aws:sqs:us-east-1:000000000000:inbox"}})
+		putTickThroughRule(t, endpoint, `{"Id":"t","Arn":"`+topic+`"}`)
+		if got, denied := queueBodies(t, c, endpoint, "inbox"), enforcementAdvisories(t, c, "access-denied"); len(got) != 1 || len(denied) != 0 {
+			t.Errorf("the topic's subscriber holds %q, access-denied advisories %q; want the one event and nothing refused", got, denied)
+		}
+	})
+}
+
+// putTickThroughRule creates the rule nightly with target, a PutTargets
+// entry, and puts one event it matches.
+func putTickThroughRule(t *testing.T, endpoint, target string) {
+	t.Helper()
+	for _, call := range []struct{ operation, body string }{
+		{"PutRule", `{"Name":"nightly","EventPattern":"{\"source\":[\"app\"]}"}`},
+		{"PutTargets", `{"Rule":"nightly","Targets":[` + target + `]}`},
+		{"PutEvents", `{"Entries":[{"Source":"app","DetailType":"tick","Detail":"{\"hello\":1}"}]}`},
+	} {
+		if w := jsonCall(t, dummy, endpoint, "events", "1.1", "AWSEvents."+call.operation, call.body); w.status != http.StatusOK {
+			t.Fatalf("%s = %d %s", call.operation, w.status, w.body)
+		}
 	}
 }
 

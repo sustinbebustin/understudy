@@ -126,7 +126,8 @@ func (s *Sources) resourceOf(pair kernel.Pair, account aws.AccountID) (authz.Res
 // SQS is the one service that forwards a call for a delivery. AWS says the
 // source keys are not supported for EventBridge to an encrypted topic
 // (8.1), so SNS, which stores KmsMasterKeyId and calls no KMS, must not
-// carry them for that pair once it does.
+// carry them for that pair once it does; the server's
+// TestEventBridgeSendsAnEncryptedTopicNoSourceKeys holds it to that.
 func via(c *kernel.Call) authz.Via {
 	switch m := c.Mode().(type) {
 	case kernel.AsCaller:
