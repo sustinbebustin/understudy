@@ -501,7 +501,7 @@ func (k *Kernel) recordCaller(ctx context.Context, c *Call, bnd *binding, outcom
 	}
 	err := k.access.Record(access.Entry{
 		Principal: principal,
-		Mode:      accessMode(c.mode),
+		Mode:      accessMode(c),
 		Service:   c.op.Service.IAMPrefix,
 		Actions:   actions,
 		Resources: c.Touched(),
@@ -602,9 +602,16 @@ func accessPrincipal(p identity.Principal) (access.Principal, bool) {
 	return nil, false
 }
 
-func accessMode(m PrincipalMode) access.Mode {
-	switch m := m.(type) {
+// accessMode is how the access record says c was authorized. A call
+// forwarded for a delivery is recorded as the delivery: the service
+// principal has no identity policy, so the target's own policy must allow
+// it from the delivery's source, as the queue's does.
+func accessMode(c *Call) access.Mode {
+	switch m := c.mode.(type) {
 	case AsCaller:
+		if d, ok := c.ForwardedDelivery(); ok {
+			return access.AsService{Source: d.Source, SourceAccount: d.SourceAccount}
+		}
 		return access.AsCaller{}
 	case AsExecutionRole:
 		return access.AsExecutionRole{}

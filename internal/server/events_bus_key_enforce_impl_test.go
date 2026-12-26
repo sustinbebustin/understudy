@@ -74,7 +74,7 @@ func TestCreateEventBusKeyPolicyFollowsIAMEnforce(t *testing.T) {
 		if got := bodyMembers(t, w); w.status != http.StatusBadRequest || !maps.Equal(got, want) {
 			t.Errorf("CreateEventBus with a default-policy key = %d %s, want 400 %v", w.status, w.body, want)
 		}
-		allowing := keyAllowing("events.amazonaws.com")(t, endpoint)
+		allowing := keyAllowing("events.amazonaws.com", "{}")(t, endpoint)
 		if w := createBusWithKey(t, endpoint, "k1", allowing); w.status != http.StatusOK || bodyMembers(t, w)["KmsKeyIdentifier"] != allowing {
 			t.Errorf("CreateEventBus with a key allowing EventBridge = %d %s, want 200 echoing %s", w.status, w.body, allowing)
 		}

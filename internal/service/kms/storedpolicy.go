@@ -28,10 +28,11 @@ func (s *Service) StoredPolicy(target aws.ARN) (authz.StoredPolicy, bool) {
 		return k.Policy, ok
 	})
 	if !ok {
-		policy, ok = s.managed.policy(scope, id)
-	}
-	if !ok {
-		return authz.StoredPolicy{}, false
+		m, drawn := s.managed.key(scope, id)
+		if !drawn {
+			return authz.StoredPolicy{}, false
+		}
+		policy = m.policy(scope)
 	}
 	return authz.StoredPolicy{Owner: scope.Account, Policy: authz.ReadStored(policy)}, true
 }

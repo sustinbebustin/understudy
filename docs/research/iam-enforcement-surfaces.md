@@ -275,10 +275,18 @@ DynamoDB supports table, index and stream resource policies up to 20 KB with Blo
 | Lambda async destinations, DLQ | the function's **execution role**: `sqs:SendMessage`, `sns:Publish`, `lambda:InvokeFunction`, `events:PutEvents`, `s3:PutObject` + `s3:ListBucket` (+ `kms:GenerateDataKey` for an SSE-KMS bucket) | identity policy, not the target's resource policy | [async records](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html), aws-doc |
 | Lambda ESM polling SQS | execution role: `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:GetQueueAttributes` (the `AWSLambdaSQSQueueExecutionRole` statement, which also grants `logs:CreateLogGroup`, `logs:CreateLogStream`, `logs:PutLogEvents` on `*`); `kms:Decrypt` for an encrypted queue | | [AWSLambdaSQSQueueExecutionRole](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AWSLambdaSQSQueueExecutionRole.html), [SQS ESM](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html), aws-doc |
 | S3, SQS, SNS, Secrets Manager to KMS | the **caller's** credentials through a forward access session, with `kms:ViaService` = `<service>.<region>.amazonaws.com` and `aws:ViaAWSService` = true | | [KMS condition keys](https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html), [global keys](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html), aws-doc |
-| S3 / EventBridge into an SSE-KMS queue or topic | the service principal needs `kms:GenerateDataKey` and `kms:Decrypt` in the customer managed key's policy | | [S3 destination permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html), [EventBridge troubleshooting](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html), aws-doc |
+| SNS into an SSE-KMS queue (added 2026-12-26) | `sns.amazonaws.com` needs `kms:GenerateDataKey` and `kms:Decrypt` in the customer managed key's policy | on the KMS call: `aws:SourceAccount` = topic owner (aws-doc); `aws:SourceArn` = topic ARN (AWS CDK) | [SQS least-privilege policy](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-least-privilege-policy.html), [aws-cdk v2.170.0 sqs.ts L66-L76](https://github.com/aws/aws-cdk/blob/v2.170.0/packages/aws-cdk-lib/aws-sns-subscriptions/lib/sqs.ts#L66-L76) |
+| S3 / EventBridge into an SSE-KMS queue | the service principal needs `kms:GenerateDataKey` and `kms:Decrypt` in the customer managed key's policy | on the KMS call, inferred: the keys of the `sqs:SendMessage` above (IAM-ENF-43) | [S3 destination permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html), [EventBridge troubleshooting](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html), [SQS key management](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-key-management.html), aws-doc for the grant |
+| S3 / EventBridge into an SSE-KMS topic | the same grant | EventBridge: none on the KMS call, "not supported for EventBridge-to-encrypted topics" (aws-doc) | the same pages, [SNS key management](https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html) |
 | SNS into an encrypted DLQ | "you must use a custom KMS with a key policy that grants the Amazon SNS service principal access to AWS KMS API actions" | | [SNS DLQ](https://docs.aws.amazon.com/sns/latest/dg/sns-dead-letter-queues.html), aws-doc |
 
 These match understudy's principal modes (`AsService`, `AsExecutionRole`, `AsCaller`, ADR 0004). `access.Advise` supplies `aws:SourceArn` always and `aws:SourceAccount` whenever the source ARN has an account (`internal/access/advise.go` L41-L44), which for EventBridge to Lambda follows the recording rather than the troubleshooting page (IAM-ENF-22, recorded 2026-11-03).
+
+The KMS call behind a delivery into an encrypted queue (added 2026-12-26; pages read that day):
+
+- SNS: AWS publishes a key policy that admits deliveries only if the KMS call carries `aws:SourceAccount`. Its statement `AllowSNSToSendToSQS` allows `sns.amazonaws.com` `kms:Decrypt` and `kms:GenerateDataKey` under `"StringEquals": {"aws:SourceAccount": "<account-id>"}`; the `Condition` "limits access to only the Amazon SNS service in the same AWS account" (SQS least-privilege policy). With the recommended feature flag `@aws-cdk/aws-sns-subscriptions:restrictSqsDescryption`, the AWS CDK adds the same grant to the queue's key under `ArnEquals` `aws:SourceArn` = the topic's ARN.
+- S3 and EventBridge: inferred. "When using SSE enabled Amazon SQS queues, the following services support `aws:SourceArn`: Amazon SNS, Amazon S3, CloudWatch Events, AWS Lambda, ..." (SQS key management), but no page shows the value, and S3's and EventBridge's own key policy examples have no condition. The page tells the reader to set the key to "the resource that is being encrypted", and its example, for the principal `sqs.amazonaws.com`, names an SQS queue ARN, which conflicts with the CDK's topic ARN. understudy sends the bucket or rule and its account, as on `sqs:SendMessage` (switch `sqs.sse-kms.delivery-source-keys`); IAM-ENF-43 would settle it.
+- EventBridge into an encrypted topic: "Adding the `aws:SourceAccount`, `aws:SourceArn`, and `aws:SourceOrgID` to a AWS KMS policy is not supported for EventBridge-to-encrypted topics" (SNS key management). understudy's SNS stores `KmsMasterKeyId` and calls no KMS, so it evaluates no key policy there; once it does, that pair's call must carry neither key.
 
 ### 8.2 SNS: a delivery the target refuses
 
@@ -511,7 +519,7 @@ Under `enforce`, `access.Advise`'s `WouldDeny` stops being advice and becomes th
 | Lambda DLQ | event deleted; `DeadLetterErrors` | aws-doc (8.5) |
 | Lambda ESM | create/update refused with `InvalidParameterValueException` when the execution role lacks the three SQS actions; at runtime per `lambda.esm.permission-loss` | provider-source text fragments; inferred runtime |
 | S3/SQS/SNS/SM to KMS (`AsCaller`) | evaluate the caller against the key policy and identity policy with `kms:ViaService` and the service's encryption context; surface the service's wrapper error (SQS `KMS.AccessDeniedException` 400, SNS `KMSAccessDenied` 400) | aws-doc (3.2, 8.7) |
-| Service principal into an SSE-KMS queue or topic | evaluate the key policy for the service principal (`kms:GenerateDataKey`, `kms:Decrypt`); refusal is a failed delivery as above | aws-doc (8.1) |
+| Service principal into an SSE-KMS queue or topic | evaluate the key policy for the service principal (`kms:GenerateDataKey`, `kms:Decrypt`), into a queue with the delivery's `aws:SourceArn` and `aws:SourceAccount` (amended 2026-12-26); refusal is a failed delivery as above. understudy asks about `kms:GenerateDataKey` into a queue only: SNS calls no KMS | aws-doc (8.1); the source keys inferred for S3 and EventBridge |
 
 Context per delivery: `aws:SourceArn` always; `aws:SourceAccount` per switches `sns.delivery.source-account`, `events.delivery.source-account-lambda` (present, IAM-ENF-22, recorded 2026-11-03, contrary to the troubleshooting page) and `events.delivery.source-account-sqs`; S3 always sends both (aws-doc); `aws:PrincipalServiceName` and `aws:PrincipalIsAWSService` true.
 
@@ -605,6 +613,7 @@ Leave unbound (501): EventBridge `PutPermission`/`RemovePermission`, Logs `PutRe
 | `events.delivery.denied-code` | `NO_PERMISSIONS` | aws-recorded (IAM-ENF-22, recorded 2026-11-03) | 8.4 | IAM-ENF-22 |
 | `events.delivery.source-account-lambda` | `present` | aws-recorded (IAM-ENF-22, recorded 2026-11-03), contrary to the troubleshooting page | 8.1 | IAM-ENF-22 |
 | `events.delivery.source-account-sqs` | `present` | aws-recorded (IAM-ENF-22, recorded 2026-11-03) | 8.1 | IAM-ENF-22 |
+| `sqs.sse-kms.delivery-source-keys` | `as-send-message`: the KMS call for a delivery into an SSE-KMS queue carries the `aws:SourceArn` and `aws:SourceAccount` of its `sqs:SendMessage` (added 2026-12-26) | inferred for S3 and EventBridge; for SNS the account is aws-doc and the topic ARN the AWS CDK's | 8.1 | IAM-ENF-43, not recorded |
 | `events.put-targets.sns-policy` | `unchanged` | aws-recorded (IAM-ENF-23, recorded 2026-11-03) | 8.4 | IAM-ENF-23 |
 | `lambda.esm.create-denied-text` | `The function execution role does not have permissions to call ReceiveMessage on SQS` | aws-recorded (IAM-ENF-24, recorded 2026-11-03) | 4.3, 8.6 | IAM-ENF-24 |
 | `lambda.esm.permission-loss` | `stay-enabled` (polls fail, nothing invoked, fields unchanged) | inferred; the fields stayed unchanged, whether polls fail is unsettled (IAM-ENF-25, recorded 2026-11-03) | 8.6 | IAM-ENF-25 |
@@ -640,7 +649,7 @@ Leave unbound (501): EventBridge `PutPermission`/`RemovePermission`, Logs `PutRe
 
 ## 13. Recording queue
 
-Run in the recording-kit shell (`docs/recording-kit.md` sections 1-2: `$P`, `$R`, `$A`, `$Q`, `$REC`, `rec`, `recurl`, `$E`). Agents never run these. On a free-plan project, an `explicit deny in a service control policy` answer is the guardrail, not the service: note it as `n/a (free-plan SCP)`. The helpers need `jq` and GNU `date` (on macOS, `date -u -v-15M +%FT%TZ` for `date -u -d '-15 min' +%FT%TZ`). Run 13.1, the cases and the 13.2 teardown in a kit shell of its own: 13.1 sets `B`, `K` and `KA`, and 13.36 sets `G`, which other queues set to other values (recording-kit.md 2); a queue run inside this one's lifetime would have 13.2 schedule its key for deletion and leak this one's. Every case below names its expected cost and time; together they cost under USD 0.50 (one KMS key for its 7-day pending window, about USD 0.25, and fractions of a cent of requests) and take about 4 hours (IAM-ENF-22 and IAM-ENF-25 grew by an hour when amended on 2026-11-11).
+Run in the recording-kit shell (`docs/recording-kit.md` sections 1-2: `$P`, `$R`, `$A`, `$Q`, `$REC`, `rec`, `recurl`, `$E`). Agents never run these. On a free-plan project, an `explicit deny in a service control policy` answer is the guardrail, not the service: note it as `n/a (free-plan SCP)`. The helpers need `jq` and GNU `date` (on macOS, `date -u -v-15M +%FT%TZ` for `date -u -d '-15 min' +%FT%TZ`). Run 13.1, the cases and the 13.2 teardown in a kit shell of its own: 13.1 sets `B`, `K` and `KA`, and 13.36 sets `G`, which other queues set to other values (recording-kit.md 2); a queue run inside this one's lifetime would have 13.2 schedule its key for deletion and leak this one's. Every case below names its expected cost and time; together they cost under USD 0.50 (one KMS key for its 7-day pending window, about USD 0.25, and fractions of a cent of requests) and take about 4 hours (IAM-ENF-22 and IAM-ENF-25 grew by an hour when amended on 2026-11-11). IAM-ENF-43, added 2026-12-26, adds a second KMS key, about USD 0.25, and 20 minutes.
 
 ### 13.1 Shared setup
 
@@ -1467,3 +1476,46 @@ rm -f "$REC/_work/IAM-ENF/lg.py" "$REC/_work/IAM-ENF/lg.zip"
 ```
 
 The two `delete-log-group` calls answer `ResourceNotFoundException` when the group was never created or the loop already deleted it.
+
+### 13.37 IAM-ENF-43. Source keys of the KMS call behind a delivery into an encrypted queue
+
+Not recorded. Settles `sqs.sse-kms.delivery-source-keys` (8.1): which `aws:SourceAccount` and `aws:SourceArn` the `kms:GenerateDataKey` call carries when SNS, S3 and EventBridge deliver into an SSE-KMS queue. Each case sets the key policy's condition, then uses a new queue, so SQS holds no data key from the case before. The queue policy admits the three services without a condition, so a missing message means the key refused it.
+
+```sh
+KD=$(aws kms create-key --description "$P-enf-sk" --query KeyMetadata.KeyId --output text)
+for case in control account source queue; do
+  DQ="$Q/$P-enf-sk-$case"; DQA="arn:aws:sqs:$R:$A:$P-enf-sk-$case"
+  case $case in
+    control) cond='{}' ;;
+    account) cond="{\"StringEquals\":{\"aws:SourceAccount\":\"$A\"}}" ;;
+    source)  cond="{\"ArnEquals\":{\"aws:SourceArn\":[\"$ET_ARN\",\"$RULE_ARN\",\"arn:aws:s3:::$B\"]}}" ;;
+    queue)   cond="{\"ArnEquals\":{\"aws:SourceArn\":\"$DQA\"}}" ;;
+  esac
+  aws kms put-key-policy --key-id "$KD" --policy-name default --policy "$(jq -nc --arg a "arn:aws:iam::$A:root" --argjson c "$cond" \
+    '{Version:"2012-10-17",Statement:[{Effect:"Allow",Principal:{AWS:$a},Action:"kms:*",Resource:"*"},
+      {Effect:"Allow",Principal:{Service:["sns.amazonaws.com","s3.amazonaws.com","events.amazonaws.com"]},Action:["kms:GenerateDataKey","kms:Decrypt"],Resource:"*",Condition:$c}]}')"
+  aws sqs create-queue --queue-name "$P-enf-sk-$case" --attributes "$(jq -nc --arg k "$KD" --arg p "$(jq -nc --arg q "$DQA" \
+    '{Version:"2012-10-17",Statement:[{Effect:"Allow",Principal:{Service:["sns.amazonaws.com","s3.amazonaws.com","events.amazonaws.com"]},Action:"sqs:SendMessage",Resource:$q}]}')" \
+    '{KmsMasterKeyId:$k,Policy:$p}')"
+  sleep 60
+  SUB=$(aws sns subscribe --topic-arn "$ET_ARN" --protocol sqs --notification-endpoint "$DQA" --return-subscription-arn --query SubscriptionArn --output text)
+  aws events put-targets --rule "$P-enf-r" --targets "Id=sk,Arn=$DQA"
+  aws s3api put-bucket-notification-configuration --bucket "$B" --skip-destination-validation --notification-configuration \
+    "{\"QueueConfigurations\":[{\"QueueArn\":\"$DQA\",\"Events\":[\"s3:ObjectCreated:*\"]}]}"
+  sleep 60
+  aws sns publish --topic-arn "$ET_ARN" --message "sk-$case"
+  aws events put-events --entries "[{\"Source\":\"$P.enf\",\"DetailType\":\"t\",\"Detail\":\"{\\\"case\\\":\\\"sk-$case\\\"}\"}]"
+  printf x | aws s3 cp - "s3://$B/sk-$case"
+  sleep 60
+  for i in 1 2 3; do
+    rec "IAM-ENF/43-$case-$i" aws sqs receive-message --queue-url "$DQ" --max-number-of-messages 10 --wait-time-seconds 20
+  done
+  aws sns unsubscribe --subscription-arn "$SUB"; aws events remove-targets --rule "$P-enf-r" --ids sk
+  aws s3api put-bucket-notification-configuration --bucket "$B" --notification-configuration '{}'
+  aws sqs delete-queue --queue-url "$DQ"
+done
+```
+
+`notes.md` lists per case which of the three services arrived. All three must arrive in `control`, or the case proves nothing. `source` against `queue` says whether `aws:SourceArn` is the delivery's source or the queue; understudy expects all three in `account` and `source` and none in `queue`.
+
+Cost about USD 0.25 (one KMS key for its 7-day pending window), 20 minutes. Teardown: `aws kms schedule-key-deletion --key-id "$KD" --pending-window-in-days 7`.

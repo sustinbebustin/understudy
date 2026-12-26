@@ -220,6 +220,24 @@ understudy journal --kind delivery
 8      2026-10-27T01:22:00.236664666Z  delivery       000000000000/us-east-1 sns-to-sqs orders -> orders attempt 1 dropped: no dead-letter queue is set and the target refused it with a client-side error, which is not retried: com.amazon.coral.service#AccessDenied: User: sns.amazonaws.com is not authorized to perform: sqs:SendMessage because no resource-based policy allows the sqs:SendMessage action
 ```
 
+A delivery into a queue encrypted with a customer managed key also needs that key's policy to allow the service `kms:GenerateDataKey`; grant `kms:Decrypt` with it, which AWS requires and understudy does not check on a send. The KMS call carries the same `aws:SourceArn` and `aws:SourceAccount` as the delivery, so a statement can admit only your own account's topics:
+
+```json
+{"Effect":"Allow","Principal":{"Service":"sns.amazonaws.com"},"Action":["kms:GenerateDataKey","kms:Decrypt"],"Resource":"*","Condition":{"StringEquals":{"aws:SourceAccount":"000000000000"}}}
+```
+
+With another account's id in the condition, the message is dropped, or goes to the dead-letter queue when one is set:
+
+```text
+11     2026-12-26T21:37:41.572194448Z  delivery       000000000000/us-east-1 sns-to-sqs orders -> orders attempt 1 dropped: no dead-letter queue is set and the target refused it with a client-side error, which is not retried: com.amazonaws.sqs#KmsAccessDenied: User: sns.amazonaws.com is not authorized to perform: kms:GenerateDataKey on resource: arn:aws:kms:us-east-1:000000000000:key/<key id> because no resource-based policy allows the kms:GenerateDataKey action (Service: AWSKMS; Status Code: 400; Error Code: AccessDeniedException; ...)
+```
+
+AWS documents `aws:SourceAccount` for SNS. That SNS sends the topic as `aws:SourceArn` follows the AWS CDK, and what S3 and EventBridge send to the key is inferred ([differences](differences.md#sqs)).
+
+A queue encrypted with the AWS managed key `alias/aws/sqs` takes no deliveries: that key's policy admits only the account's own principals, and AWS lets nobody change it. `enforce` refuses every delivery into such a queue. `off` delivers it without an advisory, so the sign there is an `understudy iam policy` line saying that the managed key must allow the service. That statement cannot be added, since `PutKeyPolicy` on the managed key fails: encrypt the queue with a customer managed key instead.
+
+An encrypted topic needs no key policy here: understudy stores a topic's `KmsMasterKeyId` and never calls KMS for it.
+
 An event bus's policy, set with `PutPermission`, is evaluated like the other resource policies, for `PutEvents` to the bus and for the events rules forward to it. A user whose identity policy allows `events:PutEvents` on `*` is still refused once the root puts a bus policy with an explicit `Deny` for it (the first command as the root, the second as the user):
 
 ```sh
@@ -231,7 +249,7 @@ aws events put-events --entries '[{"Source":"app","DetailType":"order","Detail":
 aws: [ERROR]: An error occurred (AccessDeniedException) when calling the PutEvents operation: User: arn:aws:iam::000000000000:user/app is not authorized to perform: events:PutEvents on resource: arn:aws:events:us-east-1:000000000000:event-bus/default with an explicit deny in a resource-based policy
 ```
 
-The statements such deliveries need are the second part of [`understudy iam policy`](#print-the-policy). Which delivery choices are inferred is listed by `understudy coverage --switches` (the `*.delivery.*`, `sns.subscribe.*`, `events.put-targets.*` and `s3.notification.*` switches).
+The statements such deliveries need are the second part of [`understudy iam policy`](#print-the-policy). Which delivery choices are inferred is listed by `understudy coverage --switches` (the `*.delivery.*`, `sqs.sse-kms.delivery-source-keys`, `sns.subscribe.*`, `events.put-targets.*` and `s3.notification.*` switches).
 
 ## Make calls as the principal
 
@@ -275,6 +293,7 @@ arn:aws:iam::000000000000:role/worker  direct  sqs:SendMessage     arn:aws:sqs:u
 - `direct`: the principal itself.
 - `caller`: a service, with the principal's identity, such as S3 calling KMS for an SSE-KMS object.
 - `execution-role`: understudy, as a function's role, such as creating its log group, writing its logs or polling its SQS event source, or a permission of the role a configuration call or a Scheduler invocation checks, such as its write to a Lambda destination.
+- `service`: a service principal delivering, such as SNS sending to a queue, and the KMS call SQS makes to store what it sent in an encrypted queue.
 
 `--service sqs` narrows to one IAM prefix. The usage lists exact ARNs, except that S3 object calls are listed per bucket as `arn:aws:s3:::<bucket>/*`, so the record grows with the buckets a run used, not its keys; `understudy journal` shows each call's exact object.
 
@@ -370,7 +389,7 @@ arn:aws:iam::000000000000:root  direct  apigateway:GET                  arn:aws:
 
 `MISSING123` is not an id understudy mints, so its ARN stays exact, but `??????????` matches it, so its statement keeps only `apigateway:DELETE`.
 
-The second part lists the resource-policy statements that SNS, S3, EventBridge and Lambda deliveries would need on AWS: a queue policy allowing the topic, a function permission allowing the rule. Each names the `aws:SourceAccount` the delivery sends. Under `off` understudy attempts those deliveries anyway, and journals a `policy-would-deny` advisory for each one the target's stored policy would refuse; under `enforce` the target refuses them ([Deliveries](#deliveries)).
+The second part lists the resource-policy statements that SNS, S3, EventBridge and Lambda deliveries would need on AWS: a queue policy allowing the topic, a function permission allowing the rule, the policy of an encrypted queue's key allowing the service. Each names the `aws:SourceAccount` the delivery sends. A key's line names only `kms:GenerateDataKey`, the one KMS call understudy makes on a send; AWS requires `kms:Decrypt` in the same statement. A line for the key behind `alias/aws/sqs` cannot be followed: the queue needs a customer managed key ([Deliveries](#deliveries)). Under `off` understudy attempts those deliveries anyway, and journals a `policy-would-deny` advisory for each one the target's stored policy would refuse, though not for a key's; under `enforce` the target refuses them ([Deliveries](#deliveries)).
 
 Only deliveries are listed. Two kinds of call are the service acting on its own behalf: S3 checking that each destination exists when you configure a bucket's notifications, and DynamoDB deleting expired TTL items. On AWS, S3 validates a destination by sending it a test message, which needs the same grant as a delivery, so it adds nothing to the policy; understudy's existence check is not that message. Neither `iam usage` nor the resource policies list these calls. So a bucket that notifies a queue needs only `sqs:SendMessage` from the bucket. With `queue-policy.json` holding the queue's policy as its `Policy` attribute and `notification.json` sending `s3:ObjectCreated:*` to the queue:
 
