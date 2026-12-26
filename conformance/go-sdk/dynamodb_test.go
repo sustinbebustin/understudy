@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/aws/aws-sdk-go-v2/service/iam"
 )
 
 // Research: docs/research/dynamodb-local.md, error-matrix.md 5.5.
@@ -360,4 +362,88 @@ func TestDynamoDBItems(t *testing.T) {
 			t.Errorf("DescribeLimits = %+v", limits)
 		}
 	})
+}
+
+// A user whose only policy allows dynamodb:Query and dynamodb:Scan on a
+// secondary index's ARN, table/<table>/index/<index>, reads the index: AWS
+// authorizes a read that names an index on the index, not on its table
+// (iam-enforcement-surfaces.md 10.5; the developer guide's policy that
+// "allows queries on a secondary index" names the index ARN alone). The
+// same user's read of the table is denied on AWS, which a server that does
+// not enforce IAM cannot show, so it is not asserted here; the IAM loop
+// (conformance/iam-loop) runs this test under enforcement.
+func TestDynamoDBIndexOnlyPolicy(t *testing.T) {
+	t.Parallel()
+	requireDynamoDB(t)
+	ctx := t.Context()
+	client := dynamodb.NewFromConfig(awsCfg)
+	iamClient := iam.NewFromConfig(awsCfg)
+	const indexName = "ByTitle"
+	tableName := name(t, "scores")
+	_, err := client.CreateTable(ctx, &dynamodb.CreateTableInput{
+		TableName: aws.String(tableName),
+		AttributeDefinitions: []types.AttributeDefinition{
+			{AttributeName: aws.String("UserId"), AttributeType: types.ScalarAttributeTypeS},
+			{AttributeName: aws.String("GameTitle"), AttributeType: types.ScalarAttributeTypeS},
+		},
+		KeySchema: []types.KeySchemaElement{{AttributeName: aws.String("UserId"), KeyType: types.KeyTypeHash}},
+		GlobalSecondaryIndexes: []types.GlobalSecondaryIndex{{
+			IndexName:  aws.String(indexName),
+			KeySchema:  []types.KeySchemaElement{{AttributeName: aws.String("GameTitle"), KeyType: types.KeyTypeHash}},
+			Projection: &types.Projection{ProjectionType: types.ProjectionTypeAll},
+		}},
+		BillingMode: types.BillingModePayPerRequest,
+	})
+	ok(t, err, "CreateTable "+tableName)
+	t.Cleanup(func() {
+		_, _ = client.DeleteTable(context.Background(), &dynamodb.DeleteTableInput{TableName: aws.String(tableName)})
+	})
+	err = dynamodb.NewTableExistsWaiter(client).Wait(ctx, &dynamodb.DescribeTableInput{TableName: aws.String(tableName)}, 3*time.Minute)
+	ok(t, err, "waiting for "+tableName+" to be ACTIVE")
+	_, err = client.PutItem(ctx, &dynamodb.PutItemInput{
+		TableName: aws.String(tableName), Item: map[string]types.AttributeValue{"UserId": ddbS("u1"), "GameTitle": ddbS("Meteor Blasters")},
+	})
+	ok(t, err, "PutItem")
+
+	userName := name(t, "index-reader")
+	_, err = iamClient.CreateUser(ctx, &iam.CreateUserInput{UserName: aws.String(userName)})
+	ok(t, err, "CreateUser")
+	t.Cleanup(func() {
+		_, _ = iamClient.DeleteUser(context.Background(), &iam.DeleteUserInput{UserName: aws.String(userName)})
+	})
+	indexArn := "arn:aws:dynamodb:" + region() + ":" + account(t) + ":table/" + tableName + "/index/" + indexName
+	_, err = iamClient.PutUserPolicy(ctx, &iam.PutUserPolicyInput{
+		UserName: aws.String(userName), PolicyName: aws.String("index-only"),
+		PolicyDocument: aws.String(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["dynamodb:Query","dynamodb:Scan"],"Resource":"` + indexArn + `"}]}`),
+	})
+	ok(t, err, "PutUserPolicy")
+	t.Cleanup(func() {
+		_, _ = iamClient.DeleteUserPolicy(context.Background(), &iam.DeleteUserPolicyInput{UserName: aws.String(userName), PolicyName: aws.String("index-only")})
+	})
+	key, err := iamClient.CreateAccessKey(ctx, &iam.CreateAccessKeyInput{UserName: aws.String(userName)})
+	ok(t, err, "CreateAccessKey")
+	t.Cleanup(func() {
+		_, _ = iamClient.DeleteAccessKey(context.Background(), &iam.DeleteAccessKeyInput{UserName: aws.String(userName), AccessKeyId: key.AccessKey.AccessKeyId})
+	})
+
+	cfg := awsCfg.Copy()
+	cfg.Credentials = credentials.NewStaticCredentialsProvider(aws.ToString(key.AccessKey.AccessKeyId), aws.ToString(key.AccessKey.SecretAccessKey), "")
+	reader := dynamodb.NewFromConfig(cfg)
+	// A new access key and its user's policy take a few seconds to reach
+	// every AWS endpoint, so the first read is retried.
+	eventually(t, 30*time.Second, time.Second, "Query of the index as the index-only user", func() (bool, string) {
+		q, err := reader.Query(ctx, &dynamodb.QueryInput{
+			TableName: aws.String(tableName), IndexName: aws.String(indexName), KeyConditionExpression: aws.String("GameTitle = :g"),
+			ExpressionAttributeValues: map[string]types.AttributeValue{":g": ddbS("Meteor Blasters")},
+		})
+		if err != nil {
+			return false, err.Error()
+		}
+		return q.Count == 1, "Count " + strconv.Itoa(int(q.Count)) + ", want 1"
+	})
+	scan, err := reader.Scan(ctx, &dynamodb.ScanInput{TableName: aws.String(tableName), IndexName: aws.String(indexName)})
+	ok(t, err, "Scan of the index as the index-only user")
+	if scan.Count != 1 {
+		t.Errorf("Scan of the index = Count %d, want 1", scan.Count)
+	}
 }

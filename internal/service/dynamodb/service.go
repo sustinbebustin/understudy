@@ -123,9 +123,11 @@ func (s *Service) bindItems(b dynamodbapi.Binder) {
 	deleteItem := named(func(in *dynamodbapi.DeleteItemInput) string { return in.TableName })
 	b.DeleteItemRaw(fed(s, passthrough(s, deleteItem, echoed(deleteItem)), deleteItem), notes(noThroughput, noConflicts), tables(deleteItem))
 	query := named(func(in *dynamodbapi.QueryInput) string { return in.TableName })
-	b.QueryRaw(passthrough(s, query, echoed(query)), notes(noThroughput), tables(query))
+	b.QueryRaw(passthrough(s, query, echoed(query)), notes(noThroughput), tables(query),
+		onIndex("Query", func(in *dynamodbapi.QueryInput) (string, *string) { return in.TableName, in.IndexName }))
 	scan := named(func(in *dynamodbapi.ScanInput) string { return in.TableName })
-	b.ScanRaw(passthrough(s, scan, echoed(scan)), notes(noThroughput, parallelScan), tables(scan))
+	b.ScanRaw(passthrough(s, scan, echoed(scan)), notes(noThroughput, parallelScan), tables(scan),
+		onIndex("Scan", func(in *dynamodbapi.ScanInput) (string, *string) { return in.TableName, in.IndexName }))
 	batchGet := func(in *dynamodbapi.BatchGetItemInput) []string { return slices.Sorted(maps.Keys(in.RequestItems)) }
 	b.BatchGetItemRaw(passthrough(s, batchGet, echoed(batchGet, "Responses", "UnprocessedKeys")), notes(noThroughput), tables(batchGet))
 	batchWrite := func(in *dynamodbapi.BatchWriteItemInput) []string { return slices.Sorted(maps.Keys(in.RequestItems)) }
