@@ -1615,7 +1615,7 @@ Raw operations:
 | DeleteMessageBatch | partial | inferred, 2 of 9 claims | a receipt handle of a queue in another account or Region, or of a message gone from another queue, is reported successful as one of a deleted message, where AWS fails it as not valid for this queue by inference from sqs/R01 06-delete-batch |
 | ReceiveMessage | partial | contradicted (sqs/R01/02-recv1.json), 15 of 33 claims | a message's Attributes are sorted by name, where AWS writes them in an order of its own |
 | RemovePermission | partial | inferred, 1 of 7 claims | statements are stored in the queue's Policy attribute, evaluated under iam.enforce=advise, which journals each denial, and enforced under iam.enforce=enforce; conditions on keys understudy cannot compute evaluate as absent and journal an advisory naming the key |
-| SendMessage | partial | inferred, 7 of 25 claims | a message SNS or S3 delivers shows SenderId <role id>:AWS-CLOUDCAST or <role id>:S3-PROD-END with one fixed AROA role id for the partition, where AWS shows role ids of its own (inferred) |
+| SendMessage | partial | inferred, 8 of 26 claims | a message SNS or S3 delivers shows SenderId <role id>:AWS-CLOUDCAST or <role id>:S3-PROD-END with one fixed AROA role id for the partition, where AWS shows role ids of its own (inferred) |
 
 Internal operations:
 
@@ -1803,7 +1803,7 @@ Internal operations:
 
 Named behavior choice points, labelled by what backs their values, with the research they rest on and the parity scenario step that settles them, or why none does. A recorded deviation, where AWS was recorded doing otherwise, keeps the label of understudy's own choice and a reason that opens "AWS contradicts it". The count and order follow the label the code states; the Label column shows the recording's verdict where a replayed step settles or contradicts the switch.
 
-245 switches: 151 aws-recorded, 1 third-party-recorded, 14 aws-doc, 79 inferred.
+246 switches: 151 aws-recorded, 1 third-party-recorded, 14 aws-doc, 80 inferred.
 
 | Switch | Value | Label | Reference | Settled by |
 |---|---|---|---|---|
@@ -2049,6 +2049,7 @@ Named behavior choice points, labelled by what backs their values, with the rese
 | `sqs.fifo.sequence-number` | `20-digit-decimal-per-queue` | inferred | docs/research/sqs.md#3-identifiers-and-formats | none: sqs/R01#07-fifo-recv1 records the 20-digit form but not how the numbers count |
 | `sqs.queueDeletedRecently` | `ignore` | inferred | docs/ARCHITECTURE.md#9-the-clock | none: a deliberate departure from AWS (ARCHITECTURE.md 9), which a recording does not change |
 | `sqs.sse-kms.data-key` | `generate-on-every-send` | inferred | docs/research/sqs.md#4-queue-attributes | none: unrecorded: IAM-ENF-29 records a first send only |
+| `sqs.sse-kms.delivery-source-keys` | `as-send-message` | inferred | docs/research/iam-enforcement-surfaces.md#8.1 | none: unrecorded: for SNS, AWS documents a key policy on aws:SourceAccount and the AWS CDK writes one on aws:SourceArn, the topic's ARN; inferred for S3 (the bucket and its owner) and EventBridge (the rule and its account), which AWS only lists as supporting aws:SourceArn with an encrypted queue (iam-enforcement-surfaces.md 8.1) |
 | `sqs.sse-kms.key-error` | `KmsNotFound, KmsDisabled or KmsInvalidState, KMS's message then the AWSKMS suffix` | inferred | docs/research/sqs.md#4-queue-attributes | none: unrecorded: IAM-ENF-29 records the denial only |
 | `sqs.visibility.ceiling-from` | `latest-receive` | inferred | docs/research/sqs.md#72-receipt-handles-deletemessage-changemessagevisibility | none: unrecorded: no recording reaches the 12-hour ceiling |
 | `ssm.list.order` | `name-ascending` | contradicted (ssm/SSM-20/01-default-page.json) | docs/research/ssm-parameters.md#74-getparametersbypath | ssm/SSM-20#01-default-page |
