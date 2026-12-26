@@ -74,7 +74,7 @@ An event bus target without `Input` gets `{}` as its `detail` instead. Each targ
 
 ## Time zones, at() and DELETE
 
-A `cron()` is evaluated in its `--schedule-expression-timezone`, and an `at()` is a civil time in it. Across a daylight saving change a cron fires once in the repeated hour when clocks go back, and not at all for a time the change skips. A `rate()` ignores its zone. `--action-after-completion DELETE` removes a schedule once it has handed over its last invocation. This section deletes `every-15m` and sends to a queue of its own, so the earlier messages, visible again once the clock passes their visibility timeout, do not mix in:
+A `cron()` is evaluated in its `--schedule-expression-timezone`, and an `at()` is a civil time in it. When clocks go back, a cron at a local time that occurs twice fires once, at the second: `cron(30 1 * * ? *)` in `America/New_York` skips 2026-11-01T05:30:00Z (01:30 EDT) and fires at 06:30:00Z (01:30 EST). It does not fire for a local time the spring change skips. A `rate()` ignores its zone. `--action-after-completion DELETE` removes a schedule once it has handed over its last invocation. This section deletes `every-15m` and sends to a queue of its own, so the earlier messages, visible again once the clock passes their visibility timeout, do not mix in:
 
 ```sh
 aws scheduler delete-schedule --name every-15m

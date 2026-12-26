@@ -723,7 +723,9 @@ func (p *plan) bounded(t time.Time, ok bool) run {
 
 // nextRun is the run after the invocation scheduled at prev, counted from
 // its scheduled instant, not its due one (scheduler.md 14.3.7): an at()
-// is completed, a rate steps one interval, a cron takes its next match.
+// is completed, a rate steps one interval, a cron takes its next match. A
+// cron counts from the last pass of prev's civil minute, so a run that
+// atLastPass left at the first pass is not repeated at the second.
 func nextRun(p plan, prev scheduled) run {
 	switch e := p.expression.(type) {
 	case atExpr:
@@ -731,9 +733,28 @@ func nextRun(p plan, prev scheduled) run {
 	case rateExpr:
 		return p.bounded(prev.At.Wire().Add(e.every), true)
 	case cronExpr:
-		return p.bounded(schedexpr.NextIn(e.cron, prev.At.Wire(), p.loc))
+		return p.bounded(schedexpr.NextIn(e.cron, schedexpr.LastPass(prev.At.Wire(), p.loc), p.loc))
 	}
 	return ended{}
+}
+
+// atLastPass is r, a run read from a snapshot, with a cron's invocation
+// moved from the first pass of a repeated local time, where 0.2.1 and
+// earlier planned it, to the second (scheduler.md 5.4, 14.3.3). It keeps
+// its flexible-window offset, and the minutes of the first pass that have
+// already fired are not planned again. An invocation whose second pass is
+// not before EndDate stays: its schedule was accepted with that one.
+func (p *plan) atLastPass(r run) run {
+	at, ok := r.(scheduled)
+	if _, cron := p.expression.(cronExpr); !ok || !cron {
+		return r
+	}
+	last := schedexpr.LastPass(at.At.Wire(), p.loc)
+	if p.end != nil && !last.Before(*p.end) {
+		return r
+	}
+	moved := clock.FromWire(last)
+	return scheduled{At: moved, Due: at.Due.Add(moved.Sub(at.At))}
 }
 
 // catchUp is the run of a plan whose invocation at, scheduled before now,
