@@ -153,7 +153,7 @@ Counts are from [docs/coverage.md](docs/coverage.md), which lists every operatio
 | CloudWatch Logs | 118 | 9 | 0 | 9 | 100 |
 | Secrets Manager | 23 | 1 | 0 | 14 | 8 |
 | KMS | 54 | 5 | 2 | 20 | 27 |
-| IAM | 180 | 10 | 1 | 53 | 116 |
+| IAM | 180 | 10 | 1 | 59 | 110 |
 | STS | 11 | 1 | 0 | 3 | 7 |
 | EventBridge | 57 | 6 | 1 | 15 | 35 |
 | EventBridge Scheduler | 12 | 0 | 0 | 12 | 0 |

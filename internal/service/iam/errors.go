@@ -188,6 +188,26 @@ func errRootAccessKeys() *awserr.Error {
 	return iamapi.ErrNotImplemented("understudy does not manage access keys of the account's root user; any access key id it did not mint already signs as the root. Pass UserName to create a key for an IAM user. Run 'understudy coverage --service iam' for what is supported.")
 }
 
+// errNoLoginProfile answers DeleteLoginProfile for a user without a
+// password, which every user is. NoSuchEntity is the error the operation
+// declares; the text is inferred (iam-sts-kms.md 3.7), and the switch
+// iam.login-profile.missing-text reports it.
+func errNoLoginProfile(user string) *awserr.Error {
+	return iamapi.ErrNoSuchEntityException("Login Profile for User " + user + " cannot be found.")
+}
+
+// errRootLoginProfile answers a root caller's DeleteLoginProfile without
+// UserName, which AWS serves only for an AssumeRoot session.
+func errRootLoginProfile() *awserr.Error {
+	return iamapi.ErrNotImplemented("understudy does not manage the password of the account's root user, and AWS deletes it only for an AssumeRoot session, which understudy does not have. Pass UserName to delete the password of an IAM user. Run 'understudy coverage --service iam' for what is supported.")
+}
+
+// errCredentialsMember answers ListServiceSpecificCredentials with member,
+// AllUsers or ServiceName, set.
+func errCredentialsMember(member string) *awserr.Error {
+	return iamapi.ErrNotImplemented("understudy does not implement ListServiceSpecificCredentials with " + member + ": what AWS answers when it refuses AllUsers or a ServiceName is not recorded. No service-specific credential exists, since CreateServiceSpecificCredential is not implemented, so leave out AllUsers and ServiceName to list a user's credentials, which are none. Run 'understudy coverage --service iam' for what is supported.")
+}
+
 // errNonUserCredentials answers an operation that defaults to the calling
 // user when the caller is a role session, a service or anonymous.
 func errNonUserCredentials() *awserr.Error {
