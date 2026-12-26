@@ -112,7 +112,7 @@ A new wire protocol needs an ADR; the protocol compliance corpus already carries
 | Unit and service tests | `just test` | Service semantics on the emulator clock through `kernel.Invoke`; property tests for engines and codecs; generator golden tests; the examples in AWS's models |
 | Protocol compliance | `go test -race -run TestCorpus ./internal/protocoltest` | Codecs and error writers against Smithy's official compliance corpus, as a ratchet over `internal/protocoltest/baseline.json` |
 | Parity replay | `go test -race ./internal/parity` | Real AWS exchanges under `testdata/parity` replayed against an in-process server, as a ratchet over `internal/parity/baseline.json` ([testdata/README.md](testdata/README.md#replay-scenarios)) |
-| Fuzzing | `go test -run '^$' -fuzz '^FuzzWildcard$' -fuzztime 30s ./internal/ruler` | Generated inputs find no panic and no disagreement with a target's reference; see below |
+| Fuzzing | `go test -run '^$' -fuzz '^FuzzWildcard$' -fuzztime 30s ./internal/ruler` | Generated inputs find no panic, no broken property and no disagreement with a target's reference; see [Fuzzing](#fuzzing) |
 | Docker integration | `just test-docker` | Lambda execution, DynamoDB Local, container networking, the image |
 | Smoke | `just smoke` | The built binary serves one request per service, over HTTP and TLS |
 | Budgets | `just budgets` | Binary size, startup time, idle memory, cold build time, lint time and the journal ring's defaults stay under their ceilings |
@@ -124,11 +124,25 @@ A new wire protocol needs an ADR; the protocol compliance corpus already carries
 | Suite and example lint | `just lint-suites` | Every Go module under `conformance/` and `examples/` passes golangci-lint with its own `.golangci.yml`, the boto3 suite passes ruff, and the suites' shell scripts pass `shellcheck -x`; it needs no AWS and no server |
 | Testcontainers modules | `just testcontainers` | The Go, Python and Node modules start the image from `just image`, pass their own lint, and drive it with real clients; each module's `testcontainers/<language>/run.sh` runs one |
 
-`just test` runs a fuzz target on its seeds only, and nothing runs `-fuzz` for you: after changing a parser or matcher that has targets, fuzz each of them for a minute or more. `git grep '^func Fuzz'` lists them. `-fuzz` takes one target in one package, so anchor its name with `^` and `$`. A failure is written to `testdata/fuzz/<target>/` in the package, where `just test` replays it: commit that file with the fix, or add the input as an `f.Add` seed. A target built on `rapid.MakeFuzz` reads its input as a stream of random draws and prints what it drew; its file is good only until the generators change, so turn such a failure into a table case instead.
-
 When a fix makes a protocol compliance case pass, record it with `just protocoltest-baseline`. A case understudy cannot pass yet goes in `internal/protocoltest/skips.json` with its reason; the ratchet fails if a passing case regresses or the baseline would shrink.
 
 The parity ratchet fails when a replayed step's outcome or a claim's result changes, naming the step. Once the change is intended, record it with `just parity-baseline` and regenerate the coverage page with `just coverage-check`. A step that newly differs from its recording is a finding: fix understudy or the research, never the scenario.
+
+## Fuzzing
+
+`just test` runs a fuzz target on its seeds only, and nothing runs `-fuzz` for you: after changing a parser or matcher that has targets, fuzz each of them for a minute or more. `git grep '^func Fuzz'` lists them. `-fuzz` takes one target in one package, so anchor its name with `^` and `$`.
+
+A failure is written to `testdata/fuzz/<target>/` in the package, where `just test` replays it: commit that file with the fix, or add the input as an `f.Add` seed. When the expectation is AWS's behaviour, as it is for the Step Functions targets, make the input a named test beside the fix instead and delete the file. A target built on `rapid.MakeFuzz` reads its input as a stream of random draws and prints what it drew; its file is good only until the generators change, so turn such a failure into a table case instead. When the fix is not yours to make, report the input, and keep the target fuzzing by leaving such inputs out under a `Known defect, reported and not fixed here` comment.
+
+The Step Functions targets:
+
+| Package | Targets |
+|---|---|
+| `./internal/service/sfn/asl` | `FuzzParse` (the definition parser), `FuzzRun` (a definition, an input and scripted Lambda answers, run to an outcome and across saves and loads), `FuzzMachines` (the same over generated state machines) |
+| `./internal/service/sfn/asl/jsonpath` | `FuzzParse`, `FuzzEval`, `FuzzPlace` |
+| `./internal/service/sfn/asl/intrinsic` | `FuzzParse`, `FuzzEval` |
+
+Under `-fuzz` an ASL run goes on to the 25,000-event history limit; in `just test` a run that loops is left after 200 steps, so the seeds stay fast.
 
 ## Benchmarks
 
