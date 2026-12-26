@@ -112,6 +112,7 @@ A new wire protocol needs an ADR; the protocol compliance corpus already carries
 | Unit and service tests | `just test` | Service semantics on the emulator clock through `kernel.Invoke`; property tests for engines and codecs; generator golden tests; the examples in AWS's models |
 | Protocol compliance | `go test -race -run TestCorpus ./internal/protocoltest` | Codecs and error writers against Smithy's official compliance corpus, as a ratchet over `internal/protocoltest/baseline.json` |
 | Parity replay | `go test -race ./internal/parity` | Real AWS exchanges under `testdata/parity` replayed against an in-process server, as a ratchet over `internal/parity/baseline.json` ([testdata/README.md](testdata/README.md#replay-scenarios)) |
+| Fuzzing | `go test -run '^$' -fuzz '^FuzzWildcard$' -fuzztime 30s ./internal/ruler` | Generated inputs find no panic and no disagreement with a target's reference; see below |
 | Docker integration | `just test-docker` | Lambda execution, DynamoDB Local, container networking, the image |
 | Smoke | `just smoke` | The built binary serves one request per service, over HTTP and TLS |
 | Budgets | `just budgets` | Binary size, startup time, idle memory, cold build time, lint time and the journal ring's defaults stay under their ceilings |
@@ -122,6 +123,8 @@ A new wire protocol needs an ADR; the protocol compliance corpus already carries
 | Conformance | `conformance/<suite>/run.sh` | Real clients against a real server; see below |
 | Suite and example lint | `just lint-suites` | Every Go module under `conformance/` and `examples/` passes golangci-lint with its own `.golangci.yml`, the boto3 suite passes ruff, and the suites' shell scripts pass `shellcheck -x`; it needs no AWS and no server |
 | Testcontainers modules | `just testcontainers` | The Go, Python and Node modules start the image from `just image`, pass their own lint, and drive it with real clients; each module's `testcontainers/<language>/run.sh` runs one |
+
+`just test` runs a fuzz target on its seeds only, and nothing runs `-fuzz` for you: after changing a parser or matcher that has targets, fuzz each of them for a minute or more. `git grep '^func Fuzz'` lists them. `-fuzz` takes one target in one package, so anchor its name with `^` and `$`. A failure is written to `testdata/fuzz/<target>/` in the package, where `just test` replays it: commit that file with the fix, or add the input as an `f.Add` seed. A target built on `rapid.MakeFuzz` reads its input as a stream of random draws and prints what it drew; its file is good only until the generators change, so turn such a failure into a table case instead.
 
 When a fix makes a protocol compliance case pass, record it with `just protocoltest-baseline`. A case understudy cannot pass yet goes in `internal/protocoltest/skips.json` with its reason; the ratchet fails if a passing case regresses or the baseline would shrink.
 
