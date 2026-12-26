@@ -2,84 +2,44 @@ package cbor_test
 
 import (
 	"bytes"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
-	"maps"
-	"os"
-	"slices"
+	"strings"
 	"testing"
 
+	"github.com/sustinbebustin/understudy/internal/fuzzseed"
 	"github.com/sustinbebustin/understudy/internal/protocol/cbor"
 )
 
-// corpusModel is the vendored Smithy protocol compliance corpus, read for
-// its rpcv2Cbor bodies (third_party/smithy-protocol-tests/README.md).
-const corpusModel = "../../../third_party/smithy-protocol-tests/model.json"
+// A decode allocates at most this: a value and a slice slot for every byte,
+// doubled as containers grow, never the lengths a head declares.
+const (
+	cborFixedBytes   = 64 << 10
+	cborBytesPerByte = 512
+)
 
-// rpcv2CborBodies returns the decoded body of every rpcv2Cbor request and
-// response compliance case that has one: the bytes Smithy clients and
-// servers put on the wire, as fuzz seeds.
-func rpcv2CborBodies(f *testing.F) [][]byte {
-	f.Helper()
-	raw, err := os.ReadFile(corpusModel)
-	if err != nil {
-		f.Fatalf("reading the protocol corpus: %v", err)
-	}
-	var model struct {
-		Shapes map[string]struct {
-			Traits map[string]json.RawMessage `json:"traits"`
-		} `json:"shapes"`
-	}
-	if err := json.Unmarshal(raw, &model); err != nil {
-		f.Fatalf("parsing %s: %v", corpusModel, err)
-	}
-	var bodies [][]byte
-	// Sorted, so a seed keeps its number from run to run.
-	for _, name := range slices.Sorted(maps.Keys(model.Shapes)) {
-		shape := model.Shapes[name]
-		for _, trait := range []string{"smithy.test#httpRequestTests", "smithy.test#httpResponseTests"} {
-			cases, ok := shape.Traits[trait]
-			if !ok {
-				continue
-			}
-			var list []struct {
-				ID       string `json:"id"`
-				Protocol string `json:"protocol"`
-				Body     string `json:"body"`
-			}
-			if err := json.Unmarshal(cases, &list); err != nil {
-				f.Fatalf("parsing %s on %s: %v", trait, name, err)
-			}
-			for _, c := range list {
-				if c.Protocol != "smithy.protocols#rpcv2Cbor" || c.Body == "" {
-					continue
-				}
-				body, err := base64.StdEncoding.DecodeString(c.Body)
-				if err != nil {
-					f.Fatalf("case %s: body is not base64: %v", c.ID, err)
-				}
-				bodies = append(bodies, body)
-			}
-		}
-	}
-	if len(bodies) == 0 {
-		f.Fatalf("%s holds no rpcv2Cbor case with a body; the corpus layout changed", corpusModel)
-	}
-	return bodies
-}
-
-// FuzzDecode checks the two properties malformed-input handling rests on
+// FuzzDecode checks the properties malformed-input handling rests on
 // (wire-cbor.md section 7): Decode never panics, failing only with a
-// *MalformedError that names its problem, and a tree it accepts encodes
-// canonically and decodes back to itself. Seeds are the rpcv2Cbor
-// compliance bodies plus every regression input under testdata/fuzz.
+// *MalformedError that names its problem, allocates by the bytes it is
+// given, and a tree it accepts encodes canonically and decodes back to
+// itself. Seeds are the rpcv2Cbor compliance bodies, heads declaring more
+// than they hold, and every regression input under testdata/fuzz.
 func FuzzDecode(f *testing.F) {
-	for _, body := range rpcv2CborBodies(f) {
+	for _, body := range fuzzseed.CorpusBodies(f, "rpcv2Cbor") {
 		f.Add(body)
 	}
+	for _, hostile := range []string{
+		"\x9b\x00\x00\x00\x00\xff\xff\xff\xff", "\xbb\x7f\xff\xff\xff\xff\xff\xff\xff", "\x7b\x00\x00\x00\x00\xff\xff\xff\xff", "\x5b\xff\xff\xff\xff\xff\xff\xff\xff",
+		strings.Repeat("\x9a\x00\x00\xff\xff", 100), strings.Repeat("\x9f", 200), strings.Repeat("\x81", 129), strings.Repeat("\xc0", 200) + "\x00",
+	} {
+		f.Add([]byte(hostile))
+	}
 	f.Fuzz(func(t *testing.T, body []byte) {
-		v, err := cbor.Decode(body)
+		var v cbor.Value
+		var err error
+		allocated := fuzzseed.Allocated(func() { v, err = cbor.Decode(body) })
+		if limit := uint64(cborFixedBytes + cborBytesPerByte*len(body)); allocated > limit {
+			t.Fatalf("decoding %d bytes allocated %d, over %d", len(body), allocated, limit)
+		}
 		if err != nil {
 			if malformed, ok := errors.AsType[*cbor.MalformedError](err); !ok || malformed.Problem == 0 {
 				t.Fatalf("Decode(%x) error = %v, want a *MalformedError naming its problem", body, err)
