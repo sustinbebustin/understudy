@@ -150,8 +150,12 @@ func keyResolved[In any](s *Service, resolve func(*kernel.Call, string) []aws.AR
 // principals through the service alone (managedKey.policy), so an identity
 // policy need not (iam-evaluation.md 4.3). The DescribeKey CloudWatch Logs
 // forwards on aws/s3 is not one: the key's policy leaves it to the caller's
-// identity policies.
+// identity policies. Nor is the call SQS forwards for a delivery: the policy
+// grants no service principal (iam-enforcement-surfaces.md 7.1).
 func (s *Service) managedKeyGrants(c *kernel.Call, key aws.ARN) bool {
+	if _, delivery := c.ForwardedDelivery(); delivery {
+		return false
+	}
 	forwarder, forwarded := c.ForwardedBy()
 	id, isKey := strings.CutPrefix(key.Resource, "key/")
 	scope, serr := aws.ScopeOf(key)
