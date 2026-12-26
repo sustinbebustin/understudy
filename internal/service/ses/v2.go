@@ -24,13 +24,15 @@ import (
 // The v2 coverage notes (ses.md 11.1).
 const (
 	createEmailIdentityCoverage = "email identities start PENDING with DKIM NOT_STARTED; domains get three random Easy DKIM tokens and stay PENDING; " +
+		"the create's own answer has no DkimAttributes for an address and DKIM NOT_STARTED for an Easy DKIM domain, as recorded (SES-12, SES-13), " +
+		"and PENDING without a SigningHostedZone for a BYODKIM domain, as its read has (unrecorded); " +
 		"DkimSigningAttributes: the key length and whether a BYODKIM selector was given are stored and read back, nothing signs, " +
 		"and a DomainSigningAttributesOrigin in another Region (DEED) reads back AWS_SES; " +
 		"verification as VerifyEmailIdentity; ConfigurationSetName must name an existing set and is the identity's default"
 	getEmailIdentityCoverage = "MailFromAttributes always the default and Policies always empty, as recorded for a new identity (SES-13): " +
 		"the operations that set them are not implemented; SigningHostedZone from the AWS General Reference, recorded for us-east-2 only " +
 		"and absent for a BYODKIM or v1-created domain (unrecorded); CurrentSigningKeyLength is the length given at creation (inferred); " +
-		"no VerificationInfo, whose members AWS sent as null"
+		"VerificationInfo always empty, as recorded for a PENDING identity (what a verified or failed one holds is unrecorded)"
 	putDkimSigningCoverage = "stored; NextSigningKeyLength reads back, and no key is generated: DKIM status, tokens and CurrentSigningKeyLength never change on their own; " +
 		"the documented refusals, the same key length again and a second change within 24 hours, are not enforced (their error is unrecorded); " +
 		"an origin in another Region (DEED) reads back AWS_SES"
@@ -233,8 +235,9 @@ func (s *Service) dkimTokens() []string {
 // MailFromAttributes is always the recorded default and Policies always
 // empty (SES-13), since the operations that set them are not implemented.
 // Members AWS sends as null are absent, so VerificationInfo, recorded with
-// four nulls, is too; ConfigurationSetName is the identity's default set,
-// absent when it has none.
+// four nulls for a PENDING identity, is sent empty; what it holds for a
+// verified or failed one is unrecorded (SES-33). ConfigurationSetName is the
+// identity's default set, absent when it has none.
 func (v *V2) getEmailIdentity(_ context.Context, c *kernel.Call, in *sesv2api.GetEmailIdentityInput) (*sesv2api.GetEmailIdentityOutput, *awserr.Error) {
 	var out *sesv2api.GetEmailIdentityOutput
 	v.read(c.Scope(), func(st *state) {
@@ -252,6 +255,7 @@ func (v *V2) getEmailIdentity(_ context.Context, c *kernel.Call, in *sesv2api.Ge
 			Policies:                 map[string]string{},
 			Tags:                     tagList(id.Tags),
 			VerificationStatus:       new(id.Status.v2()),
+			VerificationInfo:         &sesv2api.VerificationInfo{},
 		}
 		if id.ConfigurationSet != "" {
 			out.ConfigurationSetName = new(id.ConfigurationSet)

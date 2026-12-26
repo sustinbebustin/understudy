@@ -29,6 +29,7 @@ def test_domain_identity_lifecycle(sesv2: Any, cleanup: Any) -> None:
     # nulls, so the members AWS sends as null have no key.
     assert got["MailFromAttributes"] == {"BehaviorOnMxFailure": "USE_DEFAULT_VALUE"}
     assert got["Policies"] == {}
+    assert got["VerificationInfo"] == {}  # present, its four members null on AWS
     dkim = got["DkimAttributes"]
     # The zone the domain's DKIM CNAME records point into (ses.md 5.4).
     assert dkim["SigningHostedZone"] == "dkim.amazonses.com"

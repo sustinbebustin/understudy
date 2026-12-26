@@ -58,6 +58,9 @@ func TestSESv2DomainIdentityLifecycle(t *testing.T) {
 	if m := got.MailFromAttributes; m == nil || m.BehaviorOnMxFailure != types.BehaviorOnMxFailureUseDefaultValue || m.MailFromDomain != nil || got.Policies == nil {
 		t.Errorf("GetEmailIdentity MailFromAttributes = %+v, Policies = %v; want the default behavior, no domain and an empty map (SES-13)", m, got.Policies)
 	}
+	if v := got.VerificationInfo; v == nil || v.LastCheckedTimestamp != nil || v.LastSuccessTimestamp != nil || v.ErrorType != "" || v.SOARecord != nil {
+		t.Errorf("GetEmailIdentity VerificationInfo = %+v, want it present and empty (SES-13)", v)
+	}
 
 	listed, err := client.ListEmailIdentities(ctx, &sesv2.ListEmailIdentitiesInput{PageSize: aws.Int32(1000)})
 	ok(t, err, "ListEmailIdentities")

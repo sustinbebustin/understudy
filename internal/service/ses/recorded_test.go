@@ -62,8 +62,8 @@ func TestRecordedV2IdentityTexts(t *testing.T) {
 // SES-12 step 03 and SES-13 steps 01 to 03, in the Region that recorded
 // them: the v2 create of an address has no DKIM block, that of a domain
 // reads NOT_STARTED where GetEmailIdentity reads PENDING, and
-// GetEmailIdentity of either has the MAIL FROM default and an empty Policies
-// (ses.md 5.4). understudy leaves out the members AWS sends as null, so an
+// GetEmailIdentity of either has the MAIL FROM default, an empty Policies
+// and a VerificationInfo that holds nothing (ses.md 5.4). understudy leaves out the members AWS sends as null, so an
 // empty string in one of their places fails too.
 func TestRecordedV2IdentityBodies(t *testing.T) {
 	const addressCreated = `{"DkimAttributes":null,"IdentityType":"EMAIL_ADDRESS","VerifiedForSendingStatus":false}`
@@ -90,8 +90,9 @@ func TestRecordedV2IdentityBodies(t *testing.T) {
 }
 
 // sentMembers decodes a v2 identity answer for a comparison: without its
-// null members, or an object that held nothing else, and with the minted
-// DKIM tokens and the key generation time masked.
+// null members, and with the minted DKIM tokens and the key generation time
+// masked. An object whose members were all null stays, empty: a client reads
+// it as present (VerificationInfo, SES-13).
 func sentMembers(tb testing.TB, body string) any {
 	tb.Helper()
 	var v map[string]any
@@ -114,14 +115,11 @@ func sentMembers(tb testing.TB, body string) any {
 
 func dropNulls(v map[string]any) {
 	for name, member := range v {
-		if object, ok := member.(map[string]any); ok && len(object) > 0 {
-			dropNulls(object)
-			if len(object) == 0 {
-				member = nil
-			}
-		}
-		if member == nil {
+		switch member := member.(type) {
+		case nil:
 			delete(v, name)
+		case map[string]any:
+			dropNulls(member)
 		}
 	}
 }

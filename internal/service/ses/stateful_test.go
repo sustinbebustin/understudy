@@ -20,13 +20,16 @@ import (
 
 // Export, Reset, Import gives back the identities, the templates, the
 // configuration sets with their stored options, the messages and the
-// recipient counter; Resources lists identities, then templates, then
+// recipient counter, and a domain's two DKIM key lengths apart from each
+// other; Resources lists identities, then templates, then
 // configuration sets, each in creation order, with the v1 status,
 // "template" or "configuration-set" as summary.
 func TestSnapshotRoundTrip(t *testing.T) {
 	runVerified(t, ses.Options{}, func(h *harness) {
 		h.verifyEmail("pending@example.com")
 		token := h.verifyDomain("example.org")
+		h.createDomainWith("key.example.org", &sesv2api.DkimSigningAttributes{NextSigningKeyLength: new(rsa1024)})
+		h.putDkim("key.example.org", sesv2api.DkimSigningAttributesOriginAwsSes, &sesv2api.DkimSigningAttributes{NextSigningKeyLength: new(rsa2048)})
 		must(h, sesapi.OpCreateTemplate, &sesapi.CreateTemplateInput{Template: sesapi.Template{TemplateName: "welcome", SubjectPart: new("Hi"), TextPart: new("t")}})
 		created := &sesv2api.CreateConfigurationSetInput{
 			ConfigurationSetName: "orders",
@@ -68,6 +71,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 		if a := h.attributes("example.org")["example.org"]; a.VerificationToken == nil || *a.VerificationToken != token {
 			h.Errorf("domain token after the load = %v, want %q", a.VerificationToken, token)
 		}
+		wantKeyLengths(h, "after the load", h.getIdentity("key.example.org").DkimAttributes, rsa2048, rsa1024)
 		if got := messageIDs(h.sends()); !slices.Equal(got, []string{id}) {
 			h.Errorf("sends after the load = %q, want [%s]", got, id)
 		}
@@ -99,6 +103,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 			h.identityARN(verifiedDomain) + " Success",
 			h.identityARN("pending@example.com") + " Pending",
 			h.identityARN("example.org") + " Pending",
+			h.identityARN("key.example.org") + " Pending",
 			"arn:aws:ses:us-east-1:000000000000:template/welcome template",
 			h.setARN("orders") + " configuration-set",
 		}
