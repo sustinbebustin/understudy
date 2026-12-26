@@ -203,6 +203,10 @@ type managedKey struct {
 	alias, serviceName, description string
 }
 
+// service is the name of m's service in its endpoint, as kms:ViaService
+// carries it: "s3" for alias/aws/s3.
+func (m managedKey) service() string { return strings.TrimPrefix(m.alias, "alias/aws/") }
+
 // unrecordedManagedDescription is the Description of an AWS managed key
 // whose service-specific text AWS has not been recorded giving; it is
 // understudy's own.
@@ -248,7 +252,7 @@ func managedKeys() []managedKey {
 // understudy's own, as is the Id's version suffix -1 (the documented
 // example's is -2).
 func (m managedKey) policy(scope aws.Scope) string {
-	service := strings.TrimPrefix(m.alias, "alias/aws/")
+	service := m.service()
 	account := scope.Account.String()
 	via := service + "." + scope.Region.String() + ".amazonaws.com"
 	sid := "Allow access through " + m.serviceName + " for all principals in the account that are authorized to use " + m.serviceName
