@@ -303,7 +303,7 @@ func (s *Service) bindShims(b dynamodbapi.Binder) {
 		tables(named(func(in *dynamodbapi.DescribeTimeToLiveInput) string { return in.TableName })))
 	b.DescribeContributorInsightsRaw(answered(s, s.describeContributorInsights), registry.Partial{Note: insightsNote},
 		tables(named(func(in *dynamodbapi.DescribeContributorInsightsInput) string { return in.TableName })),
-		onIndex("DescribeContributorInsights", func(in *dynamodbapi.DescribeContributorInsightsInput) (string, *string) {
+		onIndex("DescribeContributorInsights", tableThenIndex, func(in *dynamodbapi.DescribeContributorInsightsInput) (string, *string) {
 			return in.TableName, in.IndexName
 		}))
 	b.UpdateContinuousBackupsRaw(answered(s, s.updateContinuousBackups), registry.StoredOnly{Note: pitrNote},

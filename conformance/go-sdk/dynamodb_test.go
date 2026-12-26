@@ -364,14 +364,17 @@ func TestDynamoDBItems(t *testing.T) {
 	})
 }
 
-// A user whose only policy allows dynamodb:Query and dynamodb:Scan on a
-// secondary index's ARN, table/<table>/index/<index>, reads the index: AWS
-// authorizes a read that names an index on the index, not on its table
+// A user whose only policy allows dynamodb:Query on a secondary index's
+// ARN, table/<table>/index/<index>, queries the index: AWS authorizes a
+// Query that names an index on the index, not on its table
 // (iam-enforcement-surfaces.md 10.5; the developer guide's policy that
 // "allows queries on a secondary index" names the index ARN alone). The
 // same user's read of the table is denied on AWS, which a server that does
 // not enforce IAM cannot show, so it is not asserted here; the IAM loop
-// (conformance/iam-loop) runs this test under enforcement.
+// (conformance/iam-loop) runs this test under enforcement. A Scan of the
+// index is not asserted either way: no AWS page shows an index-only policy
+// for Scan, and the one public report of it has AWS denying the Scan on the
+// table.
 func TestDynamoDBIndexOnlyPolicy(t *testing.T) {
 	t.Parallel()
 	requireDynamoDB(t)
@@ -414,7 +417,7 @@ func TestDynamoDBIndexOnlyPolicy(t *testing.T) {
 	indexArn := "arn:aws:dynamodb:" + region() + ":" + account(t) + ":table/" + tableName + "/index/" + indexName
 	_, err = iamClient.PutUserPolicy(ctx, &iam.PutUserPolicyInput{
 		UserName: aws.String(userName), PolicyName: aws.String("index-only"),
-		PolicyDocument: aws.String(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["dynamodb:Query","dynamodb:Scan"],"Resource":"` + indexArn + `"}]}`),
+		PolicyDocument: aws.String(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"dynamodb:Query","Resource":"` + indexArn + `"}]}`),
 	})
 	ok(t, err, "PutUserPolicy")
 	t.Cleanup(func() {
@@ -441,9 +444,4 @@ func TestDynamoDBIndexOnlyPolicy(t *testing.T) {
 		}
 		return q.Count == 1, "Count " + strconv.Itoa(int(q.Count)) + ", want 1"
 	})
-	scan, err := reader.Scan(ctx, &dynamodb.ScanInput{TableName: aws.String(tableName), IndexName: aws.String(indexName)})
-	ok(t, err, "Scan of the index as the index-only user")
-	if scan.Count != 1 {
-		t.Errorf("Scan of the index = Count %d, want 1", scan.Count)
-	}
 }

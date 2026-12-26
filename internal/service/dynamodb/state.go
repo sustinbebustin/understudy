@@ -227,7 +227,7 @@ func (s *Service) Scopes() []aws.Scope { return s.cells.Keys(store.ScopeKeys()) 
 
 // Switches lists what understudy decides before forwarding
 // (iam-enforcement-surfaces.md 12.1, 12.8): the identity of a denial, and
-// the resource a read of a secondary index is authorized on. Every other
+// the resources a read of a secondary index is authorized on. Every other
 // deviation is Local's, listed in coverage.
 func (s *Service) Switches() []fidelity.Entry {
 	denial := authz.RecordedSwitch("dynamodb.denial.type", "__type com.amazon.coral.service#AccessDeniedException, 400", "3.2", "IAM-ENF-04", authz.SessionUnreplayed,

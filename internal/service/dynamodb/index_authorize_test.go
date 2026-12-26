@@ -4,25 +4,36 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sustinbebustin/understudy/internal/api/dynamodbapi"
 	"github.com/sustinbebustin/understudy/internal/evidence"
 	"github.com/sustinbebustin/understudy/internal/fault"
+	"github.com/sustinbebustin/understudy/internal/fidelity"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
 	"github.com/sustinbebustin/understudy/internal/ref"
 )
 
 // A read that names a secondary index is authorized on the index,
-// table/<table>/index/<index>, and on nothing else; without IndexName it is
-// authorized on the table (iam-enforcement-surfaces.md 10.5). For Query
-// AWS documents it: the developer guide's policy that "allows queries on a
-// secondary index" lists the index ARN alone. Scan and
-// DescribeContributorInsights rest on the Service Authorization Reference,
-// which lists the index resource type for both. A TableName given as an
-// ARN, which DynamoDB accepts wherever a table name goes, yields the same
-// index ARN.
+// table/<table>/index/<index>; without IndexName it is authorized on the
+// table (iam-enforcement-surfaces.md 10.5).
+//
+//   - Query is asked on the index alone, as AWS documents: the developer
+//     guide's policy that "allows queries on a secondary index" lists the
+//     index ARN and no table.
+//   - Scan and DescribeContributorInsights are asked on the table and then
+//     on the index (inferred). No AWS page shows an index-only policy for
+//     either, the Service Authorization Reference marks the table as their
+//     required resource type and lists the index beside it, and the one
+//     public report of a Scan of an index has AWS denying an index-only
+//     policy on the table. Asking on both refuses every policy AWS could
+//     refuse, and the table comes first so that policy's denial names the
+//     table, as the report quotes it.
+//
+// A TableName given as an ARN, which DynamoDB accepts wherever a table name
+// goes, yields the same ARNs.
 func TestIndexReadsAreAuthorizedOnTheIndex(t *testing.T) {
 	const (
 		table = "arn:aws:dynamodb:us-east-1:111111111111:table/GameScores"
@@ -33,16 +44,16 @@ func TestIndexReadsAreAuthorizedOnTheIndex(t *testing.T) {
 		name string
 		op   ref.OperationID
 		body string
-		want string
+		want []string
 	}{
-		{"Query of an index", query, `{"TableName":"GameScores","IndexName":"TopScoreDateTimeIndex","KeyConditionExpression":"GameTitle = :g","ExpressionAttributeValues":{":g":{"S":"Meteor Blasters"}}}`, "dynamodb:Query " + index},
-		{"Query of an index, the table by ARN", query, `{"TableName":"` + table + `","IndexName":"TopScoreDateTimeIndex","KeyConditionExpression":"GameTitle = :g","ExpressionAttributeValues":{":g":{"S":"Meteor Blasters"}}}`, "dynamodb:Query " + index},
-		{"Query of the table", query, `{"TableName":"GameScores","KeyConditionExpression":"UserId = :u","ExpressionAttributeValues":{":u":{"S":"u1"}}}`, "dynamodb:Query " + table},
-		{"Scan of an index", scan, `{"TableName":"GameScores","IndexName":"TopScoreDateTimeIndex"}`, "dynamodb:Scan " + index},
-		{"Scan of an index, the table by ARN", scan, `{"TableName":"` + table + `","IndexName":"TopScoreDateTimeIndex"}`, "dynamodb:Scan " + index},
-		{"Scan of the table", scan, `{"TableName":"GameScores"}`, "dynamodb:Scan " + table},
-		{"DescribeContributorInsights of an index", insights, `{"TableName":"GameScores","IndexName":"TopScoreDateTimeIndex"}`, "dynamodb:DescribeContributorInsights " + index},
-		{"DescribeContributorInsights of the table", insights, `{"TableName":"GameScores"}`, "dynamodb:DescribeContributorInsights " + table},
+		{"Query of an index", query, `{"TableName":"GameScores","IndexName":"TopScoreDateTimeIndex","KeyConditionExpression":"GameTitle = :g","ExpressionAttributeValues":{":g":{"S":"Meteor Blasters"}}}`, []string{"dynamodb:Query " + index}},
+		{"Query of an index, the table by ARN", query, `{"TableName":"` + table + `","IndexName":"TopScoreDateTimeIndex","KeyConditionExpression":"GameTitle = :g","ExpressionAttributeValues":{":g":{"S":"Meteor Blasters"}}}`, []string{"dynamodb:Query " + index}},
+		{"Query of the table", query, `{"TableName":"GameScores","KeyConditionExpression":"UserId = :u","ExpressionAttributeValues":{":u":{"S":"u1"}}}`, []string{"dynamodb:Query " + table}},
+		{"Scan of an index", scan, `{"TableName":"GameScores","IndexName":"TopScoreDateTimeIndex"}`, []string{"dynamodb:Scan " + table, "dynamodb:Scan " + index}},
+		{"Scan of an index, the table by ARN", scan, `{"TableName":"` + table + `","IndexName":"TopScoreDateTimeIndex"}`, []string{"dynamodb:Scan " + table, "dynamodb:Scan " + index}},
+		{"Scan of the table", scan, `{"TableName":"GameScores"}`, []string{"dynamodb:Scan " + table}},
+		{"DescribeContributorInsights of an index", insights, `{"TableName":"GameScores","IndexName":"TopScoreDateTimeIndex"}`, []string{"dynamodb:DescribeContributorInsights " + table, "dynamodb:DescribeContributorInsights " + index}},
+		{"DescribeContributorInsights of the table", insights, `{"TableName":"GameScores"}`, []string{"dynamodb:DescribeContributorInsights " + table}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gate := &scanGate{op: tc.op, verdict: kernel.Allowed{}}
@@ -60,8 +71,8 @@ func TestIndexReadsAreAuthorizedOnTheIndex(t *testing.T) {
 					}
 					got = append(got, p.Action.String()+" "+on)
 				}
-				if !slices.Equal(got, []string{tc.want}) {
-					h.Errorf("step 8 asked about %q, want only %q", got, tc.want)
+				if !slices.Equal(got, tc.want) {
+					h.Errorf("step 8 asked about %q, want exactly %q in that order", got, tc.want)
 				}
 			})
 		})
@@ -94,28 +105,44 @@ func TestAnIndexReadStaysATableCallForFaultRules(t *testing.T) {
 }
 
 // The service lists switch dynamodb.authorize.index-resource once per
-// label: aws-doc for Query, whose index-only policy the developer guide
-// shows, and inferred for Scan and DescribeContributorInsights, which
-// follow Query on the strength of the Service Authorization Reference
-// (iam-enforcement-surfaces.md 10.5, 12.8). IAM-ENF-44 settles it.
+// label, each with its own value: index-arn, aws-doc, for Query, whose
+// index-only policy the developer guide shows; table-and-index-arn,
+// inferred, for Scan and DescribeContributorInsights
+// (iam-enforcement-surfaces.md 10.5, 12.8). The inferred entry's reason
+// says what is known against it: the public report of AWS deciding a Scan
+// of an index on the table. IAM-ENF-44 settles both.
 func TestIndexResourceSwitchIsListedPerLabel(t *testing.T) {
+	type entry struct {
+		value string
+		ops   []string
+	}
 	run(t, func(h *harness) {
-		want := map[evidence.Label][]string{
-			evidence.AWSDoc:   {"dynamodb.Query"},
-			evidence.Inferred: {"dynamodb.DescribeContributorInsights", "dynamodb.Scan"},
+		want := map[evidence.Label]entry{
+			evidence.AWSDoc:   {"index-arn", []string{"dynamodb.Query"}},
+			evidence.Inferred: {"table-and-index-arn", []string{"dynamodb.DescribeContributorInsights", "dynamodb.Scan"}},
 		}
-		got := map[evidence.Label][]string{}
+		got := map[evidence.Label]entry{}
 		for _, e := range h.svc.Switches() {
 			if e.Name != "dynamodb.authorize.index-resource" {
 				continue
 			}
-			if e.Value != "index-arn" || e.Record != "IAM-ENF-44" || e.Ref != "docs/research/iam-enforcement-surfaces.md#10.5" {
-				h.Errorf("switch %s = %q, record %q, ref %q; want index-arn, IAM-ENF-44, section 10.5", e.Name, e.Value, e.Record, e.Ref)
+			if _, twice := got[e.Label]; twice {
+				h.Errorf("switch %s is listed twice as %s, want once per label", e.Name, e.Label)
 			}
-			got[e.Label] = append(got[e.Label], e.Ops...)
+			if e.Record != "IAM-ENF-44" || e.Ref != "docs/research/iam-enforcement-surfaces.md#10.5" {
+				h.Errorf("switch %s (%s): record %q, ref %q; want IAM-ENF-44, section 10.5", e.Name, e.Label, e.Record, e.Ref)
+			}
+			reason, unsettled := e.Settles.(fidelity.NoScenario)
+			if !unsettled || !strings.Contains(reason.Reason, "IAM-ENF-44 waits in the recording queue") {
+				h.Errorf("switch %s (%s) is settled by %+v, want the recording queue item named", e.Name, e.Label, e.Settles)
+			}
+			if against := strings.Contains(reason.Reason, "a public report has AWS deciding a Scan of an index on the table"); against != (e.Label == evidence.Inferred) {
+				h.Errorf("switch %s (%s): reason %q; only the inferred entry carries the report against it", e.Name, e.Label, reason.Reason)
+			}
+			got[e.Label] = entry{e.Value, slices.Sorted(slices.Values(e.Ops))}
 		}
-		if !maps.EqualFunc(got, want, func(g, w []string) bool { return slices.Equal(slices.Sorted(slices.Values(g)), w) }) {
-			h.Errorf("dynamodb.authorize.index-resource ops by label = %v, want %v", got, want)
+		if !maps.EqualFunc(got, want, func(g, w entry) bool { return g.value == w.value && slices.Equal(g.ops, w.ops) }) {
+			h.Errorf("dynamodb.authorize.index-resource by label = %v, want %v", got, want)
 		}
 	})
 }
