@@ -183,6 +183,48 @@ func TestSFNStateMachineLifecycle(t *testing.T) {
 	wantMessage(t, err, "DescribeStateMachine after delete", "State Machine Does Not Exist: '"+machine+"'")
 }
 
+// Paths AWS is recorded or published evaluating (stepfunctions-asl.md 4.5):
+// each Pass state gives AWS's output for AWS's own path and input.
+func TestSFNJSONPath(t *testing.T) {
+	ctx := t.Context()
+	client := sfn.NewFromConfig(awsCfg)
+	role := statesRole(t)
+	tests := []struct{ name, fields, input, want string }{
+		{
+			// The path is $['Test\""Name"'] once decoded: its backslash is part
+			// of the key.
+			"backslash before a double quote", `"Parameters":{"value.$":"$['Test\\\"\"Name\"']"}`,
+			`{"Test\\\"\"Name\"":"Value\"\\"}`, `{"value":"Value\"\\"}`,
+		},
+		{
+			// The path, input and result of the data flow simulator screenshot in
+			// "Using JSONPath effectively in AWS Step Functions", AWS Compute Blog.
+			"filter with a bare word", `"InputPath":"$..interests[?(@.category==home)]"`,
+			`{"data":{"firstname":"Jane","lastname":"Doe","identity":{"email":"jdoe@example.com","ssn":"123-45-6789"},` +
+				`"address":{"street":"123 Main St","city":"Columbus","state":"OH","zip":"43219"},"interests":[` +
+				`{"category":"home","type":"own","yearBuilt":"2004","estimatedValue":"300000"},` +
+				`{"category":"auto","type":"car","yearBuilt":"2012","estimatedValue":"25000"},` +
+				`{"category":"boat","type":"snowmobile","yearBuilt":"2020","estimatedValue":"18000"},` +
+				`{"category":"auto","type":"motorcycle","yearBuilt":"2018","estimatedValue":"49000"},` +
+				`{"category":"auto","type":"RV","yearBuilt":"2015","estimatedValue":"120000"},` +
+				`{"category":"home","type":"business","yearBuilt":"2009","estimatedValue":"450000"}]}}`,
+			`[{"category":"home","type":"own","yearBuilt":"2004","estimatedValue":"300000"},{"category":"home","type":"business","yearBuilt":"2009","estimatedValue":"450000"}]`,
+		},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			machine := createMachine(t, client, name(t, fmt.Sprintf("sfn-path-%d", i)), `{"StartAt":"P","States":{"P":{"Type":"Pass",`+tt.fields+`,"End":true}}}`, role)
+			started, err := client.StartExecution(ctx, &sfn.StartExecutionInput{StateMachineArn: aws.String(machine), Input: aws.String(tt.input)})
+			ok(t, err, "StartExecution")
+			settleEmulator(t)
+			d := describeExecution(t, client, *started.ExecutionArn)
+			if d.Status != types.ExecutionStatusSucceeded || !sameJSON(t, aws.ToString(d.Output), tt.want) {
+				t.Errorf("execution = %s %s %s, want SUCCEEDED %s", d.Status, aws.ToString(d.Output), aws.ToString(d.Cause), tt.want)
+			}
+		})
+	}
+}
+
 // disableHostPrefix keeps StartSyncExecution on the configured endpoint:
 // the SDK otherwise sends it to sync-<host> (stepfunctions-api.md 3.3).
 func disableHostPrefix(stack *middleware.Stack) error {
@@ -192,8 +234,9 @@ func disableHostPrefix(stack *middleware.Stack) error {
 		}), middleware.Before)
 }
 
-// The refusals: a JSONata definition is InvalidDefinition with code
-// UNSUPPORTED_BY_UNDERSTUDY (stepfunctions-asl.md 10.4), an EXPRESS machine
+// The refusals: a JSONata definition (stepfunctions-asl.md 10.4) and a
+// JSONPath form whose value on AWS is unrecorded (4.5) are InvalidDefinition
+// with code UNSUPPORTED_BY_UNDERSTUDY, an EXPRESS machine
 // and StartSyncExecution answer 501 (stepfunctions-api.md 13.1, Item 7
 // minimum).
 func TestSFNRefusals(t *testing.T) {
@@ -201,14 +244,21 @@ func TestSFNRefusals(t *testing.T) {
 	client := sfn.NewFromConfig(awsCfg)
 	role := statesRole(t)
 
-	_, err := client.CreateStateMachine(ctx, &sfn.CreateStateMachineInput{
-		Name: aws.String(name(t, "sfn-jsonata")), RoleArn: aws.String(role),
-		Definition: aws.String(`{"QueryLanguage":"JSONata","StartAt":"P","States":{"P":{"Type":"Pass","End":true}}}`),
-	})
-	errAs[*types.InvalidDefinition](t, err, "CreateStateMachine JSONata")
-	wantMessageContains(t, err, "CreateStateMachine JSONata", "Invalid State Machine Definition: 'UNSUPPORTED_BY_UNDERSTUDY: ")
+	for what, definition := range map[string]string{
+		"JSONata":                        `{"QueryLanguage":"JSONata","StartAt":"P","States":{"P":{"Type":"Pass","End":true}}}`,
+		"a filter comparing with a path": `{"StartAt":"P","States":{"P":{"Type":"Pass","InputPath":"$.approaches[?(@.workerId == $.agent_id)].approach","End":true}}}`,
+		"a filter testing for a member":  `{"StartAt":"P","States":{"P":{"Type":"Pass","InputPath":"$.approaches[?(@.workerId)]","End":true}}}`,
+		"a filter with a word operator":  `{"StartAt":"P","States":{"P":{"Type":"Pass","InputPath":"$.approaches[?(@.workerId in ['a'])]","End":true}}}`,
+		"several names in a bracket":     `{"StartAt":"P","States":{"P":{"Type":"Pass","InputPath":"$.[*].['bucket', 'key']","End":true}}}`,
+	} {
+		_, err := client.CreateStateMachine(ctx, &sfn.CreateStateMachineInput{
+			Name: aws.String(name(t, "sfn-refused")), RoleArn: aws.String(role), Definition: aws.String(definition),
+		})
+		errAs[*types.InvalidDefinition](t, err, "CreateStateMachine with "+what)
+		wantMessageContains(t, err, "CreateStateMachine with "+what, "Invalid State Machine Definition: 'UNSUPPORTED_BY_UNDERSTUDY: ")
+	}
 
-	_, err = client.CreateStateMachine(ctx, &sfn.CreateStateMachineInput{
+	_, err := client.CreateStateMachine(ctx, &sfn.CreateStateMachineInput{
 		Name: aws.String(name(t, "sfn-express")), RoleArn: aws.String(role),
 		Definition: aws.String(routeMachine), Type: types.StateMachineTypeExpress,
 	})

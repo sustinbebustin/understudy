@@ -233,6 +233,19 @@ aws stepfunctions validate-state-machine-definition --definition file://jsonata.
 # "diagnostics": [{"severity": "ERROR", "code": "UNSUPPORTED_BY_UNDERSTUDY", "message": "understudy does not implement JSONata; ...", "location": "/"}]
 ```
 
+A few JSONPath forms are refused the same way because what AWS returns for them is unrecorded: filters with `&&` or `||`, filter scripts such as `$.a[(@.length-1)]`, several names in one bracket (`['bucket', 'key']`), a filter comparing with a path, and a filter without a comparison (`[?(@.b)]`) or with another operator (`=~`, `in`). A filter runs when it is one comparison, `==`, `!=`, `<`, `<=`, `>` or `>=`, of a member of `@` with a number, `true`, `false`, `null`, a quoted string or, after `==`, a bare word of letters and `_`, which compares as a string: `$..interests[?(@.category==home)]`. Quote any other text. A refusal names the form:
+
+```sh
+cat > winner.json <<'EOF'
+{"StartAt": "P", "States": {"P": {"Type": "Pass", "InputPath": "$.approaches[?(@.workerId == $.agent_id)].approach", "End": true}}}
+EOF
+aws stepfunctions create-state-machine --name winner --role-arn arn:aws:iam::000000000000:role/sfn-role \
+  --definition file://winner.json
+# An error occurred (InvalidDefinition) when calling the CreateStateMachine operation: Invalid State Machine
+# Definition: 'UNSUPPORTED_BY_UNDERSTUDY: understudy does not implement the JSONPath construct '== $.agent_id'
+# (in InputPath). Run 'understudy coverage --service sfn' for what is supported. at /States/P/InputPath'
+```
+
 Express workflows, versions (`--publish`) and a customer managed KMS key answer 501:
 
 ```sh

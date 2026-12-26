@@ -197,6 +197,10 @@ func TestParseRefusalList(t *testing.T) {
 		{"InvocationType DryRun", task(`"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"FunctionName":"` + functionArn + `","InvocationType":"DryRun"}`), "/States/T", false},
 		{"multi-clause filter", pass(`"InputPath":"$.a[?(@.b == 1 && @.c == 2)]",`), "/States/P", false},
 		{"filter script", pass(`"Parameters":{"x.$":"$.a[(@.length-1)]"},`), "/States/P", false},
+		{"filter comparing with a path", pass(`"Parameters":{"x.$":"$.a[?(@.id == $.pick)].b"},`), "/States/P", false},
+		{"filter testing for a member", pass(`"InputPath":"$.a[?(@.b)]",`), "/States/P", false},
+		{"filter with a regular expression", pass(`"InputPath":"$.a[?(@.b =~ /r.*/)]",`), "/States/P", false},
+		{"several names in a bracket", pass(`"Parameters":{"x.$":"$.[*].['bucket', 'key']"},`), "/States/P", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

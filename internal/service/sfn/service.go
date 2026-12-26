@@ -57,8 +57,12 @@ const (
 		"Definitions are JSONPath with Pass, Task, Choice, Wait, Succeed, Fail, Parallel and inline Map states, and Task resources are " +
 		"Lambda only (a function ARN or arn:aws:states:::lambda:invoke). These answer InvalidDefinition with code UNSUPPORTED_BY_UNDERSTUDY: " +
 		"JSONata, Assign and variables, Distributed Map and its fields, Credentials, HeartbeatSeconds, callbacks, activities, " +
-		"every other Task resource, a literal lambda:invoke InvocationType other than RequestResponse or Event (DryRun's AWS answer is unrecorded; SFN-13), and JSONPath " +
-		"multi-clause filters and filter scripts, which AWS accepts (ASL-19). " +
+		"every other Task resource, a literal lambda:invoke InvocationType other than RequestResponse or Event (DryRun's AWS answer is unrecorded; SFN-13), and the JSONPath " +
+		"forms whose result on AWS is unrecorded: multi-clause filters, which AWS accepts, filter scripts, several names in one bracket, a filter comparing with a path or " +
+		"with unquoted text that is not a number, true, false, null or, after ==, a word of letters and _, and any other filter than one comparison (== != < <= > >=) of a " +
+		"member of @ with a value, such as [?(@.b)], [?(@.b =~ /x/)] and [?(@.b in ['x'])] (ASL-19). " +
+		"A filter's bare word, as in [?(@.category==home)], compares as a string, as an AWS blog post shows in the console's data flow simulator; no recording covers it (ASL-19). " +
+		"A path with a space after it, which an AWS sample uses, answers AWS's SCHEMA_VALIDATION_FAILED text; AWS's answer is unrecorded (ASL-19). " +
 		"A JSONPath function such as length() is accepted and fails at run time, as AWS fails length() (ASL-19). " +
 		"ToleratedFailurePercentage, which AWS accepts on an inline Map, is refused with Distributed Map's fields (ASL-01). " +
 		"A dynamodb resource outside getItem, putItem, updateItem and deleteItem answers AWS's SCHEMA_VALIDATION_FAILED text. " +
@@ -88,7 +92,8 @@ const (
 		"a Task or Map leaves a wider margin before the 25,000-event history limit than the recorded Pass and Choice steps (ASL-16); " +
 		"FULL jitter is drawn uniformly from understudy's seeded stream (ASL-10); " +
 		"IsTimestamp follows the documented RFC 3339 profile (ASL-07); " +
-		"a JSONPath function other than length() fails at run time as length() does (ASL-19). " +
+		"a JSONPath function other than length() fails at run time as length() does (ASL-19); " +
+		"a backslash in a quoted JSONPath name or filter string is dropped, except before a double quote in a single-quoted name, where AWS keeps it (ASL-19). " +
 		"Known differences from AWS: a runtime error's cause quotes the state's input as compact JSON, where AWS quotes the input as sent (ASL-04). " +
 		"A lambda:invoke InvocationType that resolves to anything but RequestResponse or Event fails with States.Runtime (SFN-13). " +
 		"InvocationType Event invokes the function through Lambda's asynchronous invoke and succeeds at once with StatusCode 202, Payload null and no ExecutedVersion, as recorded (SFN-13). " +
