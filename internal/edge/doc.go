@@ -67,9 +67,11 @@
 //     with an error of its own instead of its unknown operation, through
 //     Options.UnmatchedRoute, which server/wire.go fills from the service's
 //     package so the edge holds no service's rules: S3 answers a method no
-//     object route takes with 405 MethodNotAllowed (ADR 0013 amendment
-//     2026-10-08). Such an answer is not logged as an operation missing
-//     from the vendored model.
+//     object route takes with 405 MethodNotAllowed, and POST Object, which
+//     the model leaves out and understudy does not serve, with 501
+//     NotImplemented (ADR 0013 amendment 2026-10-08). Such an answer is not
+//     logged as an operation missing from the vendored model; the 501 is
+//     logged as an unimplemented operation.
 //   - Each request is logged at Debug (method, operation, status, latency,
 //     request id). A not-emulated service, an unclaimed request, a call to
 //     an unimplemented operation and a call to an operation the vendored
