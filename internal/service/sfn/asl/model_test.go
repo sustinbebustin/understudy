@@ -604,22 +604,17 @@ var templatePaths = []struct {
 
 // drawTemplate draws a payload template object and the payload the model
 // makes of it: a field named "k.$" becomes "k" with what its path selects,
-// an object is processed the same way however deep, and every other value is
-// copied as written, a string that looks like a path included
-// (spec#payload-template; stepfunctions-asl.md 4.3). missing reports a
-// path that selects nothing.
-//
-// Known defect, reported and not fixed here: the engine copies an array as
-// written, so a ".$" field of an object inside an array is not processed,
-// where the specification's "however deeply nested" covers it. The arrays
-// drawn here hold no objects; put objects in them with the fix.
+// an object is processed the same way however deep, inside arrays too, and
+// every other value is copied as written, a string that looks like a path
+// included (spec#payload-template; stepfunctions-asl.md 4.3). missing
+// reports a path that selects nothing.
 func drawTemplate(t *rapid.T, depth int, label string) (template, payload document.Map, missing bool) {
 	for i := range rapid.IntRange(0, 3).Draw(t, label+"fields") {
 		key := fmt.Sprintf("k%d", i)
 		at := fmt.Sprintf("%s.%s", label, key)
 		kind := rapid.IntRange(0, 3).Draw(t, at+"kind")
 		if depth == 0 {
-			kind = min(kind, 2)
+			kind = min(kind, 1)
 		}
 		switch kind {
 		case 0:
@@ -640,8 +635,13 @@ func drawTemplate(t *rapid.T, depth int, label string) (template, payload docume
 			payload = append(payload, document.Entry{Key: key, Value: literal})
 		default:
 			inner, made, innerMissing := drawTemplate(t, depth-1, at)
-			template = append(template, document.Entry{Key: key, Value: orEmpty(inner)})
-			payload = append(payload, document.Entry{Key: key, Value: orEmpty(made)})
+			var written, want document.Value = orEmpty(inner), orEmpty(made)
+			if kind == 3 {
+				written = document.List{document.String("$.a"), written, document.List{written}}
+				want = document.List{document.String("$.a"), want, document.List{want}}
+			}
+			template = append(template, document.Entry{Key: key, Value: written})
+			payload = append(payload, document.Entry{Key: key, Value: want})
 			missing = missing || innerMissing
 		}
 	}
