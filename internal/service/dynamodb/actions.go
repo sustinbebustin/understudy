@@ -19,7 +19,7 @@ const (
 		"where AWS authorizes each item's own action (PutItem, UpdateItem, DeleteItem or ConditionCheckItem) on its own table"
 	partiQLSelectAlways = "dynamodb:PartiQLSelect, the first action the operation lists, is recorded and authorized for every call, " +
 		"and every PartiQL action on any resource, since the tables are inside the statements, " +
-		"where AWS authorizes each statement's own action on its table"
+		"where AWS authorizes each statement's own action on its table or index"
 )
 
 // declareActions states, per input, the secondary IAM actions of every
