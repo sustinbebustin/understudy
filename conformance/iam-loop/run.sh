@@ -214,8 +214,6 @@ note "building understudy into $bin"
 note "building the go-sdk test binary into $gosdk_bin"
 (cd -- "$repo/conformance/go-sdk" && go test -c -o "$gosdk_bin" .)
 conformance_isolate_serve_env
-# The suites' own run.sh scripts serve with this file (ADR 0006 switches).
-printf '%s\n' '{"lambda": {"stateTransitions": "clock"}, "sqs": {"queueDeletedRecently": "enforce"}}' >"$work/understudy.json"
 
 # Groups: aws-cli one per tests/<stem>.sh, go-sdk one per <stem>_test.go
 # declaring a test the binary lists. group_arg holds the aws-cli stem or the
@@ -260,6 +258,21 @@ while IFS= read -r g; do
 	! grep -qE -- "$clock_pattern" "$repo/conformance/go-sdk/${g#go-sdk-}_test.go" || exclusive["$g"]=1
 done < <(printf '%s\n' "${!gosdk_tests[@]}" | sort)
 
+# go-sdk-scheduler advances the clock by up to a year, to the next autumn
+# change. The other groups leave rules, alarms and TTL tables behind whose
+# timers fire every minute, and an advance runs each fire, so this group
+# goes first, on a server that holds none of them.
+first=go-sdk-scheduler
+if [ -z "${group_arg[$first]-}" ]; then
+	note "no group is named $first; name the group with the longest clock advance in run.sh's 'first'"
+	exit 2
+fi
+rest=()
+for g in "${all_groups[@]}"; do
+	[ "$g" = "$first" ] || rest+=("$g")
+done
+all_groups=("$first" "${rest[@]}")
+
 groups=()
 for g in "${all_groups[@]}"; do
 	if [ -z "${IAM_LOOP_GROUPS+set}" ] || printf '%s\n' "$g" | grep -qE -- "$group_regex"; then
@@ -275,13 +288,16 @@ done
 
 # start_server MODE: serve on a fresh data directory with --iam-enforce MODE.
 # SNS delivers http subscriptions to loopback ports only, where the SNS HTTP
-# tests start their receivers, as the suites' own run.sh serve.
+# tests start their receivers, and sets the ADR 0006 switches, as the suites'
+# own run.sh serve.
 start_server() {
-	local mode=$1 log="$work/$1-understudy.log"
+	local mode=$1 log="$work/$1-understudy.log" config="$work/$1-understudy.json"
 	data="$work/$mode-data"
+	jq -n --arg journal "$work/$mode-journal.ndjson" \
+		'{lambda: {stateTransitions: "clock"}, sqs: {queueDeletedRecently: "enforce"}, journal: {file: $journal}}' >"$config"
 	note "starting understudy with --iam-enforce $mode on $endpoint"
 	(cd -- "$work" && exec env "${conformance_serve_env[@]}" "$bin" serve \
-		--listen "$listen" --persist "$data" --sigv4 parse --iam-enforce "$mode" --config "$work/understudy.json" \
+		--listen "$listen" --persist "$data" --sigv4 parse --iam-enforce "$mode" --config "$config" \
 		--sns-http-delivery-allow '127.0.0.1:*') >"$log" 2>&1 &
 	pid=$!
 	if ! "$bin" health --endpoint "$endpoint" --wait 60s >/dev/null 2>&1; then
@@ -333,6 +349,27 @@ policy_of() {
 		exit 1
 		;;
 	esac
+}
+
+# denials FILE: the text of every access-denied advisory the server has
+# recorded so far, read from its journal file FILE: the journal in memory
+# drops its oldest events once it is full, and a dropped denial would pass
+# unseen. The file is written in the background, so the newest event is
+# waited for.
+denials() {
+	local file=$1 newest written=0
+	newest="$(admin_get 'journal/events?tail=1' | jq '.events[-1].id // 0')"
+	for _ in $(seq 1 120); do
+		written="$(tail -n 2 -- "$file" | jq -Rn '[inputs | fromjson? | .id] | max // 0')"
+		[ "$written" -lt "$newest" ] || break
+		sleep 0.5
+	done
+	if [ "$written" -lt "$newest" ]; then
+		note "$file ends at event $written after 60s, and the journal is at $newest; is the disk full?"
+		return 1
+	fi
+	{ grep -F '"access-denied"' -- "$file" || true; } |
+		jq -r 'select(.kind == "advisory" and .detail.advisory == "access-denied") | .detail.text'
 }
 
 # evaluate BODY_FILE: POST /iam/evaluate with the JSON body in BODY_FILE. A
@@ -573,6 +610,7 @@ for g in "${groups[@]}"; do
 		[ -z "$role" ] || owner["role/${role##*/}"]="$g"
 	done <"$work/$g/roles.txt"
 done
+denials "$work/enforce-journal.ndjson" >"$work/denials.txt"
 denial_re='for ([^ ]+) calling ([^ ]+) on (.+)$'
 while IFS= read -r text; do
 	[ -n "$text" ] || continue
@@ -593,7 +631,7 @@ while IFS= read -r text; do
 	else
 		global_fail unattributed-denials "$text"
 	fi
-done < <(admin_get "journal/events?kind=advisory&limit=100000" | jq -r '.events[].detail | select(.advisory == "access-denied") | .text')
+done <"$work/denials.txt"
 
 # check_denials GROUP: fail GROUP's (b) on each of its denials that matches
 # no expected row of GROUP, and on each expected row of GROUP that matches
