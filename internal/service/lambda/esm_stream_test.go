@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sustinbebustin/understudy/internal/api/dynamodbstreamsapi"
+	"github.com/sustinbebustin/understudy/internal/api/iamapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
 	"github.com/sustinbebustin/understudy/internal/api/snsapi"
@@ -357,7 +358,7 @@ func runStream(t *testing.T, f esm.StreamFidelity, fn func(h *streamHarness), op
 		withExec(k, rec.handle, nil, func(h *execHarness) {
 			fn(&streamHarness{execHarness: h, stream: stream, rec: rec, topics: topics, queues: queues})
 		}, append([]execOptions{func(c *execConfig) { c.svc.Streams = f }}, opts...)...)
-	}, kerneltest.Deliver(box), kerneltest.Services(lambdaapi.Service(), logsapi.Service(), sqsapi.Service(), snsapi.Service(), dynamodbstreamsapi.Service()))
+	}, kerneltest.Deliver(box), kerneltest.Services(lambdaapi.Service(), iamapi.Service(), logsapi.Service(), sqsapi.Service(), snsapi.Service(), dynamodbstreamsapi.Service()))
 }
 
 func (h *streamHarness) start() {

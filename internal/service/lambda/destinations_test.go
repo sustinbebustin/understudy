@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sustinbebustin/understudy/internal/api/eventbridgeapi"
+	"github.com/sustinbebustin/understudy/internal/api/iamapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
 	"github.com/sustinbebustin/understudy/internal/api/s3api"
@@ -85,7 +86,7 @@ func runDestinations(t *testing.T, handler pooltest.Handler, fn func(h *destHarn
 	kerneltest.Run(t, func(k *kerneltest.K) {
 		stubDestinationLookups(k, nil)
 		withExec(k, handler, nil, func(h *execHarness) { fn(&destHarness{execHarness: h, sink: s}) })
-	}, kerneltest.Services(lambdaapi.Service(), logsapi.Service(), sqsapi.Service(), snsapi.Service(), eventbridgeapi.Service(), s3api.Service()),
+	}, kerneltest.Services(lambdaapi.Service(), iamapi.Service(), logsapi.Service(), sqsapi.Service(), snsapi.Service(), eventbridgeapi.Service(), s3api.Service()),
 		kerneltest.Deliver(s))
 }
 

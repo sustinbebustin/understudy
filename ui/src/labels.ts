@@ -37,6 +37,7 @@ export const viaLabels: Readonly<Record<string, string>> = {
   "cloudwatch-alarm": "CloudWatch alarm",
   "scheduler-target": "EventBridge Scheduler target",
   "ssm-parameter": "Parameter Store change event",
+  "lambda-role": "Lambda execution role",
 };
 
 export const mechanismLabels: Readonly<Record<string, string>> = {

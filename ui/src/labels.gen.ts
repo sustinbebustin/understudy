@@ -36,6 +36,7 @@ export const vias = [
   "cloudwatch-alarm",
   "scheduler-target",
   "ssm-parameter",
+  "lambda-role",
 ] as const;
 
 export const mechanisms = [

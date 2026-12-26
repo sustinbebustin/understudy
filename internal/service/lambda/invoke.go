@@ -685,12 +685,12 @@ type leased struct {
 	init time.Duration
 }
 
-// lease takes a slot of fn's current generation, builds its spec and
-// leases the slot's warm environment or starts a cold one. The caller
-// releases the slot.
+// lease takes a slot of fn's current generation: one with a warm
+// environment, or else one whose environment it starts, a cold start, from
+// the spec it builds. The caller releases the slot.
 func (x *Execution) lease(ctx context.Context, r *run, fn fnVersion) (leased, *awserr.Error) {
 	t := &r.target
-	w := leaseFor{code: t.generation, incarnation: t.incarnation, role: t.role, cause: r.cause}
+	w := leaseFor{code: t.generation, incarnation: t.incarnation, cause: r.cause}
 	overlayDir := ""
 	switch code := t.version.Code.(type) {
 	case ZipCode:
@@ -714,9 +714,19 @@ func (x *Execution) lease(ctx context.Context, r *run, fn fnVersion) (leased, *a
 		}
 	case ImageCode:
 	}
-	s, gen, err := x.envs.lease(fn, w)
+	if s, ok := x.envs.leaseWarm(fn, w); ok {
+		return leased{slot: s, env: s.env}, nil
+	}
+	role, err := x.readRole(ctx, r)
 	if err != nil {
 		return leased{}, errService(fmt.Sprintf("Lambda could not prepare an execution environment for %s: %v", fn.arn(), err))
+	}
+	s, gen, err := x.envs.lease(fn, w, role)
+	if err != nil {
+		return leased{}, errService(fmt.Sprintf("Lambda could not prepare an execution environment for %s: %v", fn.arn(), err))
+	}
+	if s.env != nil {
+		return leased{slot: s, env: s.env}, nil
 	}
 	spec, err := x.spec(ctx, t, s, gen, overlayDir)
 	if err != nil {
@@ -729,12 +739,9 @@ func (x *Execution) lease(ctx context.Context, r *run, fn fnVersion) (leased, *a
 		x.envs.release(s)
 		return leased{}, x.acquireError(fn, spec.Image, err)
 	}
-	l := leased{slot: s, env: env, cold: s.env != env}
-	if l.cold {
-		l.init = started()
-		s.env, s.stream = env, x.openStream(env, t, spec.LogGroup) //nolint:contextcheck // the stream's follower outlives the invocation and ends at Close
-		x.envs.locate(s, env)
-	}
+	l := leased{slot: s, env: env, cold: true, init: started()}
+	s.env, s.stream = env, x.openStream(env, t, spec.LogGroup) //nolint:contextcheck // the stream's follower outlives the invocation and ends at Close
+	x.envs.locate(s, env)
 	return l, nil
 }
 

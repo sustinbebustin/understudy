@@ -324,7 +324,7 @@ Errors (model + docs): `ExpiredTokenException` (400; wire code `ExpiredTokenExce
 
 STS endpoints: global `sts.amazonaws.com` and regional `sts.<region>.amazonaws.com`; calls to the global endpoint count as `aws:RequestedRegion=us-east-1` ([STS endpoints](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp_region-endpoints.html)). Request quota 600/s per account per Region, shared by AssumeRole, GetCallerIdentity and others ([quotas](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html)); not worth emulating.
 
-AWS Lambda gives the function its execution-role credentials as `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` (ASIA creds), and `GetCallerIdentity` inside a function returns `assumed-role/<exec-role-name>/<session-name>` where the session name is the function name (UNVERIFIED; from general knowledge, not located in a first-party page).
+AWS Lambda gives the function its execution-role credentials as `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` (ASIA creds), and `GetCallerIdentity` inside a function returns `assumed-role/<exec-role-name>/<session-name>` where the session name is the function name (UNVERIFIED; from general knowledge, not located in a first-party page). Its `UserId` is `<RoleId>:<session-name>`, as every assumed-role session's is (4.1); no recording is from inside a function. Also UNVERIFIED: what a running environment's calls carry once the role is deleted and created again with a new id. understudy's environment keeps the id it started with, as a session of the deleted role would.
 
 ---
 
