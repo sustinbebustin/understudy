@@ -494,6 +494,49 @@ func TestIAMUsers(t *testing.T) {
 		}
 	})
 
+	// A user that holds no SSH public key, MFA device, signing certificate,
+	// service-specific credential or password: each listing is empty ("If
+	// none exists, the operation returns an empty list", the IAM API
+	// reference) and DeleteLoginProfile is NoSuchEntity. They are the calls
+	// that empty a user before DeleteUser (iam-sts-kms.md 3.7).
+	t.Run("the credentials of a user that holds none", func(t *testing.T) {
+		keys, err := client.ListSSHPublicKeys(ctx, &iam.ListSSHPublicKeysInput{UserName: aws.String(userName)})
+		ok(t, err, "ListSSHPublicKeys")
+		if len(keys.SSHPublicKeys) != 0 || keys.IsTruncated {
+			t.Errorf("ListSSHPublicKeys = %+v, want none", keys.SSHPublicKeys)
+		}
+		virtual, err := client.ListVirtualMFADevices(ctx, &iam.ListVirtualMFADevicesInput{AssignmentStatus: types.AssignmentStatusTypeAssigned})
+		ok(t, err, "ListVirtualMFADevices")
+		if slices.ContainsFunc(virtual.VirtualMFADevices, func(d types.VirtualMFADevice) bool {
+			return d.User != nil && aws.ToString(d.User.UserName) == userName
+		}) {
+			t.Errorf("ListVirtualMFADevices lists a device of %s, want none", userName)
+		}
+		devices, err := client.ListMFADevices(ctx, &iam.ListMFADevicesInput{UserName: aws.String(userName)})
+		ok(t, err, "ListMFADevices")
+		if len(devices.MFADevices) != 0 || devices.IsTruncated {
+			t.Errorf("ListMFADevices = %+v, want none", devices.MFADevices)
+		}
+		_, err = client.DeleteLoginProfile(ctx, &iam.DeleteLoginProfileInput{UserName: aws.String(userName)})
+		errAs[*types.NoSuchEntityException](t, err, "DeleteLoginProfile of a user without a password")
+		certificates, err := client.ListSigningCertificates(ctx, &iam.ListSigningCertificatesInput{UserName: aws.String(userName)})
+		ok(t, err, "ListSigningCertificates")
+		if len(certificates.Certificates) != 0 || certificates.IsTruncated {
+			t.Errorf("ListSigningCertificates = %+v, want none", certificates.Certificates)
+		}
+		specific, err := client.ListServiceSpecificCredentials(ctx, &iam.ListServiceSpecificCredentialsInput{UserName: aws.String(userName)})
+		ok(t, err, "ListServiceSpecificCredentials")
+		if len(specific.ServiceSpecificCredentials) != 0 || specific.IsTruncated {
+			t.Errorf("ListServiceSpecificCredentials = %+v, want none", specific.ServiceSpecificCredentials)
+		}
+
+		missing := name(t, "nobody")
+		_, err = client.ListSSHPublicKeys(ctx, &iam.ListSSHPublicKeysInput{UserName: aws.String(missing)})
+		errAs[*types.NoSuchEntityException](t, err, "ListSSHPublicKeys of a missing user")
+		_, err = client.DeleteLoginProfile(ctx, &iam.DeleteLoginProfileInput{UserName: aws.String(missing)})
+		errAs[*types.NoSuchEntityException](t, err, "DeleteLoginProfile of a missing user")
+	})
+
 	t.Run("tags", func(t *testing.T) {
 		_, err := client.TagUser(ctx, &iam.TagUserInput{UserName: aws.String(userName), Tags: []types.Tag{{Key: aws.String("env"), Value: aws.String("test")}}})
 		ok(t, err, "TagUser")
