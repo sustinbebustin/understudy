@@ -23,6 +23,8 @@ type harness struct {
 	*kerneltest.K
 	svc  *kinesis.Service
 	opts kinesis.Options
+	// blobs is the store the service keeps record data in.
+	blobs *blob.Store
 }
 
 func run(t *testing.T, o kinesis.Options, fn func(h *harness)) {
@@ -34,7 +36,7 @@ func run(t *testing.T, o kinesis.Options, fn func(h *harness)) {
 		}
 		d := k.Deps(kinesisapi.Service())
 		d.Blob = blobs
-		fn(&harness{K: k, svc: kinesis.New(d, o), opts: o})
+		fn(&harness{K: k, svc: kinesis.New(d, o), opts: o, blobs: blobs})
 	}, kerneltest.Services(kinesisapi.Service()))
 }
 
