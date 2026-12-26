@@ -690,7 +690,7 @@ type leased struct {
 // releases the slot.
 func (x *Execution) lease(ctx context.Context, r *run, fn fnVersion) (leased, *awserr.Error) {
 	t := &r.target
-	w := leaseFor{code: t.generation, incarnation: t.incarnation, role: t.role, cause: r.cause}
+	w := leaseFor{code: t.generation, incarnation: t.incarnation, cause: r.cause}
 	overlayDir := ""
 	switch code := t.version.Code.(type) {
 	case ZipCode:
@@ -714,9 +714,15 @@ func (x *Execution) lease(ctx context.Context, r *run, fn fnVersion) (leased, *a
 		}
 	case ImageCode:
 	}
-	s, gen, err := x.envs.lease(fn, w)
-	if err != nil {
-		return leased{}, errService(fmt.Sprintf("Lambda could not prepare an execution environment for %s: %v", fn.arn(), err))
+	s, gen, warm := x.envs.leaseWarm(fn, w)
+	if !warm {
+		role, err := x.readRole(ctx, r)
+		if err == nil {
+			s, gen, err = x.envs.lease(fn, w, role)
+		}
+		if err != nil {
+			return leased{}, errService(fmt.Sprintf("Lambda could not prepare an execution environment for %s: %v", fn.arn(), err))
+		}
 	}
 	spec, err := x.spec(ctx, t, s, gen, overlayDir)
 	if err != nil {

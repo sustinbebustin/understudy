@@ -16,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sustinbebustin/understudy/internal/api/iamapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
 	"github.com/sustinbebustin/understudy/internal/aws"
@@ -42,8 +43,9 @@ import (
 const dockerEndpoint = "unix:///var/run/docker.sock"
 
 // execHarness is a kernel with the Lambda control plane, its Execution
-// over a pool of fake containers, and stub CloudWatch Logs handlers that
-// keep what function logs deliver.
+// over a pool of fake containers, a stub IAM that holds the execution
+// roles, and stub CloudWatch Logs handlers that keep what function logs
+// deliver.
 type execHarness struct {
 	*harness
 	x        *lambda.Execution
@@ -52,6 +54,7 @@ type execHarness struct {
 	images   *fakeImages
 	code     *codestore.Store
 	output   *fakeOutput
+	roles    *iamRoles
 	logs     *logSink
 }
 
@@ -82,7 +85,7 @@ func runExec(t *testing.T, handler pooltest.Handler, fn func(h *execHarness), op
 	t.Helper()
 	kerneltest.Run(t, func(k *kerneltest.K) {
 		withExec(k, handler, nil, fn, opts...)
-	}, kerneltest.Services(lambdaapi.Service(), logsapi.Service()))
+	}, kerneltest.Services(lambdaapi.Service(), iamapi.Service(), logsapi.Service()))
 }
 
 // linkTo forwards the kernel's Linker to the Execution, which is built
@@ -122,7 +125,7 @@ func runLinkedExec(t *testing.T, handler pooltest.Handler, fn func(h *execHarnes
 		if err != nil {
 			t.Fatal(err)
 		}
-		reg, err := registry.New(lambdaapi.Service(), logsapi.Service())
+		reg, err := registry.New(lambdaapi.Service(), iamapi.Service(), logsapi.Service())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,6 +177,7 @@ func withExec(k *kerneltest.K, handler pooltest.Handler, link *linkTo, fn func(h
 		images:   &fakeImages{},
 		code:     code,
 		output:   newFakeOutput(),
+		roles:    newIAMRoles(),
 		logs:     &logSink{},
 	}
 	cfg := execConfig{
@@ -205,6 +209,7 @@ func withExec(k *kerneltest.K, handler pooltest.Handler, link *linkTo, fn func(h
 	if link != nil {
 		link.set(h.x)
 	}
+	h.roles.stub(k.Kernel)
 	h.logs.stub(k.Kernel)
 	defer func() {
 		if err := h.x.Close(context.Background()); err != nil {

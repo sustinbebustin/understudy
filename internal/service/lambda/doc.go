@@ -59,6 +59,11 @@
 //     a slot mounts it (codeTrees); a file where an earlier layer has a
 //     directory, or the reverse, fails the invocation, since what AWS does
 //     then is unrecorded (lambda-destinations-layers.md 8.1, LDL-12).
+//   - An execution environment's credentials are a session of the execution
+//     role with the unique id IAM holds when the environment starts
+//     (readRole). The id is not read again for a warm environment: a session
+//     keeps its role's id, and each read is a journaled call. An environment
+//     that replaces a removed one is a new session.
 //   - RevisionIds and function URL ids are derived from the scope and a
 //     per-scope serial in the state, so they are deterministic under a seed
 //     without a new identifier stream, and never repeat until a reset.

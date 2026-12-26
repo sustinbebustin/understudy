@@ -45,6 +45,7 @@ var viaNames = []struct {
 	{ref.CloudWatchAlarm, "cloudwatch-alarm"},
 	{ref.SchedulerTarget, "scheduler-target"},
 	{ref.SSMParameter, "ssm-parameter"},
+	{ref.LambdaRole, "lambda-role"},
 }
 
 // declaredVias walks the values from the first until String falls back to

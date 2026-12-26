@@ -110,18 +110,22 @@ type versionSlots struct {
 	slots []*slot
 }
 
+// serves reports whether vs's generation is the one w asks for.
+func (vs *versionSlots) serves(w leaseFor) bool {
+	return vs.live && vs.gen.code == w.code && vs.gen.overlay == w.overlay && slices.Equal(vs.trees, w.trees) && vs.incarnation == w.incarnation
+}
+
 // leaseFor is what an invocation asks of its function version's slots.
 type leaseFor struct {
 	code, overlay uint64
 	trees         []treeKey
 	incarnation   string
-	role          aws.ARN
 	cause         ref.Cause
 }
 
 // environments keeps the slots of every function version. Its lock is a
-// leaf lock apart from calls into the identity store and the code trees,
-// whose locks are leaves.
+// leaf lock apart from calls into the identity store, the code trees and
+// the pool (an environment's state), whose locks are leaves.
 type environments struct {
 	identity *identity.Store
 	clock    *clock.Clock
@@ -143,13 +147,29 @@ func newEnvironments(store *identity.Store, clk *clock.Clock, trees *codeTrees) 
 	}
 }
 
-// lease takes a free slot of v's current generation for an invocation,
-// minting a new one when every slot is busy. A code or overlay generation,
-// trees or incarnation other than the last one seen, or the first lease
-// after a drop, starts a new execution generation, whose number lease
-// returns, and retires the older slots. The incarnation tells a function
-// deleted and created again apart, whose generations start over.
-func (e *environments) lease(v fnVersion, w leaseFor) (*slot, uint64, error) {
+// leaseWarm takes a slot whose environment waits for an invocation, if v's
+// current generation is the one w asks for and has one, and returns that
+// generation's number. Without one, the caller reads the execution role
+// and calls lease.
+func (e *environments) leaseWarm(v fnVersion, w leaseFor) (*slot, uint64, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	vs, ok := e.versions[v]
+	if !ok || !vs.serves(w) {
+		return nil, 0, false
+	}
+	s, ok := vs.takeWarm(w.cause)
+	return s, vs.gen.exec, ok
+}
+
+// lease takes a slot of v's current generation for an invocation: a warm
+// one, which may have come free since leaseWarm found none, or a new one
+// minted as a session of role. A code or overlay generation, trees or
+// incarnation other than the last one seen, or the first lease after a
+// drop, starts a new execution generation, whose number lease returns, and
+// retires the older slots. The incarnation tells a function deleted and
+// created again apart, whose generations start over.
+func (e *environments) lease(v fnVersion, w leaseFor, role sessionRole) (*slot, uint64, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	vs, ok := e.versions[v]
@@ -157,24 +177,48 @@ func (e *environments) lease(v fnVersion, w leaseFor) (*slot, uint64, error) {
 		vs = &versionSlots{}
 		e.versions[v] = vs
 	}
-	if !vs.live || vs.gen.code != w.code || vs.gen.overlay != w.overlay || !slices.Equal(vs.trees, w.trees) || vs.incarnation != w.incarnation {
+	if !vs.serves(w) {
 		e.retireLocked(vs)
 		vs.gen = generations{code: w.code, overlay: w.overlay, exec: vs.gen.exec + 1}
 		vs.trees, vs.incarnation, vs.live = w.trees, w.incarnation, true
 	}
-	for _, s := range vs.slots {
-		if s.running == nil {
-			s.running = &w.cause
-			return s, vs.gen.exec, nil
-		}
+	if s, ok := vs.takeWarm(w.cause); ok {
+		return s, vs.gen.exec, nil
 	}
-	s, err := e.mintLocked(v, w.role, vs.trees)
+	s, err := e.mintLocked(v, role, vs.trees)
 	if err != nil {
 		return nil, 0, err
 	}
 	s.running = &w.cause
-	vs.slots = append(vs.slots, s)
+	// The free slots are those whose environment is gone. They go after the
+	// new slot holds the generation's trees, which are then never given back
+	// only to be built again.
+	vs.slots = append(slices.DeleteFunc(vs.slots, func(old *slot) bool {
+		if old.running != nil {
+			return false
+		}
+		e.revokeLocked(old)
+		return true
+	}), s)
 	return s, vs.gen.exec, nil
+}
+
+// takeWarm takes a slot whose environment waits for an invocation, for the
+// one cause names. A free slot whose environment was removed (idle too
+// long, timed out, crashed) is none: the environment that replaces it is a
+// new session of the execution role, with credentials of its own. Callers
+// hold the environments' lock.
+func (vs *versionSlots) takeWarm(cause ref.Cause) (*slot, bool) {
+	for _, s := range vs.slots {
+		if s.running != nil || s.env == nil {
+			continue
+		}
+		if _, idle := s.env.State().(pool.Idle); idle {
+			s.running = &cause
+			return s, true
+		}
+	}
+	return nil, false
 }
 
 // release frees s after its invocation; a retired slot's credentials are
@@ -298,21 +342,24 @@ func (e *environments) revokeLocked(s *slot) {
 	}
 }
 
-// mintLocked mints a new slot's credentials: a session of the function's
-// execution role whose source names the environment, so a call made with
-// them resolves to it. The slot holds trees. Callers hold e.mu.
-func (e *environments) mintLocked(v fnVersion, role aws.ARN, trees []treeKey) (*slot, error) {
-	roleRef, account, err := parseRole(role)
-	if err != nil {
-		return nil, err
-	}
+// sessionRole is the execution role an environment's credentials are a
+// session of.
+type sessionRole struct {
+	account aws.AccountID
+	ref     identity.RoleRef
+}
+
+// mintLocked mints a new slot's credentials: a session of role whose
+// source names the environment, so a call made with them resolves to it.
+// The slot holds trees. Callers hold e.mu.
+func (e *environments) mintLocked(v fnVersion, role sessionRole, trees []treeKey) (*slot, error) {
 	e.serial++
 	id := identity.EnvID(fmt.Sprintf("%016x", e.serial))
 	session := v.name
 	if !aws.ValidRoleSessionName(session) {
 		session = "lambda-" + v.name
 	}
-	p := identity.AssumedRole{Account: account, Role: roleRef, Session: session, Source: identity.FromExecutionEnvironment{Function: v.arn(), Env: id}}
+	p := identity.AssumedRole{Account: role.account, Role: role.ref, Session: session, Source: identity.FromExecutionEnvironment{Function: v.arn(), Env: id}}
 	creds, err := e.identity.MintTemporary(p, e.clock.Wall().Add(credentialLifetime))
 	if err != nil {
 		return nil, fmt.Errorf("mint the execution role credentials of %s: %w", v.arn(), err)
@@ -342,17 +389,18 @@ func (e *environments) revokeAll() {
 }
 
 // parseRole reads an execution role ARN, arn:aws:iam::<account>:role<path><name>.
-func parseRole(role aws.ARN) (identity.RoleRef, aws.AccountID, error) {
+// The ARN does not carry the role's unique id.
+func parseRole(role aws.ARN) (sessionRole, error) {
 	account, err := aws.ParseAccountID(role.Account)
 	rest, ok := strings.CutPrefix(role.Resource, "role/")
 	if err != nil || !ok || rest == "" {
-		return identity.RoleRef{}, aws.AccountID{}, fmt.Errorf("the execution role %s does not name an IAM role", role)
+		return sessionRole{}, fmt.Errorf("the execution role %s does not name an IAM role", role)
 	}
 	path, name := "/", rest
 	if i := strings.LastIndexByte(rest, '/'); i >= 0 {
 		path, name = "/"+rest[:i+1], rest[i+1:]
 	}
-	return identity.RoleRef{Name: name, Path: path}, account, nil
+	return sessionRole{account: account, ref: identity.RoleRef{Name: name, Path: path}}, nil
 }
 
 // spec is the container spec of t's environments for slot s in execution
