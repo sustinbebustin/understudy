@@ -303,6 +303,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.noteUnknown(ctx, x, rt.svc.ModelSource, id)
 			rejected = h.unknownOperation(rt.svc, rt.codec.Protocol(), rt.name)
 		}
+		// The service may name the operation the route table could not, so
+		// the journal shows what the answer and the log name.
+		if u, ok := rejected.Origin.(awserr.Unimplemented); ok {
+			id = u.Op
+		}
 		h.dispatch(ctx, x, unknownAnswer{Codec: rt.codec, rejected: rejected}, id, a, h.resolve(ctx, a), nil, func() kernel.Decoded {
 			return kernel.Rejected{Err: rejected}
 		})

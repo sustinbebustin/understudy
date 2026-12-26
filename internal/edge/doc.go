@@ -71,7 +71,8 @@
 //     the model leaves out and understudy does not serve, with 501
 //     NotImplemented (ADR 0013 amendment 2026-10-08). Such an answer is not
 //     logged as an operation missing from the vendored model; the 501 is
-//     logged as an unimplemented operation.
+//     logged as an unimplemented operation and journaled under the name the
+//     service gave it.
 //   - Each request is logged at Debug (method, operation, status, latency,
 //     request id). A not-emulated service, an unclaimed request, a call to
 //     an unimplemented operation and a call to an operation the vendored

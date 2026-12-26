@@ -69,8 +69,9 @@ func TestUnroutedObjectMethodOverHTTP(t *testing.T) {
 
 // TestFormUploadIsNotImplemented: a browser form upload, a
 // multipart/form-data POST to a bucket, answers 501 NotImplemented in S3's
-// error envelope naming POST Object, stores nothing and is warned about
-// once (s3.md Implications 16, ADR 0003). AWS stores the object
+// error envelope naming POST Object, stores nothing, is journaled as
+// s3.PostObject and is warned about once (s3.md Implications 16, ADR 0003).
+// AWS stores the object
 // (https://docs.aws.amazon.com/AmazonS3/latest/developerguide/RESTObjectPOST.html);
 // the 501 is understudy's refusal, under the code and status S3 has for what
 // it does not implement
@@ -116,6 +117,7 @@ func TestFormUploadIsNotImplemented(t *testing.T) {
 				t.Errorf("%s: Content-Type %q, x-amz-request-id %q, body %+v; want S3's XML error envelope",
 					tc.name, header.Get("Content-Type"), header.Get("X-Amz-Request-Id"), doc)
 			}
+			journaled(k, "PostObject", doc.RequestID)
 		}
 		if rec := e.send(http.MethodGet, "/form", strings.NewReader(""), 0, nil); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "<Contents>") {
 			t.Errorf("ListObjects = %d %s, want an empty bucket", rec.Code, rec.Body)
