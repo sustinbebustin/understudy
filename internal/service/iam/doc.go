@@ -60,16 +60,27 @@
 //     inline policies; DeleteUser checks attached policies, inline policies,
 //     then access keys. Each answers the DeleteConflict text of the first
 //     dependency left.
-//   - GetUser and the access key operations without UserName act on the
-//     caller. For an IAM user that is the user. For the account's root,
-//     GetUser shows the root identity (UserId the account id, the root ARN,
-//     the Unix epoch as CreateDate since account creation is not tracked);
-//     root access keys are not managed, so ListAccessKeys lists none,
-//     UpdateAccessKey and DeleteAccessKey answer NoSuchEntity and
-//     CreateAccessKey NotImplemented. A role session, a service or an
-//     anonymous caller gets ValidationError "Must specify userName when
-//     calling with non-User credentials", which the Terraform provider's
-//     account lookup skips.
+//   - A user holds no SSH public key, MFA device, signing certificate,
+//     service-specific credential or password: no operation that makes one
+//     is bound. So ListSSHPublicKeys, ListMFADevices, ListVirtualMFADevices,
+//     ListSigningCertificates and ListServiceSpecificCredentials answer an
+//     empty list and DeleteLoginProfile NoSuchEntity, which is what a
+//     client that empties a user before deleting it needs (unheld.go;
+//     iam-sts-kms.md 3.7).
+//   - GetUser, the access key operations and the five of those credential
+//     operations that take a UserName act on the caller without one. For
+//     an IAM user that is the user. For the account's root, GetUser shows
+//     the root identity (UserId the account id, the root ARN, the Unix
+//     epoch as CreateDate since account creation is not tracked). No
+//     credential of the root is managed: ListAccessKeys and the four
+//     credential listings list none, UpdateAccessKey and DeleteAccessKey
+//     answer NoSuchEntity, and CreateAccessKey and DeleteLoginProfile
+//     NotImplemented, the last because AWS deletes the root's password only
+//     for an AssumeRoot session. A role session, a service or an anonymous
+//     caller gets ValidationError "Must specify userName when calling with
+//     non-User credentials", which the Terraform provider's account lookup
+//     skips; for the credential operations that answer is the switch
+//     iam.credentials.non-user-caller.
 //   - CreateRole shows neither RoleLastUsed nor MaxSessionDuration;
 //     ListInstanceProfiles and ListInstanceProfilesForRole show no tags,
 //     and their roles as ListRoles shows them.

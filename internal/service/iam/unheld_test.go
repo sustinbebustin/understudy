@@ -320,7 +320,10 @@ func TestListServiceSpecificCredentialsRefusesAllUsersAndServiceName(t *testing.
 // <name>" in a denial, as the other operations on a user are
 // (iam-enforcement-surfaces.md 5.3): the Service Authorization Reference
 // authorizes each on the user resource type. ListVirtualMFADevices names
-// no resource there, so it is asked about its action alone.
+// no resource there, so it is asked about its action alone, on any
+// resource. A denial of it names arn:aws:iam::<account>:mfa/, as AWS's
+// denial of ListRoles names arn:aws:iam::<account>:role/ (IAM-ENF-10);
+// for mfa/ that is inferred (iam-sts-kms.md 3.7).
 func TestUnheldCredentialsAreAuthorizedOnTheUser(t *testing.T) {
 	gate := &roleGate{}
 	runGated(t, gate, func(h *harness) {
@@ -359,7 +362,9 @@ func TestUnheldCredentialsAreAuthorizedOnTheUser(t *testing.T) {
 				t.Errorf("ListVirtualMFADevices = %s %q", err.ID.QueryCode, err.Message)
 			}
 		})
-		want := []kernel.AuthzQuery{{Pairs: []kernel.Pair{{Action: registry.IAMAction{Prefix: "iam", Name: "ListVirtualMFADevices"}, Resource: kernel.AnyResource{}}}}}
+		want := []kernel.AuthzQuery{{Pairs: []kernel.Pair{{
+			Action: registry.IAMAction{Prefix: "iam", Name: "ListVirtualMFADevices"}, Resource: kernel.AnyResource{}, DenialResource: "arn:aws:iam::000000000000:mfa/",
+		}}}}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("ListVirtualMFADevices asked %+v, want only %+v", got, want)
 		}
@@ -368,8 +373,10 @@ func TestUnheldCredentialsAreAuthorizedOnTheUser(t *testing.T) {
 
 // The answers no AWS document states are registered switches, labelled
 // inferred until IAM-CRED-01 is recorded (iam-sts-kms.md 3.7, 6.2): the
-// empty list of the two MFA listings, and the text of DeleteLoginProfile's
-// NoSuchEntity, which the switch reports as the handler sends it.
+// empty list of the two MFA listings, the text of DeleteLoginProfile's
+// NoSuchEntity, and what a role session that names no user is answered on
+// the five operations that default to the caller. The last two are reported
+// as the handlers send them.
 func TestUnheldCredentialSwitches(t *testing.T) {
 	kerneltest.Run(t, func(k *kerneltest.K) {
 		svc := iam.New(k.Deps(iamapi.Service()), iam.Options{})
@@ -379,6 +386,12 @@ func TestUnheldCredentialSwitches(t *testing.T) {
 		if err == nil {
 			t.Fatal("DeleteLoginProfile succeeded, want NoSuchEntity")
 		}
+		r := h.role("r")
+		session := identity.AssumedRole{Account: h.Scope.Account, Role: identity.RoleRef{Name: "r", Path: "/", ID: r.RoleId}, Session: "s", Source: identity.FromAssumeRole{}}
+		_, noUser := callAs(h, session, iamapi.OpListSSHPublicKeys, &iamapi.ListSSHPublicKeysInput{})
+		if noUser == nil {
+			t.Fatal("ListSSHPublicKeys as a role session that names no user succeeded, want ValidationError")
+		}
 		// value is the value a switch reports, with the user named where
 		// it names one.
 		want := map[string]struct {
@@ -387,6 +400,10 @@ func TestUnheldCredentialSwitches(t *testing.T) {
 		}{
 			"iam.mfa-devices.none":           {value: "empty-list", ops: []string{"iam.ListMFADevices", "iam.ListVirtualMFADevices"}},
 			"iam.login-profile.missing-text": {value: err.Message, ops: []string{"iam.DeleteLoginProfile"}},
+			"iam.credentials.non-user-caller": {
+				value: noUser.ID.QueryCode + ": " + noUser.Message,
+				ops:   []string{"iam.DeleteLoginProfile", "iam.ListMFADevices", "iam.ListSSHPublicKeys", "iam.ListServiceSpecificCredentials", "iam.ListSigningCertificates"},
+			},
 		}
 		var seen []string
 		for _, e := range svc.Switches() {
@@ -406,9 +423,43 @@ func TestUnheldCredentialSwitches(t *testing.T) {
 			}
 		}
 		if len(seen) != len(want) {
-			t.Errorf("IAM reports the switches %v, want iam.mfa-devices.none and iam.login-profile.missing-text", seen)
+			t.Errorf("IAM reports the switches %v, want iam.mfa-devices.none, iam.login-profile.missing-text and iam.credentials.non-user-caller", seen)
 		}
 	}, kerneltest.Services(iamapi.Service()))
+}
+
+// A coverage note says what its operation answers without a source (ADR
+// 0003): each of the five operations that default to the caller names the
+// switch for a role session that names no user, and ListVirtualMFADevices
+// says which resource its denial names and that the name is inferred.
+func TestUnheldCredentialNotesSayWhatIsInferred(t *testing.T) {
+	run(t, func(h *harness) {
+		const (
+			nonUser    = "a role session that names no user answers ValidationError, as ListAccessKeys does, inferred (iam.credentials.non-user-caller)"
+			collection = "under iam.enforce a denial names arn:aws:iam::<account>:mfa/, inferred from AWS's denial of ListRoles (IAM-ENF-10), and is evaluated on \"*\" (iam.denial.list-resource)"
+		)
+		for name, text := range map[string]string{
+			"ListSSHPublicKeys":              nonUser,
+			"ListMFADevices":                 nonUser,
+			"ListSigningCertificates":        nonUser,
+			"ListServiceSpecificCredentials": nonUser,
+			"DeleteLoginProfile":             nonUser,
+			"ListVirtualMFADevices":          collection,
+		} {
+			op, ok := iamapi.Service().Operation(name)
+			if !ok {
+				t.Fatalf("IAM has no operation %s", name)
+			}
+			bound, ok := h.Kernel.Bindings().Status(op).(kernel.Bound)
+			if !ok {
+				t.Errorf("%s is unbound", name)
+				continue
+			}
+			if c, partial := bound.Coverage.(registry.Partial); !partial || !strings.Contains(c.Note, text) {
+				t.Errorf("%s coverage = %#v, want Partial containing %q", name, bound.Coverage, text)
+			}
+		}
+	})
 }
 
 // "None exists" is the true answer only while nothing makes one (ADR 0003:

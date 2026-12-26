@@ -24,30 +24,40 @@ import (
 // one of these credentials makes its "none" false: implement the kind
 // then, or leave that operation unbound.
 
-// The coverage notes say that none can exist and name what would make one.
+// The coverage notes say that none can exist and name what would make one,
+// and which answers no source states.
 const (
 	noteRootLists = "; credentials of the root user are not managed, so a root caller that names no user lists none"
+	noteNonUser   = "; a role session that names no user answers ValidationError, as ListAccessKeys does, inferred (iam.credentials.non-user-caller)"
 
-	noteSSHPublicKeys = "always an empty list: no user holds an SSH public key, since UploadSSHPublicKey is not implemented" + noteRootLists
-	noteMFADevices    = "always an empty list, the answer for no device being inferred (iam.mfa-devices.none): no user holds an MFA device, since EnableMFADevice is not implemented" + noteRootLists
-	noteCertificates  = "always an empty list: no user holds a signing certificate, since UploadSigningCertificate is not implemented" + noteRootLists
-	noteCredentials   = "always an empty list: no user holds a service-specific credential, since CreateServiceSpecificCredential is not implemented" + noteRootLists +
+	noteSSHPublicKeys = "always an empty list: no user holds an SSH public key, since UploadSSHPublicKey is not implemented" + noteRootLists + noteNonUser
+	noteMFADevices    = "always an empty list, the answer for no device being inferred (iam.mfa-devices.none): no user holds an MFA device, since EnableMFADevice is not implemented" + noteRootLists + noteNonUser
+	noteCertificates  = "always an empty list: no user holds a signing certificate, since UploadSigningCertificate is not implemented" + noteRootLists + noteNonUser
+	noteCredentials   = "always an empty list: no user holds a service-specific credential, since CreateServiceSpecificCredential is not implemented" + noteRootLists + noteNonUser +
 		"; AllUsers and ServiceName answer NotImplemented, since AWS's refusal of AllUsers with UserName and of a ServiceName without such credentials (NotSupportedService) is unrecorded"
-	noteVirtualMFADevices = "always an empty list, under every AssignmentStatus, the answer for no device being inferred (iam.mfa-devices.none): the account holds no virtual MFA device, since CreateVirtualMFADevice is not implemented"
-	noteLoginProfile      = "always NoSuchEntity, with an inferred text (iam.login-profile.missing-text): no user has a password, since CreateLoginProfile is not implemented; " +
-		"a root caller that names no user answers NotImplemented, since the root user's password is not managed and AWS takes that call only from an AssumeRoot session"
+	noteVirtualMFADevices = "always an empty list, under every AssignmentStatus, the answer for no device being inferred (iam.mfa-devices.none): the account holds no virtual MFA device, since CreateVirtualMFADevice is not implemented; " +
+		"under iam.enforce a denial names arn:aws:iam::<account>:mfa/, inferred from AWS's denial of ListRoles (IAM-ENF-10), and is evaluated on \"*\" (iam.denial.list-resource)"
+	noteLoginProfile = "always NoSuchEntity, with an inferred text (iam.login-profile.missing-text): no user has a password, since CreateLoginProfile is not implemented; " +
+		"a root caller that names no user answers NotImplemented, since the root user's password is not managed and AWS takes that call only from an AssumeRoot session" + noteNonUser
 )
 
 // bindUnheld binds the operations on the credentials no user holds.
-// ListVirtualMFADevices names no user and no resource, so it is authorized
-// on its action alone; the others are authorized on the user
-// (declareUsers).
+// ListVirtualMFADevices names no user, and the Service Authorization
+// Reference gives its action no resource type, so it is authorized on its
+// action alone, on any resource; the others are authorized on the user
+// (declareUsers). Its denial names the collection ARN, mfa/ with no device
+// name: AWS's denial of ListRoles names arn:aws:iam::<account>:role/
+// (IAM-ENF-10), and that it names mfa/ here is inferred from that and from
+// one third-party report (iam-sts-kms.md 3.7).
 func (s *Service) bindUnheld(b iamapi.Binder) {
 	b.ListSSHPublicKeys(s.listSSHPublicKeys, registry.Partial{Note: withByName(noteSSHPublicKeys)})
 	b.ListMFADevices(s.listMFADevices, registry.Partial{Note: withByName(noteMFADevices)})
 	b.ListSigningCertificates(s.listSigningCertificates, registry.Partial{Note: withByName(noteCertificates)})
 	b.ListServiceSpecificCredentials(s.listServiceSpecificCredentials, registry.Partial{Note: withByName(noteCredentials)})
-	b.ListVirtualMFADevices(s.listVirtualMFADevices, registry.Partial{Note: noteVirtualMFADevices})
+	b.ListVirtualMFADevices(s.listVirtualMFADevices, registry.Partial{Note: noteVirtualMFADevices},
+		kernel.WithDenialResource(func(c *kernel.Call, _ *iamapi.ListVirtualMFADevicesInput) string {
+			return iamARN(c.Scope().Account, "mfa/").String()
+		}))
 	b.DeleteLoginProfile(s.deleteLoginProfile, registry.Partial{Note: withByName(noteLoginProfile)})
 }
 
@@ -55,13 +65,21 @@ func (s *Service) bindUnheld(b iamapi.Binder) {
 // document states (iam-sts-kms.md 3.7): the API reference says "If none
 // exists, the operation returns an empty list" of SSH public keys, signing
 // certificates and service-specific credentials, and not of MFA devices;
-// and it gives DeleteLoginProfile's NoSuchEntity no text.
+// it gives DeleteLoginProfile's NoSuchEntity no text; and it says that the
+// five operations with an optional UserName act on the caller, not what
+// they answer a caller that is no user.
 func unheldSwitches() []fidelity.Entry {
 	const (
 		ref    = "docs/research/iam-sts-kms.md#3.7"
 		record = "IAM-CRED-01"
 	)
+	nonUser := errNonUserCredentials()
 	return []fidelity.Entry{
+		fidelity.Switch[string]{
+			Name: "iam.credentials.non-user-caller", Value: nonUser.ID.QueryCode + ": " + nonUser.Message, Label: evidence.Inferred, Ref: ref, Record: record,
+			Ops:     []string{"iam.DeleteLoginProfile", "iam.ListMFADevices", "iam.ListSSHPublicKeys", "iam.ListServiceSpecificCredentials", "iam.ListSigningCertificates"},
+			Settles: fidelity.NoScenario{Reason: "unrecorded: no recording calls one of the five as a role session without UserName; the answer is the one ListAccessKeys gives such a caller"},
+		}.Entry(),
 		fidelity.Switch[string]{
 			Name: "iam.mfa-devices.none", Value: "empty-list", Label: evidence.Inferred, Ref: ref, Record: record,
 			Ops:     []string{"iam.ListMFADevices", "iam.ListVirtualMFADevices"},

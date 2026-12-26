@@ -209,7 +209,10 @@ func errCredentialsMember(member string) *awserr.Error {
 }
 
 // errNonUserCredentials answers an operation that defaults to the calling
-// user when the caller is a role session, a service or anonymous.
+// user when the caller is a role session, a service or anonymous. It is
+// inferred: no recording makes such a call. The switch
+// iam.credentials.non-user-caller reports it for the operations on the
+// credentials no user holds (iam-sts-kms.md 3.7).
 func errNonUserCredentials() *awserr.Error {
 	return iamapi.ErrValidationException("Must specify userName when calling with non-User credentials")
 }
