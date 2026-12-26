@@ -115,6 +115,7 @@ A new wire protocol needs an ADR; the protocol compliance corpus already carries
 | Docker integration | `just test-docker` | Lambda execution, DynamoDB Local, container networking, the image |
 | Smoke | `just smoke` | The built binary serves one request per service, over HTTP and TLS |
 | Budgets | `just budgets` | Binary size, startup time, idle memory, cold build time, lint time and the journal ring's defaults stay under their ceilings |
+| Benchmarks | `just bench-check` | Every benchmark still sets up and does the work it is named for; see [Benchmarks](#benchmarks) for measuring with them |
 | Generated code | `go run ./internal/cmd/gen -all -check` | Regenerating from the vendored inputs reproduces what is committed; CI runs `just generate-check`, which also fails on any uncommitted change |
 | Coverage page | `just coverage-check` | `docs/coverage.md` matches the binary |
 | Web UI | `just ui-check` | The UI's `bun test` passes, and `ui/src/labels.gen.ts` and the embedded build in `internal/server/ui/dist` are what `just ui` produces from the Go enumerations and `ui/`; after changing either, run `just ui` and commit both |
@@ -125,6 +126,26 @@ A new wire protocol needs an ADR; the protocol compliance corpus already carries
 When a fix makes a protocol compliance case pass, record it with `just protocoltest-baseline`. A case understudy cannot pass yet goes in `internal/protocoltest/skips.json` with its reason; the ratchet fails if a passing case regresses or the baseline would shrink.
 
 The parity ratchet fails when a replayed step's outcome or a claim's result changes, naming the step. Once the change is intended, record it with `just parity-baseline` and regenerate the coverage page with `just coverage-check`. A step that newly differs from its recording is a finding: fix understudy or the research, never the scenario.
+
+## Benchmarks
+
+`internal/server/bench_*_test.go` sends signed requests through the main listener's handler of a serving emulator, in process. `internal/auth`, `internal/policydoc`, `internal/ruler` and `internal/journal` hold micro benchmarks of the parts on that path. Compare a change to a hot path before and after it, on an otherwise idle machine:
+
+```sh
+go test -run '^$' -bench '^BenchmarkSQSCycle$/^standard$/^depth=1000$' -count 10 ./internal/server > old.txt   # then new.txt, with the change
+go run golang.org/x/perf/cmd/benchstat@latest old.txt new.txt
+```
+
+`-cpuprofile`, `-memprofile` and `-mutexprofile` name what an operation costs. Two benchmarks need flags of their own:
+
+```sh
+# which lock parallel workers wait on
+go test -run '^$' -bench '^BenchmarkParallel$' -cpu 1,4,16 -mutexprofile mutex.out ./internal/server
+# fails when a step that leaves nothing behind retains memory; with fewer than 10,000 iterations it only reports
+go test -run '^$' -bench '^BenchmarkRetainedHeap$' -benchtime 20000x ./internal/server
+```
+
+Running every benchmark of `internal/server` takes about ten minutes, which is go test's default timeout: pass `-timeout 30m`, or `-short` to leave out the largest sizes.
 
 ## Conformance suites
 

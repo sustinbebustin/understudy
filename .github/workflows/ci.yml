@@ -138,6 +138,7 @@ jobs:
 
   # Binary size, startup, idle RSS, cold build and lint wall time against the
   # ceilings of ARCHITECTURE.md 5.7, on the CI runner they are defined for.
+  # Then every benchmark once, for its setup and its checks, not its figures.
   budgets:
     runs-on: ubuntu-latest
     steps:
@@ -153,6 +154,7 @@ jobs:
         with:
           just-version: "1.58.0"
       - run: just budgets
+      - run: just bench-check
 
   # Builds the binary, starts it with the TLS listener and drives one raw
   # HTTP request per service (ARCHITECTURE.md 19, smoke row).
