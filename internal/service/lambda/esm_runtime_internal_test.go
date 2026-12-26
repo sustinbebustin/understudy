@@ -70,7 +70,7 @@ func TestStepEndFollowsARequestMadeWhileItRan(t *testing.T) {
 					}
 				}
 				if tc.requested {
-					p.request(pl)
+					p.request(pl, wokenBySource)
 					// The request's timer fires into the running step.
 					settle()
 				}

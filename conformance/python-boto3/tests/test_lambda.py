@@ -966,3 +966,68 @@ def test_kinesis_stream_mapping(
         lambda m: m["LastProcessingResult"] == "OK",
         what="LastProcessingResult OK",
     )
+
+
+POISON_HANDLER = """
+import base64
+
+def handler(event, context):
+    for record in event["Records"]:
+        data = base64.b64decode(record["kinesis"]["data"]).decode()
+        print("conformance-shard " + record["eventID"].split(":")[0] + " " + data)
+        if data == "poison":
+            raise RuntimeError("poison record")
+"""
+
+
+def test_kinesis_failing_shard_does_not_block_other_shards(
+    lambda_: Any,
+    kinesis: Any,
+    logs: Any,
+    cleanup: Any,
+    make_function: Callable[..., dict[str, Any]],
+    make_mapping: Callable[..., dict[str, Any]],
+) -> None:
+    stream = uniq("conf-esm-shards")
+    kinesis.create_stream(StreamName=stream, ShardCount=2)
+    cleanup.add(kinesis.delete_stream, StreamName=stream)
+    kinesis.get_waiter("stream_exists").wait(StreamName=stream, WaiterConfig={"Delay": 1, "MaxAttempts": 60})
+    arn = kinesis.describe_stream_summary(StreamName=stream)["StreamDescriptionSummary"]["StreamARN"]
+    function = make_function(POISON_HANDLER)["FunctionName"]
+    # MaximumRetryAttempts stays at its default of -1 (lambda-stream-sources.md 3.5): the failing batch is retried
+    # for as long as the test runs.
+    mapping = make_mapping(function, arn, StartingPosition="TRIM_HORIZON")
+    eventually(
+        lambda: lambda_.get_event_source_mapping(UUID=mapping["UUID"]),
+        lambda m: m["State"] == "Enabled",
+        what="the mapping to be Enabled",
+    )
+
+    def delivered(data: str) -> Callable[[list[str]], list[str]]:
+        return lambda lines: [line for line in lines if line.split()[2].startswith(data)]
+
+    def lines() -> list[str]:
+        return _log_messages(logs, function, "conformance-shard")
+
+    # The two ends of the hash key space are the first and the last shard (kinesis.md 3.3).
+    bad = kinesis.put_record(StreamName=stream, PartitionKey="a", ExplicitHashKey="0", Data=b"poison")
+    eventually(lines, lambda s: len(delivered("poison")(s)) >= 2, timeout=60, what="the failing batch to be retried")
+    good = [
+        kinesis.put_record(StreamName=stream, PartitionKey="b", ExplicitHashKey=str(2**128 - 1), Data=f"good-{i}".encode())
+        for i in range(3)
+    ]
+    assert bad["ShardId"] != good[0]["ShardId"]
+
+    # lambda-stream-sources.md 5.1 (aws-doc): "To ensure in-order processing, the event source mapping pauses
+    # processing for the affected shard until the error is resolved"; 4.3 (aws-doc): "It stops processing additional
+    # records in a shard if your function returns an error." The other shard's records arrive, once each and in order.
+    seen = eventually(
+        lines,
+        lambda s: len(delivered("good-")(s)) >= 3,
+        timeout=60,
+        what="the other shard's records to reach the function while one shard's batch keeps failing",
+    )
+    assert [line.split()[1:] for line in delivered("good-")(seen)] == [[good[0]["ShardId"], f"good-{i}"] for i in range(3)]
+    retried = len(delivered("poison")(seen))
+    eventually(lines, lambda s: len(delivered("poison")(s)) > retried, timeout=60, what="the failing batch still being retried")
+    assert {line.split()[1] for line in delivered("poison")(lines())} == {bad["ShardId"]}
