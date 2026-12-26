@@ -33,31 +33,37 @@ func allocated(fn func()) uint64 {
 // A send copies none of the messages already queued, so a send to a queue
 // holding a backlog costs what a send to an empty queue costs and filling
 // a queue is linear, so backlog tests run instantly. A receive and a
-// visibility change copy only the part of the queue they change, so they
-// too cost the same whatever the backlog. A copy of the backlog per call
-// would cost about 2 MB here, far past the 4x margin.
+// visibility change copy only the part of the queue they change, and a
+// receive lists no message groups but those it offers from, so they too
+// allocate the same whatever the backlog. A copy of the backlog, or an entry
+// per group of it, would cost about 2 MB here, far past the 4x margin.
+// TestPollingBlockedGroupsCostsTheSameHoweverMany covers the time.
 func TestSendCostDoesNotGrowWithTheBacklog(t *testing.T) {
 	const backlog, sample = 10_000, 200
+	fifo := map[sqsapi.QueueAttributeName]string{"FifoQueue": "true", "ContentBasedDeduplication": "true"}
 	for _, tt := range []struct {
 		name  string
 		attrs map[sqsapi.QueueAttributeName]string
+		// group is the message group of the n-th message; nil on a standard
+		// queue.
+		group func(n int) string
 	}{
-		{"standard", nil},
-		{"fifo", map[sqsapi.QueueAttributeName]string{"FifoQueue": "true", "ContentBasedDeduplication": "true"}},
+		{name: "standard"},
+		{name: "fifo, one group", attrs: fifo, group: func(int) string { return "g" }},
+		{name: "fifo, a group per message", attrs: fifo, group: func(n int) string { return "g" + strconv.Itoa(n) }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			run(t, func(h *harness) {
 				name := "backlog"
-				if tt.attrs != nil {
+				if tt.group != nil {
 					name += ".fifo"
 				}
 				url := h.queue(name, tt.attrs)
-				group := "g"
 				sent := 0
 				send := func() {
 					in := &sqsapi.SendMessageInput{QueueUrl: url, MessageBody: "m" + strconv.Itoa(sent)}
-					if tt.attrs != nil {
-						in.MessageGroupId = &group
+					if tt.group != nil {
+						in.MessageGroupId = new(tt.group(sent))
 					}
 					if _, err := h.send(in); err != nil {
 						h.Fatalf("SendMessage = %s: %s", err.ID.QueryCode, err.Message)
@@ -92,7 +98,7 @@ func TestSendCostDoesNotGrowWithTheBacklog(t *testing.T) {
 				}
 				fullReceive, fullChange := redeliver()
 				if fullReceive > 4*fewReceive {
-					h.Errorf("a receive from a queue of %d messages allocates %d bytes, one from a queue of %d %d: receives copy the backlog", backlog, fullReceive, sample, fewReceive)
+					h.Errorf("a receive from a queue of %d messages allocates %d bytes, one from a queue of %d %d: receives read or copy the backlog", backlog, fullReceive, sample, fewReceive)
 				}
 				if fullChange > 4*fewChange {
 					h.Errorf("a visibility change on a queue of %d messages allocates %d bytes, one on a queue of %d %d: visibility changes copy the backlog", backlog, fullChange, sample, fewChange)

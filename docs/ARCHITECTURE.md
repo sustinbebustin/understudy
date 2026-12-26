@@ -587,6 +587,9 @@ func Update[S, R any](c *Cell[S], fn func(s *S) (r R, mutated bool)) R
 func Read[S, R any](c *Cell[S], fn func(s *S) R) R
 // Rule: R never aliases S. Return values or explicit clones; persisted records are immutable
 // values replaced on change, never mutated in place. Service tests read results while writes run under -race.
+// What a record only derives from its values and does not persist, an index or a bound, may be filled in or
+// updated in place inside kernel.Write, when a copy of the record can tell that it no longer describes it
+// (sqs.Messages).
 
 // Partitioned lazily creates one cell per key on For; Lookup never creates. Keys: aws.Scope for most
 // services, aws.AccountID for IAM and STS, a bucket name for S3 buckets, a single key for indexes.

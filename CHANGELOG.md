@@ -23,6 +23,9 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 ### Changed
 
 - S3 `ListObjects`, `ListObjectsV2` and `ListObjectVersions` no longer collect and sort every key of the bucket for each page: a bucket keeps its keys in listing order, and a page reads on from its marker and passes over the keys under a common prefix. A page costs what it lists, so a ten-key page of a bucket of 100,000 keys takes what one of a bucket of 1,000 keys takes, where it took more than 100 times as long, and walking a bucket is linear in its keys, where a walk of 100,000 keys took about 14 times as long as it does now. The exception is the keys under a delete marker: a `ListObjects` or `ListObjectsV2` page still reads each one it passes, so in a versioned bucket of 100,000 keys that were all deleted a page takes what it took before. Buckets of a few thousand keys were never slow. What the listings answer is unchanged.
+### Changed
+
+- SQS `ReceiveMessage` no longer reads the queue's whole backlog, so draining a deep queue, or polling one whose messages are all in flight, costs about what a short queue does, and slows the account's other queues far less. The difference is largest on a FIFO queue with many message groups, where each receive from 100,000 messages took tens of milliseconds and allocated about 30 MB.
 
 ## [0.2.1] - 2026-12-24
 

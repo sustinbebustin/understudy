@@ -198,15 +198,31 @@ func (c *benchClient) must(call benchCall) {
 // the next quote; empty when the answer has none. Handles, ids and tokens
 // hold no escape, and a scan keeps the client's decoding out of the figures.
 func (c *benchClient) member(name string) string {
-	_, rest, ok := bytes.Cut(c.body.Bytes(), []byte(`"`+name+`":"`))
-	if !ok {
-		return ""
+	v, _, _ := cutMember(c.body.Bytes(), name)
+	return v
+}
+
+// members is every string member would find in the last answer, in order.
+func (c *benchClient) members(name string) []string {
+	var out []string
+	rest := c.body.Bytes()
+	for {
+		v, after, ok := cutMember(rest, name)
+		if !ok {
+			return out
+		}
+		out, rest = append(out, v), after
 	}
-	v, _, ok := bytes.Cut(rest, []byte(`"`))
+}
+
+// cutMember is the first string member name of body and what follows it.
+func cutMember(body []byte, name string) (value string, after []byte, ok bool) {
+	_, rest, ok := bytes.Cut(body, []byte(`"`+name+`":"`))
 	if !ok {
-		return ""
+		return "", nil, false
 	}
-	return string(v)
+	v, after, ok := bytes.Cut(rest, []byte(`"`))
+	return string(v), after, ok
 }
 
 // wantCount fails the benchmark unless the last answer holds text want
