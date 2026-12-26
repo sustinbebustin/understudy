@@ -3,7 +3,11 @@ package gosdk_test
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -11,6 +15,8 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/eventbridge"
+	ebtypes "github.com/aws/aws-sdk-go-v2/service/eventbridge/types"
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
 	"github.com/aws/aws-sdk-go-v2/service/sns"
 	"github.com/aws/aws-sdk-go-v2/service/sns/types"
@@ -716,6 +722,53 @@ func TestSNSSubscriptionRedrive(t *testing.T) {
 	msgs := drain(t, dlqURL, 10*time.Second)
 	if len(msgs) != 1 || aws.ToString(msgs[0].Body) != "undeliverable" || aws.ToString(msgs[0].MessageAttributes["k"].StringValue) != "v" {
 		t.Errorf("the subscription DLQ received %v, want the raw message with its attributes", bodies(msgs))
+	}
+}
+
+// A notification another service publishes carries the absolute links one a
+// client publishes does: AWS recorded both https on the SQS envelope of a
+// Lambda destination (testdata/parity/sqs/LDL-05/02-receive.json) and of an
+// alarm (testdata/parity/sqs/CWA-12/receive-1.json). EventBridge is the
+// publisher here.
+func TestSNSLinksOfAServicePublish(t *testing.T) {
+	t.Parallel()
+	source := "conformance." + name(t, "links")
+	ruleName := name(t, "links")
+	ruleArn := putRule(t, &eventbridge.PutRuleInput{Name: aws.String(ruleName), EventPattern: aws.String(`{"source":["` + source + `"]}`)})
+	topicArn := createTopic(t, name(t, "links"), nil)
+	allowTopicDelivery(t, topicArn, "events.amazonaws.com", ruleArn)
+	inbox, sub := subscribeQueue(t, topicArn, name(t, "links-q"), nil, nil)
+	putTargets(t, ruleName, ebtypes.Target{Id: aws.String("topic"), Arn: aws.String(topicArn)})
+	out, err := eventbridge.NewFromConfig(awsCfg).PutEvents(t.Context(), &eventbridge.PutEventsInput{Entries: []ebtypes.PutEventsRequestEntry{
+		{Source: aws.String(source), DetailType: aws.String("tick"), Detail: aws.String(`{}`)},
+	}})
+	ok(t, err, "PutEvents")
+	if out.FailedEntryCount != 0 {
+		t.Fatalf("PutEvents entries = %+v, want none failed", out.Entries)
+	}
+
+	msgs := receive(t, inbox, 1, 20*time.Second)
+	if len(msgs) != 1 {
+		t.Fatalf("the queue received %d notifications, want 1", len(msgs))
+	}
+	env := envelope(t, aws.ToString(msgs[0].Body))
+	for _, k := range []string{"SigningCertURL", "UnsubscribeURL"} {
+		link, _ := env[k].(string)
+		if u, err := url.Parse(link); err != nil || !u.IsAbs() || u.Host == "" {
+			t.Fatalf("envelope %s = %q, want an absolute URL (%v)", k, link, err)
+		}
+	}
+	if u, _ := env["UnsubscribeURL"].(string); !strings.HasSuffix(u, "?Action=Unsubscribe&SubscriptionArn="+sub) {
+		t.Errorf("envelope UnsubscribeURL = %q, want it to unsubscribe %s", u, sub)
+	}
+	certURL, _ := env["SigningCertURL"].(string)
+	resp, err := linkGet(t, certURL)
+	ok(t, err, "GET SigningCertURL")
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	ok(t, err, "reading the certificate")
+	if block, _ := pem.Decode(body); resp.StatusCode != http.StatusOK || block == nil {
+		t.Errorf("GET %s = %d %.60q, want a PEM certificate", certURL, resp.StatusCode, body)
 	}
 }
 

@@ -6,9 +6,11 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/sustinbebustin/understudy/internal/docker"
+	"github.com/sustinbebustin/understudy/internal/kernel"
 )
 
 // ipNet is an interface address as net.InterfaceAddrs lists it: the
@@ -83,6 +85,31 @@ func TestOwnAddrsReportTheTLSPort(t *testing.T) {
 	}
 	if got := o.ListenerAddrs(); !slices.Equal(got, []netip.AddrPort{bound}) {
 		t.Errorf("ListenerAddrs = %v, want the TLS listener %v", got, bound)
+	}
+}
+
+// The calls no client is behind mint URLs on the main listener's endpoint,
+// for which a wildcard address is no host: it is advertised as loopback
+// (ARCHITECTURE.md 3.2).
+func TestOwnAddrsReportTheMainEndpoint(t *testing.T) {
+	for _, listen := range []string{"127.0.0.1:0", "0.0.0.0:0"} {
+		t.Run(listen, func(t *testing.T) {
+			ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", listen)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			bound := netip.MustParseAddrPort(ln.Addr().String())
+			o := &ownAddrs{}
+			o.addMain(bound, advertised("http", ln))
+			want := kernel.Endpoint{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(int(bound.Port()))}
+			if got := o.MainEndpoint(); got != want {
+				t.Errorf("MainEndpoint = %v, want %v", got, want)
+			}
+			if !slices.Contains(o.ListenerAddrs(), netip.MustParseAddrPort(want.Host)) {
+				t.Errorf("ListenerAddrs = %v, want %s among the addresses egress refuses", o.ListenerAddrs(), want.Host)
+			}
+		})
 	}
 }
 

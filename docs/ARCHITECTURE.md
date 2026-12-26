@@ -230,7 +230,7 @@ func (c *Call) Op() *registry.Operation
 func (c *Call) Event() ref.EventID            // this call's journal event
 func (c *Call) Cause() ref.Cause              // parent event and trace; zero parent for roots
 func (c *Call) Admitted() clock.Instant       // admission instant: journal time and request time (commit time comes from Write)
-func (c *Call) Endpoint() Endpoint            // scheme and host as the client addressed us; canonical for internal calls
+func (c *Call) Endpoint() Endpoint            // scheme and host as the client addressed us, inherited by the internal calls it causes; the main listener's advertised endpoint for a timer's call, which every delivery runs under
 func (c *Call) Trace() string                 // X-Amzn-Trace-Id, or inherited from the parent call
 func (c *Call) Header(name string) (string, bool) // read-only view of a closed set of unmodeled request headers
 func (c *Call) Touch(arns ...aws.ARN)        // feeds the journal and fault matching, and the access recorder up to step 8's pairing

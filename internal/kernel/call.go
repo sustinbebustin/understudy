@@ -120,8 +120,8 @@ type roleAsk struct {
 	query     AuthzQuery
 }
 
-// Endpoint is the scheme and host a client addressed the emulator with, as
-// emulator-minted URLs echo it (ADR 0013).
+// Endpoint is a scheme and host the emulator is reached at, as
+// emulator-minted URLs carry it (ADR 0013).
 type Endpoint struct {
 	Scheme string // "http" or "https"
 	Host   string // the Host header as received, port included
@@ -202,8 +202,9 @@ func (c *Call) Cause() ref.Cause { return c.cause }
 // State deadlines use the commit instant Write passes instead.
 func (c *Call) Admitted() clock.Instant { return c.admitted }
 
-// Endpoint returns the scheme and host the client addressed; internal calls
-// inherit their parent's.
+// Endpoint returns the scheme and host the client addressed. An internal
+// call inherits its parent's, and a timer's call, which every delivery runs
+// under, has understudy's own (Options.Endpoint).
 func (c *Call) Endpoint() Endpoint { return c.endpoint }
 
 // Trace returns the X-Amzn-Trace-Id the request carried, or the parent

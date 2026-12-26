@@ -893,6 +893,51 @@ func TestEventsToSNS(t *testing.T) {
 	})
 }
 
+// Whichever service publishes to a topic, the Publish carries understudy's
+// own endpoint, since no client is behind it, so the links SNS writes into
+// the envelopes are absolute, as AWS recorded them for Lambda, an alarm and
+// a schedule (testdata/parity/sqs/LDL-05/02-receive.json,
+// testdata/parity/sqs/CWA-12/receive-1.json,
+// testdata/parity/sqs/SCH/07-recv-sns-1.json).
+func TestEveryPublishToATopicCarriesUnderstudysEndpoint(t *testing.T) {
+	target := delivery.SNSTopic{ARN: topic(), Message: "{}"}
+	events := delivery.EventBridgeTarget{MaxAge: 24 * time.Hour, MaxAttempts: 185}
+	for _, m := range delivery.Mechanisms() {
+		if m.Target() != "sns" {
+			continue
+		}
+		t.Run(m.String(), func(t *testing.T) {
+			run(t, func(k *kerneltest.K, o *outbox.Outbox) {
+				var got recorder[kernel.Endpoint]
+				k.Stub(snsapi.OpPublish, func(_ context.Context, c *kernel.Call, _ *snsapi.PublishInput) (*snsapi.PublishOutput, *awserr.Error) {
+					got.add(c.Endpoint())
+					return &snsapi.PublishOutput{MessageId: new("m")}, nil
+				})
+				var req delivery.Request
+				switch m { //nolint:exhaustive // the default fails on a mechanism that lands in SNS and has no request here
+				case delivery.S3ToSNS:
+					req = delivery.Request{Source: aws.ARN{Partition: "aws", Service: "s3", Resource: "uploads"}, SourceAccount: k.Scope.Account, Mechanism: m, Target: target, Policy: delivery.S3Notification{}}
+				case delivery.EventsToSNS:
+					req = delivery.Request{Source: arn("events", "rule/nightly"), Mechanism: m, Target: target, Policy: events}
+				case delivery.LambdaToSNS, delivery.ESMToSNS:
+					req = fromWorker(m, target, delivery.DestinationRecord)
+				case delivery.CloudWatchToSNS:
+					req = alarmNotification(k)
+				case delivery.SchedulerToSNS:
+					req = toSchedulerTarget(m, target, topic(), target.Message, delivery.PermanentNotRetried, 185, nil)
+				default:
+					k.Fatalf("%s lands in SNS but this test builds no request for it", m)
+				}
+				enqueue(k, o, req, source(k))
+				settled(k)
+				if want := []kernel.Endpoint{kerneltest.OwnEndpoint()}; !slices.Equal(got.all(), want) {
+					k.Errorf("Publish endpoints = %v, want %v", got.all(), want)
+				}
+			})
+		})
+	}
+}
+
 // A Delivery-phase latency rule holds the attempt for wall time, which a
 // frozen emulator clock cannot stretch, then lets it through.
 func TestDeliveryPhaseLatencyRule(t *testing.T) {
