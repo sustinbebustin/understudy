@@ -68,6 +68,23 @@ const nullVersion = "null"
 // the cell's mutex).
 type Objects struct {
 	Keys map[string][]Version `json:"keys,omitempty"`
+	// ordered holds the keys of Keys in byte order for the listings, which
+	// would otherwise sort the bucket's keys for every page. It is derived
+	// from Keys, so no snapshot holds it: nil means not built yet, which
+	// inOrder does at the first listing of a bucket read from a snapshot.
+	// Once built, add and remove keep it in step with Keys, changing it in
+	// place under the same rule as Keys.
+	ordered *orderedKeys
+}
+
+// inOrder returns the bucket's keys in byte order, live or not. It builds
+// the order when the bucket has none yet, so it runs only where Keys may be
+// read: under the cell's mutex.
+func (o *Objects) inOrder() *orderedKeys {
+	if o.ordered == nil {
+		o.ordered = orderKeys(slices.Collect(maps.Keys(o.Keys)))
+	}
+	return o.ordered
 }
 
 // Version is one version of a key: an object, or a delete marker when
@@ -218,7 +235,7 @@ func (o *Objects) version(key, id string) (Version, bool) {
 // previous null version, which it returns as released; versions with
 // minted ids accumulate (s3.md 8.1, 8.3).
 func (o *Objects) add(key string, v Version) (released *Version) {
-	chain := o.Keys[key]
+	chain, held := o.Keys[key]
 	if v.ID == nullVersion {
 		if i := slices.IndexFunc(chain, func(x Version) bool { return x.ID == nullVersion }); i >= 0 {
 			old := chain[i]
@@ -227,13 +244,18 @@ func (o *Objects) add(key string, v Version) (released *Version) {
 		}
 	}
 	if o.Keys == nil {
-		o.Keys = map[string][]Version{}
+		// A bucket's first key starts its order too, so a bucket filled in
+		// this process never sorts its keys.
+		o.Keys, o.ordered = map[string][]Version{}, &orderedKeys{}
 	}
 	at := slices.IndexFunc(chain, func(x Version) bool { return x.Seq < v.Seq })
 	if at < 0 {
 		at = len(chain)
 	}
 	o.Keys[key] = slices.Insert(slices.Clone(chain), at, v)
+	if !held && o.ordered != nil {
+		o.ordered.add(key)
+	}
 	return released
 }
 
@@ -246,10 +268,13 @@ func (o *Objects) remove(key, id string) (Version, bool) {
 	}
 	removed := chain[i]
 	rest := slices.Delete(slices.Clone(chain), i, i+1)
-	if len(rest) == 0 {
-		delete(o.Keys, key)
-	} else {
+	if len(rest) > 0 {
 		o.Keys[key] = rest
+		return removed, true
+	}
+	delete(o.Keys, key)
+	if o.ordered != nil {
+		o.ordered.remove(key)
 	}
 	return removed, true
 }

@@ -69,8 +69,10 @@ func fillBucket(c *benchClient, n int) {
 	}
 }
 
-// BenchmarkS3List is one ListObjectsV2 page of a bucket: of 1,000 keys, of
-// ten keys, and the ten common prefixes a delimiter leaves.
+// BenchmarkS3List is one listing page of a bucket. ListObjectsV2: 1,000
+// keys, ten keys, and the ten common prefixes a delimiter leaves.
+// ListObjects and ListObjectVersions: ten keys after a marker halfway
+// through the bucket.
 func BenchmarkS3List(b *testing.B) {
 	for _, keys := range sizes(1_000, 10_000, 100_000) {
 		b.Run(fmt.Sprintf("keys=%d", keys), func(b *testing.B) {
@@ -80,11 +82,13 @@ func BenchmarkS3List(b *testing.B) {
 				name, query    string
 				keys, prefixes int
 			}{
-				{"max-keys=1000", "&max-keys=1000", 1_000, 0},
-				{"max-keys=10", "&max-keys=10", 10, 0},
-				{"delimiter", "&delimiter=%2F", 0, 10},
+				{"max-keys=1000", "list-type=2&max-keys=1000", 1_000, 0},
+				{"max-keys=10", "list-type=2&max-keys=10", 10, 0},
+				{"delimiter", "list-type=2&delimiter=%2F", 0, 10},
+				{"marker", "max-keys=10&marker=dir-5%2F", 10, 0},
+				{"versions", "versions&max-keys=10&key-marker=dir-5%2F", 10, 0},
 			} {
-				list := s3Op(http.MethodGet, "/bench?list-type=2"+page.query, nil)
+				list := s3Op(http.MethodGet, "/bench?"+page.query, nil)
 				b.Run(page.name, func(b *testing.B) {
 					c := c.in(b)
 					b.ReportAllocs()

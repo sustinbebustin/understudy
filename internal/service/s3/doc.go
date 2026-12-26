@@ -99,7 +99,10 @@
 //     admin reset. Objects.Keys, Uploads.ByID and each Upload.Parts are
 //     changed in place inside the bucket's kernel.Write, after every check
 //     passed, so a write copies no key set; no read returns those maps, a
-//     version chain or an upload.
+//     version chain or an upload. Objects also keeps its keys in byte
+//     order for the listings (orderedKeys): data derived from Keys that no
+//     snapshot holds, changed in place with Keys, and built inside the
+//     first listing of a bucket read from a snapshot, which is a read.
 //   - x-amz-version-id is left out for a null version on a bucket never
 //     versioned (reportedVersion), so Terraform does not take its
 //     versioned delete path there (tf-remaining.md 8); a write to a

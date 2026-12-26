@@ -445,9 +445,14 @@ func writer[In, Out any](s *Service, of func(*In) access, fn func(in *In, b *Buc
 // read runs fn on the bucket a names once the request is admitted. Writers
 // replace the bucket's documents rather than change them, so fn may return
 // documents it holds, with one exception: object and multipart writes
-// change Objects.Keys, Uploads.ByID and each Upload.Parts in place under
-// the cell lock (Objects, Uploads), so fn must never return those maps, a
-// key's version chain or an upload.
+// change Objects.Keys with the key order kept beside it, Uploads.ByID and
+// each Upload.Parts in place under the cell lock (Objects, Uploads), so fn
+// must never return those maps, the order or a cursor into it, a key's
+// version chain or an upload.
+//
+// fn changes nothing of the bucket, save that a listing puts the keys of a
+// bucket read from a snapshot in order (Objects.inOrder): derived data,
+// which store.Read lets a read fill in.
 func read[R any](ctx context.Context, s *Service, c *kernel.Call, a access, fn func(b *Bucket) (R, *awserr.Error)) (R, *awserr.Error) {
 	type result struct {
 		r       R
@@ -490,8 +495,9 @@ func read[R any](ctx context.Context, s *Service, c *kernel.Call, a access, fn f
 // admitted, and stores the copy when fn succeeds. fn replaces the copy's
 // documents, slices and maps; it never changes one in place, since readers
 // share them (with and without build a changed copy of a map). Only
-// writeObjects changes maps in place, Objects.Keys, Uploads.ByID and each
-// Upload.Parts, for the reason Objects gives.
+// writeObjects changes state in place, Objects.Keys with the key order
+// kept beside it, Uploads.ByID and each Upload.Parts, for the reason
+// Objects gives.
 func (s *Service) change(ctx context.Context, c *kernel.Call, a access, fn func(b *Bucket, now clock.Instant) *awserr.Error) *awserr.Error {
 	if _, ok := s.buckets.Lookup(a.name); !ok {
 		return errNoSuchBucket(a.name)
