@@ -1,6 +1,10 @@
 package ses
 
-import "time"
+import (
+	"time"
+
+	"github.com/sustinbebustin/understudy/internal/aws"
+)
 
 // The values chosen without a switch (ses.md 11.4, second table). Each names
 // the recording case that would settle it; recording one means searching
@@ -30,6 +34,23 @@ const (
 	EmailVerificationExpiry  = 24 * time.Hour
 	DomainVerificationExpiry = 72 * time.Hour
 )
+
+// dkimHostedZone is the SigningHostedZone of an Easy DKIM domain in region,
+// the zone its DKIM CNAME records point into, from the "DKIM domains" table
+// of the AWS General Reference (aws-doc, ses.md 5.4): 17 Regions have a zone
+// of their own and every other one dkim.amazonses.com. Only us-east-2 is
+// recorded (SES-13), and the developer guide lets the zone "differ between
+// identities", so another Region's may (SES-32).
+func dkimHostedZone(region aws.Region) string {
+	switch name := region.String(); name {
+	case "af-south-1", "ap-east-2", "ap-northeast-3", "ap-south-2", "ap-southeast-3", "ap-southeast-4",
+		"ap-southeast-5", "ap-southeast-6", "ap-southeast-7", "ca-west-1", "eu-central-2", "eu-south-1",
+		"eu-south-2", "il-central-1", "me-central-1", "mx-central-1", "us-gov-east-1":
+		return "dkim." + name + ".amazonses.com"
+	default:
+		return "dkim.amazonses.com"
+	}
+}
 
 // SimulatorDomain is the mailbox simulator's domain, matched
 // case-insensitively; a recipient there is a simulator address only when

@@ -134,7 +134,7 @@ Evidence is the weakest claim attributed to the operation, and how many of its c
 | scheduler | 12 | 0 | 0 | 12 | 0 | 0 | 0 |
 | secretsmanager | 23 | 1 | 0 | 14 | 8 | 0 | 0 |
 | ses | 71 | 12 | 4 | 8 | 47 | 0 | 1 |
-| sesv2 | 116 | 9 | 5 | 6 | 96 | 0 | 0 |
+| sesv2 | 116 | 8 | 5 | 7 | 96 | 0 | 0 |
 | sfn | 37 | 7 | 0 | 9 | 21 | 0 | 0 |
 | sns | 42 | 12 | 0 | 7 | 23 | 0 | 3 |
 | sqs | 23 | 15 | 0 | 8 | 0 | 2 | 0 |
@@ -1378,7 +1378,6 @@ Raw operations:
 | CreateEmailTemplate | full | unassessed |  |
 | DeleteEmailIdentity | full | unassessed |  |
 | DeleteEmailTemplate | full | unassessed |  |
-| GetEmailIdentity | full | unassessed |  |
 | GetEmailTemplate | full | unassessed |  |
 | ListEmailIdentities | full | unassessed |  |
 | ListEmailTemplates | full | unassessed |  |
@@ -1388,9 +1387,10 @@ Raw operations:
 | DeleteConfigurationSet | stored-only | unassessed | stored and checked by name on sends; no event destinations, tracking, reputation, delivery or suppression options take effect |
 | GetConfigurationSet | stored-only | unassessed | stored and checked by name on sends; no event destinations, tracking, reputation, delivery or suppression options take effect |
 | ListConfigurationSets | stored-only | unassessed | stored and checked by name on sends; no event destinations, tracking, reputation, delivery or suppression options take effect |
-| PutEmailIdentityDkimSigningAttributes | stored-only | unassessed | stored; DKIM status never changes on its own |
-| CreateEmailIdentity | partial | unassessed | email identities start PENDING with DKIM NOT_STARTED; domains get three random Easy DKIM tokens and stay PENDING; DkimSigningAttributes are stored, never used; verification as VerifyEmailIdentity; ConfigurationSetName must name an existing set and is the identity's default |
+| PutEmailIdentityDkimSigningAttributes | stored-only | unassessed | stored; NextSigningKeyLength reads back, and no key is generated: DKIM status, tokens and CurrentSigningKeyLength never change on their own; the documented refusals, the same key length again and a second change within 24 hours, are not enforced (their error is unrecorded); an origin in another Region (DEED) reads back AWS_SES |
+| CreateEmailIdentity | partial | unassessed | email identities start PENDING with DKIM NOT_STARTED; domains get three random Easy DKIM tokens and stay PENDING; DkimSigningAttributes: the key length and whether a BYODKIM selector was given are stored and read back, nothing signs, and a DomainSigningAttributesOrigin in another Region (DEED) reads back AWS_SES; verification as VerifyEmailIdentity; ConfigurationSetName must name an existing set and is the identity's default |
 | GetAccount | partial | unassessed | ProductionAccessEnabled and SendQuota from understudy state; SendingEnabled from the account sending setting; EnforcementStatus HEALTHY; DedicatedIpAutoWarmupEnabled true and SuppressedReasons BOUNCE and COMPLAINT, the recorded defaults (SES-15), which nothing changes; no VDM, pricing plan or account details |
+| GetEmailIdentity | partial | unassessed | MailFromAttributes always the default and Policies always empty, as recorded for a new identity (SES-13): the operations that set them are not implemented; SigningHostedZone from the AWS General Reference, recorded for us-east-2 only and absent for a BYODKIM or v1-created domain (unrecorded); CurrentSigningKeyLength is the length given at creation (inferred); no VerificationInfo, whose members AWS sent as null |
 | ListTagsForResource | partial | unassessed | identity, template and configuration-set ARNs; an ARN with an empty account field names the caller's account, as Terraform sends an identity's under skip_requesting_account_id (what AWS answers is unrecorded) |
 | SendEmail | partial | unassessed | journal-only as the v1 sends, for Simple (with Headers and Attachments), Raw and Template content; Template content, stored by TemplateName or inline, renders and records as SendTemplatedEmail does; FeedbackForwardingEmailAddress must be verified, as ReturnPath (inferred); ConfigurationOverrides, EndpointId, TenantName, ListManagementOptions, Template.TemplateArn and the identity ARN members answer NotImplemented; the SDKs sign a send with EndpointId SigV4A, which understudy refuses, so it answers sesv2's unknown operation at the edge and only a SigV4-signed one reaches the NotImplemented answer |
 | TagResource | partial | unassessed | identity, template and configuration-set ARNs; an ARN with an empty account field names the caller's account, as Terraform sends an identity's under skip_requesting_account_id (what AWS answers is unrecorded) |
@@ -2057,7 +2057,7 @@ Named behavior choice points, labelled by what backs their values, with the rese
 
 Corrections to the vendored models in `codegen/overlays`, one row per evidence item. The count and order, strongest evidence first, follow the label the overlay states; the Label column shows the recording's verdict where a replayed step settles or contradicts the item.
 
-441 evidence items: 131 aws-recorded, 109 third-party-recorded, 58 aws-doc, 5 sdk-source, 138 inferred.
+443 evidence items: 133 aws-recorded, 109 third-party-recorded, 58 aws-doc, 5 sdk-source, 138 inferred.
 
 | Label | Overlay | Shape | Covers | Source |
 |---|---|---|---|---|
@@ -2162,6 +2162,8 @@ Corrections to the vendored models in `codegen/overlays`, one row per evidence i
 | aws-recorded | ses.json | `com.amazonaws.ses#SimpleEmailService` | dev.understudy#denialError | testdata/parity/ses/IAM-ENF/38-raw.json: an IAM denial answers 403 with Type Sender and Code AccessDenied in the SES namespace envelope; its model declares no denial shape (docs/research/iam-enforcement-surfaces.md#123-error-identities-to-emit) (validated 2026-11-03) |
 | aws-recorded (ses/SES-01/01-cli.json) | ses.json | `com.amazonaws.ses#SimpleEmailService` | dev.understudy#queryErrorEnvelope | testdata/parity/ses/SES-01/01-cli.json (validated 2026-11-03) |
 | aws-recorded | sesv2.json | `com.amazon.coral.service#AccessDeniedException` |  | testdata/parity/ses/IAM-ENF/39-sesv2.json: the body is {"Message": ...} where the shared shape's member is message (docs/research/iam-enforcement-surfaces.md#123-error-identities-to-emit) (validated 2026-11-03) |
+| aws-recorded | sesv2.json | `com.amazonaws.sesv2#MailFromAttributes$MailFromDomain` |  | testdata/parity/ses/SES-13/01-email.json and 03-domain.json: an identity without a custom MAIL FROM domain sends MailFromDomain as null, although the model marks it required; understudy leaves null members out (docs/research/ses.md#54-v2-identity-operations) (validated 2026-11-03) |
+| aws-recorded | sesv2.json | `com.amazonaws.sesv2#MailFromAttributes$MailFromDomainStatus` |  | testdata/parity/ses/SES-13/01-email.json and 03-domain.json: an identity without a custom MAIL FROM domain sends MailFromDomainStatus as null, although the model marks it required; understudy leaves null members out (docs/research/ses.md#54-v2-identity-operations) (validated 2026-11-03) |
 | aws-recorded | sesv2.json | `com.amazonaws.sesv2#SimpleEmailService_v2` | dev.understudy#unknownOperationAnswer | testdata/parity/ses/SES-24/02-v2-unknown.json (validated 2026-11-03) |
 | aws-recorded | sesv2.json | `com.amazonaws.sesv2#SimpleEmailService_v2` | dev.understudy#denialError | testdata/parity/ses/IAM-ENF/39-sesv2.json: an IAM denial answers 403 with x-amzn-ErrorType AccessDeniedException; its model declares no AccessDeniedException, so the generic com.amazon.coral.service#AccessDeniedException answers (docs/research/iam-enforcement-surfaces.md#123-error-identities-to-emit) (validated 2026-11-03) |
 | aws-recorded | sfn.json | `com.amazon.coral.service#AccessDeniedException` |  | testdata/parity/sfn/SFN-15/01-denied-list.json: HTTP/1.1 400 Bad Request (switch sfn.denial.status; docs/research/stepfunctions-api.md#1416-sfn-15-denials-and-lambda-service-errors), the message under the key Message where the shared shape's member is message (validated 2026-11-03) |
