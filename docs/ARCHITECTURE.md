@@ -1210,7 +1210,7 @@ type Probability struct{ P float64 } // ChaCha8 stream keyed by hash(global seed
 
 ## 12. IDs and determinism
 
-`internal/ids` owns every generated identifier: request ids, SQS message ids and receipt handles, SNS message ids, Lambda request ids, ESM UUIDs, upload ids, version ids, SSE-KMS and SSE-C ETags, SSE-C key salts, KMS key ids, IAM `AROA`/`ANPA`/`AIDA` ids, minted access keys. Default source is `crypto/rand`. With `--seed N` each generator kind draws from its own ChaCha8 stream derived from `(seed, kind)`; stream positions are recorded in snapshots. The stdlib `uuid` package cannot be seeded, so UUIDs are formatted from the stream. KMS key material always comes from `crypto/rand`. Map iteration for output always sorts. Drawing from an undeclared kind panics on either source (ADR 0018).
+`internal/ids` owns every generated identifier: request ids, SQS message ids and receipt handles, SNS message ids, Lambda request ids, ESM UUIDs, upload ids, version ids, SSE-KMS and SSE-C ETags, SSE-C key salts, the ID of an S3 lifecycle rule sent without one, KMS key ids, IAM `AROA`/`ANPA`/`AIDA` ids, minted access keys. Default source is `crypto/rand`. With `--seed N` each generator kind draws from its own ChaCha8 stream derived from `(seed, kind)`; stream positions are recorded in snapshots. The stdlib `uuid` package cannot be seeded, so UUIDs are formatted from the stream. KMS key material always comes from `crypto/rand`. Map iteration for output always sorts. Drawing from an undeclared kind panics on either source (ADR 0018).
 
 The determinism contract is narrower than "byte-identical", because one client still fans out into concurrent internal work and Lambda runs on wall time. With the same seed, rule set and call order:
 
