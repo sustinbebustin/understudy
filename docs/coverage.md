@@ -1173,7 +1173,7 @@ Internal operations:
 | PutBucketCors | stored-only | inferred, 1 of 4 claims | the CORS configuration is stored and echoed; not applied; a request with neither Content-MD5 nor an x-amz-checksum-* header is accepted, and so is one with a wrong checksum; what AWS answers is unrecorded |
 | PutBucketIntelligentTieringConfiguration | stored-only | inferred, 1 of 5 claims | the Intelligent-Tiering configuration is stored and echoed; not applied |
 | PutBucketInventoryConfiguration | stored-only | inferred, 1 of 5 claims | the inventory configuration is stored and echoed; not applied |
-| PutBucketLifecycleConfiguration | stored-only | inferred, 1 of 6 claims | the lifecycle rules are stored and echoed; not applied; a request with neither Content-MD5 nor an x-amz-checksum-* header is accepted, and so is one with a wrong checksum; what AWS answers is unrecorded |
+| PutBucketLifecycleConfiguration | stored-only | inferred, 2 of 8 claims | the lifecycle rules are stored and echoed; not applied; a rule sent without an ID is stored under a generated one, as AWS documents, in a form that is inferred (the base64 of a UUID); a rule with an empty ID is refused with MalformedXML, and what AWS answers to it is unrecorded; a request with neither Content-MD5 nor an x-amz-checksum-* header is accepted, and so is one with a wrong checksum; what AWS answers is unrecorded |
 | PutBucketLogging | stored-only | inferred, 1 of 4 claims | the logging configuration is stored and echoed; not applied; a request with neither Content-MD5 nor an x-amz-checksum-* header is accepted, and so is one with a wrong checksum; what AWS answers is unrecorded |
 | PutBucketMetricsConfiguration | stored-only | inferred, 1 of 5 claims | the metrics configuration is stored and echoed; not applied |
 | PutBucketReplication | stored-only | inferred, 1 of 4 claims | the replication configuration is stored and echoed; not applied; a request with neither Content-MD5 nor an x-amz-checksum-* header is accepted, and so is one with a wrong checksum; what AWS answers is unrecorded |
@@ -1803,7 +1803,7 @@ Internal operations:
 
 Named behavior choice points, labelled by what backs their values, with the research they rest on and the parity scenario step that settles them, or why none does. A recorded deviation, where AWS was recorded doing otherwise, keeps the label of understudy's own choice and a reason that opens "AWS contradicts it". The count and order follow the label the code states; the Label column shows the recording's verdict where a replayed step settles or contradicts the switch.
 
-245 switches: 151 aws-recorded, 1 third-party-recorded, 14 aws-doc, 79 inferred.
+247 switches: 151 aws-recorded, 1 third-party-recorded, 15 aws-doc, 80 inferred.
 
 | Switch | Value | Label | Reference | Settled by |
 |---|---|---|---|---|
@@ -1970,6 +1970,7 @@ Named behavior choice points, labelled by what backs their values, with the rese
 | `s3.create-bucket.public-acl` | `InvalidBucketAclWithObjectOwnership` | aws-doc | docs/research/s3.md#32-createbucket | none: unrecorded: no recording creates a bucket with a public canned ACL under BucketOwnerEnforced |
 | `s3.eventbridge.detail` | `documented-examples` | aws-doc | docs/research/s3.md#133-eventbridge | none: unrecorded: S3-05 waits in the recording queue (s3.md 15) |
 | `s3.lifecycle.rule-limits` | `InvalidArgument` | aws-doc | https://docs.aws.amazon.com/AmazonS3/latest/API/API_LifecycleRule.html | none: unrecorded: no recording repeats a rule ID, exceeds 1,000 rules, or refuses a noncurrent transition, a transition under a non-empty filter, or a storage-class order other than GLACIER before ONEZONE_IA |
+| `s3.lifecycle.rule-without-id` | `accepted` | aws-doc | https://docs.aws.amazon.com/AmazonS3/latest/API/API_LifecycleRule.html | none: unrecorded: S3-07 waits in the recording queue (s3.md 15) |
 | `s3.tagging.limits` | `InvalidTag` | aws-doc | docs/research/s3.md#429-bucket-tagging | none: unrecorded: no recording exceeds a bucket tag limit |
 | `secretsmanager.last-accessed-date.granularity` | `day` | aws-doc | docs/research/secrets-logs-events-alarms.md#24-operations-request-and-response-facts | none: unrecorded: no recording reads a LastAccessedDate |
 | `sqs.policy.limits` | `bytes-and-statements` | aws-doc | docs/research/sqs.md#4-queue-attributes | none: unrecorded: no recording exceeds a Policy limit |
@@ -2022,6 +2023,7 @@ Named behavior choice points, labelled by what backs their values, with the rese
 | `s3.eventbridge.retain-until-fraction` | `milliseconds-when-present` | inferred | docs/research/s3.md#133-eventbridge | none: unrecorded: S3-05 waits in the recording queue (s3.md 15) |
 | `s3.eventbridge.sequencer` | `notification-record-form` | inferred | docs/research/s3.md#133-eventbridge | none: unrecorded: S3-05 waits in the recording queue (s3.md 15) |
 | `s3.eventbridge.tagging-detail` | `etag-without-size-sequencer-reason` | inferred | docs/research/s3.md#133-eventbridge | none: unrecorded: S3-05 waits in the recording queue (s3.md 15) |
+| `s3.lifecycle.generated-rule-id` | `base64-uuid` | inferred | docs/research/s3.md#428-lifecycle-the-55-second-wait | none: unrecorded: S3-07 waits in the recording queue (s3.md 15) |
 | `s3.root.bucket-policy-lockout` | `get-put-delete` | inferred | docs/research/iam-enforcement-surfaces.md#6.3 | none: unrecorded: IAM-ENF-31 needs the account's root user, which the 2026-11-03 session, a free-plan project role, could not provide (iam-enforcement-surfaces.md 13.33) |
 | `scheduler.cron.repeated-time` | `second-pass` | inferred | docs/research/scheduler.md#54-time-zones-and-daylight-saving-time | none: no fall back is recorded: SCH-13 waits for a night when a zone sets its clocks back; AWS documents a daily cron, and one that fires more often is inferred |
 | `scheduler.flexible-window.offset` | `seeded-uniform` | inferred | docs/research/scheduler.md#56-precision-and-flexible-time-windows | none: SCH-09 (recorded 2026-11-03) bounds the offsets only: five draws cannot settle a distribution |

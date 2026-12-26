@@ -1202,6 +1202,27 @@ def test_bucket_lifecycle_round_trip(s3: Any, make_bucket: Callable[..., str]) -
         s3.get_bucket_lifecycle_configuration(Bucket=bucket)
 
 
+def test_bucket_lifecycle_rule_without_id(s3: Any, make_bucket: Callable[..., str]) -> None:
+    """A rule's ID is optional (API_LifecycleRule: "ID ... Required: No"); S3 generates the missing one.
+
+    The rules are the legacy-Prefix pair of ceph/s3-tests test_lifecycle_get_no_id and a Filter rule.
+    Only the presence of an ID is asserted: its form is unrecorded (docs/research/s3.md 4.2.8).
+    """
+    bucket = make_bucket()
+    rules = [
+        {"Expiration": {"Days": 31}, "Prefix": "test1/", "Status": "Enabled"},
+        {"Expiration": {"Days": 120}, "Prefix": "test2/", "Status": "Enabled"},
+        {"Expiration": {"Days": 7}, "Filter": {"Prefix": "test3/"}, "Status": "Enabled"},
+    ]
+    s3.put_bucket_lifecycle_configuration(Bucket=bucket, LifecycleConfiguration={"Rules": rules})
+    got = s3.get_bucket_lifecycle_configuration(Bucket=bucket)["Rules"]
+    ids = [rule.get("ID") for rule in got]
+    assert all(isinstance(rule_id, str) and 1 <= len(rule_id) <= 255 for rule_id in ids), ids
+    assert len(set(ids)) == len(rules), ids
+    assert [{k: v for k, v in rule.items() if k != "ID"} for rule in got] == rules
+    assert [rule["ID"] for rule in s3.get_bucket_lifecycle_configuration(Bucket=bucket)["Rules"]] == ids
+
+
 def test_bucket_website_round_trip(s3: Any, make_bucket: Callable[..., str]) -> None:
     bucket = make_bucket()
     config = {"IndexDocument": {"Suffix": "index.html"}, "ErrorDocument": {"Key": "error.html"}}

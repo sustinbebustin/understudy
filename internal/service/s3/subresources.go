@@ -333,7 +333,9 @@ func (s *Service) bindLifecycle(b s3api.Binder) {
 	put := func(in *s3api.PutBucketLifecycleConfigurationInput) access {
 		return at(in.Bucket, in.ExpectedBucketOwner)
 	}
-	b.PutBucketLifecycleConfiguration(s.putBucketLifecycle, checksumUnchecked(stored("the lifecycle rules are")), touches(s, put), kernel.WithCheck(checkLifecycle))
+	putCoverage := stored("the lifecycle rules are")
+	putCoverage.Note += "; " + lifecycleRuleIDNote
+	b.PutBucketLifecycleConfiguration(s.putBucketLifecycle, checksumUnchecked(putCoverage), touches(s, put), kernel.WithCheck(checkLifecycle))
 	del := func(in *s3api.DeleteBucketLifecycleInput) access { return at(in.Bucket, in.ExpectedBucketOwner) }
 	b.DeleteBucketLifecycle(writer[s3api.DeleteBucketLifecycleInput, s3api.DeleteBucketLifecycleOutput](s, del, func(_ *s3api.DeleteBucketLifecycleInput, b *Bucket) *awserr.Error {
 		b.Lifecycle = nil
@@ -341,21 +343,60 @@ func (s *Service) bindLifecycle(b s3api.Binder) {
 	}), stored("the lifecycle rules are"), touches(s, del))
 }
 
-// putBucketLifecycle stores the rules and answers the stored
+// putBucketLifecycle stores the rules, a rule sent without an ID under a
+// generated one (withRuleIDs), and answers the stored
 // x-amz-transition-default-minimum-object-size: all_storage_classes_128K
 // for a request that sent none
 // (testdata/parity/s3/R12/12-lifecycle-transition-7-standard-ia.json), and
-// the request's value otherwise, inferred.
+// the request's value otherwise, inferred. The IDs are drawn in the write,
+// so a refused request draws none.
 func (s *Service) putBucketLifecycle(ctx context.Context, c *kernel.Call, in *s3api.PutBucketLifecycleConfigurationInput) (*s3api.PutBucketLifecycleConfigurationOutput, *awserr.Error) {
 	size := transitionDefault(in)
+	mint := func() string { return string(s.k.IDs().LifecycleRuleID()) }
 	err := s.change(ctx, c, at(in.Bucket, in.ExpectedBucketOwner), func(b *Bucket, _ clock.Instant) *awserr.Error {
-		b.Lifecycle = &Lifecycle{Rules: in.LifecycleConfiguration.Rules, TransitionDefaultMinimumObjectSize: size}
+		b.Lifecycle = &Lifecycle{Rules: withRuleIDs(in.LifecycleConfiguration.Rules, mint), TransitionDefaultMinimumObjectSize: size}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &s3api.PutBucketLifecycleConfigurationOutput{TransitionDefaultMinimumObjectSize: &size}, nil
+}
+
+// lifecycleRuleIDNote is what the coverage of PutBucketLifecycleConfiguration
+// says of a rule's optional ID (lifecycleRuleWithoutID,
+// lifecycleGeneratedRuleID).
+const lifecycleRuleIDNote = "a rule sent without an ID is stored under a generated one, as AWS documents, in a form that is inferred (the base64 of a UUID); a rule with an empty ID is refused with MalformedXML, and what AWS answers to it is unrecorded"
+
+// withRuleIDs is rules with an ID from mint for each rule sent without
+// one: a rule's ID is optional (API_LifecycleRule, "Required: No") and S3
+// generates the missing one (s3.md 4.2.8). A minted ID another rule already
+// has is drawn again, so the IDs stay unique when a client sends back an ID
+// a seeded run minted before. A rule sent with an ID is stored as sent,
+// which Terraform's read-back needs (tf-storage.md 2.6).
+func withRuleIDs(rules []s3api.LifecycleRule, mint func() string) []s3api.LifecycleRule {
+	if !slices.ContainsFunc(rules, func(r s3api.LifecycleRule) bool { return r.ID == nil }) {
+		return rules
+	}
+	taken := make(map[string]bool, len(rules))
+	for _, r := range rules {
+		if r.ID != nil {
+			taken[*r.ID] = true
+		}
+	}
+	out := slices.Clone(rules)
+	for i := range out {
+		if out[i].ID != nil {
+			continue
+		}
+		id := mint()
+		for taken[id] {
+			id = mint()
+		}
+		taken[id] = true
+		out[i].ID = &id
+	}
+	return out
 }
 
 // transitionDefault is the x-amz-transition-default-minimum-object-size a
@@ -381,8 +422,9 @@ const (
 
 // checkLifecycle checks a lifecycle configuration with the errors recorded
 // against AWS (s3.md 4.2.8), and the documented limits of its rule set:
-// at most 1,000 rules, each with its own ID, whose actions keep the day
-// limits of checkLifecycleDays.
+// at most 1,000 rules, no two with the same ID, whose actions keep the day
+// limits of checkLifecycleDays. A rule without an ID shares one with no
+// other rule: the write gives it its own (withRuleIDs).
 func checkLifecycle(in *s3api.PutBucketLifecycleConfigurationInput) *awserr.Error {
 	if v := in.TransitionDefaultMinimumObjectSize; v != nil && !v.Known() {
 		return errInvalidRequest("Invalid TransitionDefaultMinimumObjectSize found: " + string(*v))
@@ -399,6 +441,9 @@ func checkLifecycle(in *s3api.PutBucketLifecycleConfigurationInput) *awserr.Erro
 		if err := checkLifecycleRule(r); err != nil {
 			return err
 		}
+		if r.ID == nil {
+			continue
+		}
 		if seen[*r.ID] {
 			return errInvalidArgument(lifecycleDuplicateIDMessage, "ID", *r.ID)
 		}
@@ -407,9 +452,13 @@ func checkLifecycle(in *s3api.PutBucketLifecycleConfigurationInput) *awserr.Erro
 	return nil
 }
 
+// checkLifecycleRule checks one rule. The MalformedXML refusals are
+// recorded (s3.md 4.2.8) except the empty ID's: an absent ID is accepted
+// (lifecycleRuleWithoutID), and an empty <ID></ID> stays refused as it was
+// before, since nothing shows what AWS answers to it.
 func checkLifecycleRule(r s3api.LifecycleRule) *awserr.Error {
 	switch {
-	case r.ID == nil || *r.ID == "",
+	case r.ID != nil && *r.ID == "",
 		r.Filter == nil && r.Prefix == nil,
 		r.NoncurrentVersionExpiration != nil && r.NoncurrentVersionExpiration.NoncurrentDays == nil && r.NoncurrentVersionExpiration.NewerNoncurrentVersions == nil:
 		return errMalformedXML()

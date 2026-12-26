@@ -63,6 +63,7 @@ var kindNames = []struct {
 	{ids.KindSchedulerExecution, "scheduler-execution-id"},
 	{ids.KindRoleSession, "scheduler-role-session"},
 	{ids.KindFlexOffset, "scheduler-flex-offset"},
+	{ids.KindLifecycleRuleID, "s3-lifecycle-rule-id"},
 }
 
 // declaredKinds walks the kinds from the first until String falls back to

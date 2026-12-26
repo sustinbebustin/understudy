@@ -136,7 +136,8 @@ type Bucket struct {
 	// written as the root ARN (putBucketPolicy); empty when none is set.
 	Policy  string                `json:"policy,omitempty"`
 	Logging *s3api.LoggingEnabled `json:"logging,omitempty"`
-	// Lifecycle is stored exactly as sent: Terraform deep-compares what it
+	// Lifecycle is stored exactly as sent, but for the generated ID of a
+	// rule sent without one (withRuleIDs): Terraform deep-compares what it
 	// reads back with what it wrote (tf-storage.md 2.6).
 	Lifecycle   *Lifecycle                      `json:"lifecycle,omitempty"`
 	Replication *s3api.ReplicationConfiguration `json:"replication,omitempty"`

@@ -554,6 +554,19 @@ test_bucket_lifecycle_round_trip_and_delete() {
   aws_error NoSuchLifecycleConfiguration 404 s3api get-bucket-lifecycle-configuration --bucket "$BUCKET"
 }
 
+# A rule's ID is optional (API_LifecycleRule: "ID ... Required: No") and S3
+# generates the missing one. Only its presence is asserted: the form is
+# unrecorded (docs/research/s3.md 4.2.8).
+test_bucket_lifecycle_rule_without_id() {
+  mkbucket
+  local cfg='{"Rules":[{"Status":"Enabled","Filter":{"Prefix":"tmp/"},"Expiration":{"Days":7}},{"Status":"Enabled","Filter":{"Prefix":"logs/"},"Expiration":{"Days":30}}]}'
+  aws_ok s3api put-bucket-lifecycle-configuration --bucket "$BUCKET" --lifecycle-configuration "$cfg"
+  aws_ok s3api get-bucket-lifecycle-configuration --bucket "$BUCKET"
+  assert_jq_true '[.Rules[].ID | type == "string" and length >= 1 and length <= 255] == [true, true]'
+  assert_jq_true '.Rules[0].ID != .Rules[1].ID'
+  assert_jq_true '[.Rules[] | del(.ID)] == [{"Filter":{"Prefix":"tmp/"},"Status":"Enabled","Expiration":{"Days":7}},{"Filter":{"Prefix":"logs/"},"Status":"Enabled","Expiration":{"Days":30}}]'
+}
+
 test_bucket_website_round_trip_and_delete() {
   mkbucket
   aws_ok s3api put-bucket-website --bucket "$BUCKET" \
