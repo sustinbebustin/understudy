@@ -111,7 +111,7 @@ type wantSwitch struct {
 }
 
 // TestSSECAndObjectLockSwitches: the service lists the switches of
-// s3-ssec-object-lock.md 11.4 after its earlier five, in that table's
+// s3-ssec-object-lock.md 11.4 after its earlier seven, in that table's
 // order, each pointing at its section and its recording-queue item
 // (section 12): recorded (S3SOL-02 on 2026-11-05, the rest on 2026-11-03)
 // and settled by no scenario, since the replayer skips S3's REST requests;
@@ -152,13 +152,14 @@ func TestSSECAndObjectLockSwitches(t *testing.T) {
 		entries := h.svc.Switches()
 		// The switches the service declared before this unit, which stay
 		// first: encryption after delete, cross-account access, public ACLs
-		// at create, tag limits and lifecycle rule limits.
+		// at create, tag limits, lifecycle rule limits, and the lifecycle
+		// rule without an ID with the form of its generated one (s3.md 4.2.8).
 		// IAM enforcement's follow: the denial text, the refused
 		// notification, the stored account principal, the missing resource
 		// answered before authorization, the SSE condition keys from the
 		// bucket default (one entry per label) and the root's
 		// bucket-policy lockout. The EventBridge event's are last.
-		const earlier, enforcement, eventBridge = 5, 7, 8
+		const earlier, enforcement, eventBridge = 7, 7, 8
 		if len(entries) != earlier+len(want)+enforcement+eventBridge {
 			names := make([]string, len(entries))
 			for i, e := range entries {

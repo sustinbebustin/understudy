@@ -106,6 +106,7 @@ export const idKindLabels: Readonly<Record<string, string>> = {
   "scheduler-execution-id": "Scheduler execution id",
   "scheduler-role-session": "Scheduler role session name",
   "scheduler-flex-offset": "Scheduler flexible-window offset",
+  "s3-lifecycle-rule-id": "S3 lifecycle rule ID",
 };
 
 // label returns table's label for name, or name when it has none.

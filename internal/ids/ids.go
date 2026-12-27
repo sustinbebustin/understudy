@@ -34,6 +34,12 @@ type (
 	// ETag is the random entity tag of an SSE-KMS object: 32 lowercase hex
 	// characters, deliberately not the MD5 of the content, and unquoted.
 	ETag string
+	// LifecycleRuleID is the ID of an S3 lifecycle rule sent without one:
+	// the base64 of a version 4 UUID's text, 48 characters. The form is
+	// inferred from the Id S3 generated for a notification configuration
+	// (testdata/parity/s3/IAM-ENF/21-config.json); no recording reads back
+	// a lifecycle rule put without an ID (s3.md 4.2.8).
+	LifecycleRuleID string
 	// KMSKeyID is a KMS key id: a lowercase UUID.
 	KMSKeyID string
 	// IAMID is an IAM unique id: a four-letter prefix (AROA role, ANPA
@@ -186,6 +192,11 @@ func (s *Source) VersionID() VersionID {
 // ETag mints the entity tag of an SSE-KMS or SSE-C object or part, which
 // is not the MD5 of its bytes.
 func (s *Source) ETag() ETag { return ETag(hex.EncodeToString(s.Draw(KindETag, 16))) }
+
+// LifecycleRuleID mints the ID of an S3 lifecycle rule sent without one.
+func (s *Source) LifecycleRuleID() LifecycleRuleID {
+	return LifecycleRuleID(base64.StdEncoding.EncodeToString([]byte(s.UUID(KindLifecycleRuleID).String())))
+}
 
 // SSECSalt draws the 16-byte salt of the HMAC S3 keeps of an SSE-C
 // customer key, one per object version or upload.

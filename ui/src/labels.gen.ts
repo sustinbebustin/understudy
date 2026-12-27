@@ -104,4 +104,5 @@ export const idKinds = [
   "scheduler-execution-id",
   "scheduler-role-session",
   "scheduler-flex-offset",
+  "s3-lifecycle-rule-id",
 ] as const;

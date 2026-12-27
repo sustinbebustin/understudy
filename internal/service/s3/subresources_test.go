@@ -4,11 +4,14 @@ import (
 	"net/http"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sustinbebustin/understudy/internal/api/s3api"
 	"github.com/sustinbebustin/understudy/internal/awserr"
+	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/protocol/smithy"
+	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/service/s3"
 )
 
@@ -1094,6 +1097,28 @@ func ids[C any](cs []C, id func(C) string) []string {
 		out = append(out, id(c))
 	}
 	return out
+}
+
+// TestReplicationRuleWithoutIDIsDisclosed: PutBucketReplication stores a
+// rule as sent, so one sent without an ID reads back without one, where S3
+// returned a generated ID (s3.md 4.2.8). Until the put fills the ID in, its
+// coverage note says so.
+func TestReplicationRuleWithoutIDIsDisclosed(t *testing.T) {
+	const sentence = "a rule sent without an ID is stored and returned without one, where a third-party recording shows AWS returning a generated ID"
+	run(t, s3.Options{}, func(h *harness) {
+		t := h.T
+		op, found := h.Kernel.Registry().Operation(ref.OperationID{Service: "s3", Name: "PutBucketReplication"})
+		if !found {
+			t.Fatal("no operation s3.PutBucketReplication")
+		}
+		bound, isBound := h.Kernel.Bindings().Status(op).(kernel.Bound)
+		if !isBound {
+			t.Fatal("s3.PutBucketReplication is unbound, want it bound")
+		}
+		if note := coverageNote(bound.Coverage); !strings.Contains(note, sentence) {
+			t.Errorf("s3.PutBucketReplication note = %q, want it to say %q", note, sentence)
+		}
+	})
 }
 
 func TestBucketACLWithPreferredOwnership(t *testing.T) {
