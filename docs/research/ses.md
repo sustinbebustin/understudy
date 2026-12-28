@@ -230,6 +230,8 @@ Recorded (SES-08, recorded 2026-11-03): an identity unknown to SES, address or d
 
 `ListIdentities` (SES-14, recorded 2026-11-03): `MaxItems=2` over the six identities the session had created (in order `us1103-me@`, `us1103.example.com`, `us1103-dup@`, `us1103-v1@`, `us1103-v2@`, `us1103.example.org`) returned `us1103.example.org`, then `us1103.example.com`. That is descending byte order of name; it is not creation order, and not newest first either, which would put `us1103-v2@example.com` second (inferred from this one page; the case's `notes.md` reads it as newest first). The `NextToken` is opaque base64 of about 600 characters, wrapped every 76 characters with newlines inside the XML element.
 
+Paging while the listing changes is UNVERIFIED for all six paged listings (v1 `ListIdentities`, `ListTemplates`, `ListConfigurationSets`; v2 `ListEmailIdentities`, `ListEmailTemplates`, `ListConfigurationSets`): no recording, model text or documentation says what a later page holds when an identity, a template or a configuration set is created or deleted after the page before it, what order templates and configuration sets list in, or what a `NextToken` the listing did not issue answers (SES-35, 12.2). The models say only that the token indicates "the position in the list" (model, `com.amazonaws.ses#ListTemplatesRequest$NextToken`). It matters to the ordinary teardown loop, which walks a paginator and deletes each page as it reads it: botocore ships `NextToken` paginators for the three v1 listings (sdk-source, [ses paginators-1.json][bc-pag1]) and for none of the three v2 ones, where a client follows `NextToken` by hand (sdk-source, [sesv2 paginators-1.json][bc-pag2]). What understudy does is in 11.4 (`ses.list.paging`).
+
 ### 5.4 v2 identity operations
 
 - `CreateEmailIdentity`: `EmailIdentity` (required, `Identity`, length min 1), `Tags`, `DkimSigningAttributes` (domains only: Bring Your Own DKIM selector and private key, or the Easy DKIM key length), `ConfigurationSetName` (the identity's default set). Output `IdentityType`, `VerifiedForSendingStatus` (default false), `DkimAttributes`; the response shape's documentation says "If the email identity is an email address, this object is empty", which means `null`: an address answers `{"DkimAttributes":null,"IdentityType":"EMAIL_ADDRESS","VerifiedForSendingStatus":false}` (SES-11 step 04, recorded 2026-11-03). A domain's create response carries DKIM `Status` `NOT_STARTED`, `SigningEnabled` true, `SigningHostedZone` `dkim.amazonses.com` and three tokens, and its first `GetEmailIdentity` a second later reads `PENDING` (SES-13, recorded 2026-11-03). Errors `AlreadyExistsException`, `BadRequestException`, `ConcurrentModificationException`, `LimitExceededException`, `NotFoundException`, `TooManyRequestsException` (model).
@@ -316,6 +318,7 @@ Recorded: tag validation precedes the sender check (4.5, SES-16). Recorded: conf
 - Recorded (SES-18, recorded 2026-11-03): v1 `GetTemplate` of a missing template is `TemplateDoesNotExist`, `Sender`, 400, `Template us1103-none does not exist.`, with no `TemplateName` element; v2 `GetEmailTemplate` is 404 `NotFoundException` with the same text. A template with only a subject is refused before its name is checked: v1 `CreateTemplate` `InvalidParameterValue` 400 and v2 `CreateEmailTemplate` 400 `BadRequestException`, both `Template must specify at least one of the parts.`; so a template needs a text or an HTML part (inferred from the subject-only case). UNVERIFIED: the `AlreadyExists` and v2 `AlreadyExistsException` texts, which the recipe's subject-only duplicates never reached (12.2 SES-18 now gives them a part), and `SendTemplatedEmail`'s answer for a missing template (step 04, n/a, 12.3).
 - Recorded: v1 and v2 templates are one store (SES-12, 2.3); v2 `CreateEmailTemplate` answers 200 with body `{}`.
 - Recorded: a template of 512,001 bytes is `InvalidTemplate`, `Sender`, 400, `Template us1103-big exceeds maximum allowed size of 500 KB.`, with no `TemplateName` element (SES-29, recorded 2026-11-03). Whether 500 KB is 512,000 or 500,000 bytes stays open: the 500,001-byte rerun runs only when 512,001 is accepted.
+- UNVERIFIED: the order `ListTemplates` and `ListEmailTemplates` list in, and what their pages hold while templates are created or deleted (5.3, SES-35). understudy lists in creation order and pages by key (11.4, `ses.list.paging`).
 
 ## 8. Configuration sets (scope only)
 
@@ -453,6 +456,7 @@ Chosen without a switch: each is an exported constant, or an ordered table, in `
 | `ses.send.check-order` | model validation, NotImplemented members, tags, addresses, recipient count, configuration set, account sending paused, sender, sandbox recipients, daily quota | inferred (tags before sender: third-party-recorded and SES-16; a configuration set before the sender: SES-17 step 02, whose replay matches since configuration sets were bound, amended 2026-11-13; the account sending step, after the configuration set and before the sender, is inferred, 6.4, amended 2026-11-13) | 6.4 | SES-17 |
 | `ses.dkim.hosted-zone` | `dkim.<region>.amazonses.com` in 17 Regions, `dkim.amazonses.com` in every other; none for a Bring Your Own DKIM or v1-created domain | aws-recorded for us-east-2 (SES-13); aws-doc for the other Regions; the two kinds without a zone UNVERIFIED (amended 2026-12-26) | 5.4 | SES-32 |
 | `ses.dkim.key-length` | the length asked for is the next one; the current one is the length given at creation, 2048 by default; the documented refusals of a change are not enforced | provider for the next length; inferred for the current one (amended 2026-12-26) | 5.4 | SES-32 |
+| `ses.list.paging` | a `NextToken` is understudy's own, opaque, and names the listing and the key of the next page's first item, so a listing never repeats an item or skips one present throughout while others are created or deleted between pages; identities page by name (descending, ascending under a v2 `Filter`), templates and configuration sets by a stored creation sequence, so they list in creation order; a token the listing did not issue answers v1 `InvalidParameterValue` and v2 `BadRequestException`, `NextToken "<token>" was not returned by <Operation>` (added 2026-12-28; until then the token was the next item's position, and a deletion between pages skipped an item) | inferred: the no-skip rule is understudy's own (`internal/paging`); the identity order is from the one page SES-14 recorded; the order of templates and configuration sets, and the refusal, are UNVERIFIED | 5.3 | SES-35 |
 
 Overlay entries rather than switches: the v1 `QueryErrorEnvelope` `{Namespace: true, Detail: false}` (aws-recorded, 3.1, SES-01; the replay of SES-01 step 01 settles it); throttle error v1 `Throttling` (aws-doc, status 400 inferred, SES-21) and v2 `TooManyRequestsException` 429 (model); validation identities v1 `InvalidParameterValue` 400 and v2 `BadRequestException` 400; `MailFromAttributes` `MailFromDomain` and `MailFromDomainStatus` optional in output (aws-recorded, 5.4, SES-13).
 
@@ -986,6 +990,42 @@ v2 SES-33/03-failed GET "/v2/email/identities/$P-expire@example.com"
 ```
 Cost 0, 2 min and a day's wait. Teardown: shared.
 
+**SES-35: listing order, and paging while the listing changes.** Settles the UNVERIFIED points of 5.3 and `ses.list.paging`: the order `ListTemplates` and `ListConfigurationSets` list in (the names below are created out of name order; steps 01 and 11); whether a page skips a template that existed throughout when one already listed is deleted before it (step 03), or repeats one when a template is created in between (step 04 against step 05); what a token answers that is no token, that another listing issued, and that was issued before the template after it was deleted (steps 06 to 08); and the deletion case for identities and for a v2 listing (steps 09, 10, 12 and 13). `--no-paginate` keeps the CLI from following `NextToken` itself, and with it `--max-items` and `--next-token` are the operation's own members.
+
+```sh
+for n in q c x a m; do
+  aws ses create-template --template "{\"TemplateName\":\"$P-$n\",\"TextPart\":\"t\"}"
+  aws ses create-configuration-set --configuration-set "Name=$P-$n"
+  aws ses verify-domain-identity --domain "$P-$n.example.org" >/dev/null
+done
+out() { sed '$d' "$REC/$1.out"; }   # what a rec step's CLI printed, without the exit line
+rec SES-35/01-templates-all aws ses list-templates --no-paginate --max-items 100
+rec SES-35/02-templates-page1 aws ses list-templates --no-paginate --max-items 2
+T=$(out SES-35/02-templates-page1 | jq -r .NextToken)
+aws ses delete-template --template-name "$(out SES-35/02-templates-page1 | jq -r '.TemplatesMetadata[0].Name')"
+rec SES-35/03-templates-page2-after-delete aws ses list-templates --no-paginate --max-items 2 --next-token "$T"
+T2=$(out SES-35/03-templates-page2-after-delete | jq -r .NextToken)
+aws ses create-template --template "{\"TemplateName\":\"$P-new\",\"TextPart\":\"t\"}"
+rec SES-35/04-templates-rest-after-create aws ses list-templates --no-paginate --max-items 100 --next-token "$T2"
+rec SES-35/05-templates-all-after aws ses list-templates --no-paginate --max-items 100
+rec SES-35/06-token-forged aws ses list-templates --no-paginate --next-token forged
+I=$(aws ses list-identities --no-paginate --max-items 1 | jq -r .NextToken)
+rec SES-35/07-token-foreign aws ses list-templates --no-paginate --next-token "$I"
+aws ses delete-template --template-name "$(out SES-35/03-templates-page2-after-delete | jq -r '.TemplatesMetadata[0].Name')"
+rec SES-35/08-token-before-deleted aws ses list-templates --no-paginate --max-items 2 --next-token "$T"
+rec SES-35/09-identities-page1 aws ses list-identities --no-paginate --identity-type Domain --max-items 2
+I=$(out SES-35/09-identities-page1 | jq -r .NextToken)
+aws ses delete-identity --identity "$(out SES-35/09-identities-page1 | jq -r '.Identities[0]')"
+rec SES-35/10-identities-page2-after-delete aws ses list-identities --no-paginate --identity-type Domain --max-items 2 --next-token "$I"
+rec SES-35/11-sets-all aws ses list-configuration-sets --no-paginate --max-items 100
+v2 SES-35/12-v2-templates-page1 GET '/v2/email/templates?PageSize=2'
+body() { tail -n 1 "$REC/$1.http"; }   # the JSON body a v2 step received
+V=$(body SES-35/12-v2-templates-page1 | jq -r .NextToken)
+aws sesv2 delete-email-template --template-name "$(body SES-35/12-v2-templates-page1 | jq -r '.TemplatesMetadata[0].TemplateName')"
+v2 SES-35/13-v2-templates-page2-after-delete GET "/v2/email/templates?PageSize=2&NextToken=$(jq -rn --arg t "$V" '$t|@uri')"
+```
+In `notes.md`, write the creation order beside the order steps 01 and 11 list, and for steps 03, 04, 10 and 13 the names each page holds against the names that existed throughout. The account's other templates, sets and identities are in the pages too: list them before step 01 and leave them out of the comparison. If step 02 returns no `NextToken`, the account holds too few templates for a second page: stop and note it. Cost 0, 5 min. Teardown: shared (the names match the prefix filter), plus `aws ses delete-configuration-set` for each `$P-` set.
+
 ### 12.3 Results of 2026-11-03
 
 Recorded in us-east-2 from a sandbox account (`ProductionAccessEnabled` false, quota 200 and 1, plan `ESSENTIALS`) with no verified identity and no readable mailbox: `$M` was `us1103-me@example.com`, which stayed `Pending`, so every step that sends from `$M` is n/a. Fixtures and per-step verdicts are under `testdata/parity/ses/<case>/`; the v1 steps of the cases marked replayed run in `internal/parity` (the v2 REST steps are skipped until the replayer routes REST).
@@ -1106,6 +1146,8 @@ For the steps that deliver to the inbox (SES-19 `labeled-me`, SES-22), save the 
 [ex-js-dir]: https://github.com/awsdocs/aws-doc-sdk-examples/tree/a352b0479dfad38b850d4daed9e28de4020aa30e/javascriptv3/example_code/ses/src
 [ex-js-att]: https://github.com/awsdocs/aws-doc-sdk-examples/blob/a352b0479dfad38b850d4daed9e28de4020aa30e/javascriptv3/example_code/ses/src/send-with-attachments.js#L7-L14
 [ex-py]: https://github.com/awsdocs/aws-doc-sdk-examples/tree/a352b0479dfad38b850d4daed9e28de4020aa30e/python/example_code
+[bc-pag1]: https://github.com/boto/botocore/blob/90ffd2092716bd2792a7eceb0dedfb59af833496/botocore/data/ses/2010-12-01/paginators-1.json
+[bc-pag2]: https://github.com/boto/botocore/blob/90ffd2092716bd2792a7eceb0dedfb59af833496/botocore/data/sesv2/2019-09-27/paginators-1.json
 [d-sandbox]: https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html
 [d-err]: https://docs.aws.amazon.com/ses/latest/dg/troubleshoot-error-messages.html
 [d-sim]: https://docs.aws.amazon.com/ses/latest/dg/send-an-email-from-console.html#send-email-simulator

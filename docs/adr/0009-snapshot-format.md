@@ -96,3 +96,10 @@ understudy needs a versioned, deterministic file for the whole emulator state an
 ## Amendment 2026-12-26: SES state version 5 adds a domain's DKIM key lengths
 
 - SES's state version 5 adds the Easy DKIM key length a domain was created with and the last one asked for (`ses.md` 5.4). Both fields are optional, and an absent one means the default the older versions answered, so SES's `Import` reads a version 4 section as version 5. SES declares 4 as its oldest readable version. Versions 1 to 3 are still refused; releases since 0.2.0 write version 4.
+
+## Amendment 2026-12-28: SES state version 6 numbers templates and configuration sets
+
+- SES's state version 6 adds a creation sequence to each template and configuration set, and to the scope the last one handed out. The listings of both page by it, so a page's token names an item and not a position (`ses.md` 11.4, `ses.list.paging`). The creation instant cannot be that key: resources created at one instant of a frozen clock share it, and the listings keep creation order.
+- A version 4 or 5 section holds its templates and configuration sets in creation order without a sequence. SES's `Import` rewrites such a section before loading it: templates, then configuration sets, are numbered in the order the section holds them, so each listing keeps its order and resources created after the load number past the loaded ones. SES's oldest readable version stays 4.
+- A version 6 section is refused, naming the template or configuration set, when one is not numbered above the one before it or is numbered past the scope's last sequence: the listings would page such a section wrongly, and `Export` never writes one.
+- Unlike the amendments above, the older sections do not read as the new version unchanged: an absent sequence means nothing a listing could page by. So the version is bumped, and a binary before version 6 refuses a version 6 section by its version.
