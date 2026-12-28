@@ -3,6 +3,7 @@ package lambda_test
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sustinbebustin/understudy/internal/api/iamapi"
@@ -10,6 +11,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
 	"github.com/sustinbebustin/understudy/internal/api/snsapi"
 	"github.com/sustinbebustin/understudy/internal/api/sqsapi"
+	"github.com/sustinbebustin/understudy/internal/fault"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
 	"github.com/sustinbebustin/understudy/internal/outbox"
@@ -156,6 +158,35 @@ func TestSettleWaitsForMappingsRearmedAfterALoad(t *testing.T) {
 		h.x.RearmPollers()
 		h.settle()
 		wantBodies(h, rec.bodies(), [][]string{{"waiting"}})
+	})
+}
+
+// A mapping disabled and enabled again while the step that saw it disabled
+// still runs: the enable's pass of the supervisor finds the old poller
+// registered and starts no other, and the send's wake reaches that poller
+// and is lost with it. The wake that recovers both is the retiring step's
+// own, of the supervisor (pollers.retire), from inside tracked work that
+// then ends. The new poller's first step receives the message into its
+// batching window, which is what the queue's depth shows.
+func TestSettleWaitsForMappingRestartedByARetiredPoller(t *testing.T) {
+	runESM(t, &recorder{}, func(h *execHarness) {
+		h.Clock.Freeze()
+		url, arn := h.queue("orders", nil)
+		m := h.mapQueue(arn, lambdaapi.CreateEventSourceMappingInput{MaximumBatchingWindowInSeconds: new(int32(60))})
+		h.quiesce()
+		h.send(url, "held")
+		h.quiesce()
+		h.faultESM(sqsapi.OpHoldVisibility.Descriptor().ID, fault.Latency{Wall: time.Second})
+		call(h.harness, lambdaapi.OpUpdateEventSourceMapping, &lambdaapi.UpdateEventSourceMappingInput{UUID: *m.UUID, Enabled: new(false)})
+		synctest.Wait() // the disabling step is held in the release of its batch
+		call(h.harness, lambdaapi.OpUpdateEventSourceMapping, &lambdaapi.UpdateEventSourceMappingInput{UUID: *m.UUID, Enabled: new(true)})
+		h.send(url, "after")
+		time.Sleep(time.Second)
+		h.settle()
+		// "held" stays in flight until its visibility timeout ends.
+		if visible, inFlight := h.depth(url); visible != 0 || inFlight != 2 {
+			h.Fatalf("queue holds %d visible and %d in flight once settled, want the new poller to have received the message sent while the old one retired: 0 and 2", visible, inFlight)
+		}
 	})
 }
 
