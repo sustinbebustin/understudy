@@ -72,7 +72,11 @@
 //     the runtime sent none.
 //   - After a timeout or a caller abandoning a running invocation, the
 //     environment is spoiled: its runtime is still in the handler, so it
-//     refuses further invocations and its container must be replaced. A
+//     refuses further invocations and its container must be replaced. What
+//     the runtime still asks, such as to take the late response, stays
+//     unanswered until Close, by when the pool has killed it: Lambda kills
+//     it at the timeout, and a runtime told 400 or 410 logs an error the
+//     function's log group never holds on AWS (lambda-api.md 9.7). A
 //     queued invocation withdrawn before dispatch leaves it clean.
 //   - The Extensions API is not served (ADR 0010); unknown paths get 404.
 package runtimeapi

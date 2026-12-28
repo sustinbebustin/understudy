@@ -66,6 +66,8 @@ type execConfig struct {
 	svc  lambda.Options
 	pool *pool.Options
 	exec lambda.ExecutionOptions
+	// bindLogs binds CloudWatch Logs; the harness's logSink by default.
+	bindLogs func(k *kerneltest.K)
 }
 
 // execOptions adjusts the harness's execConfig.
@@ -182,8 +184,10 @@ func withExec(k *kerneltest.K, handler pooltest.Handler, link *linkTo, fn func(h
 	}
 	cfg := execConfig{
 		svc:  lambda.Options{Images: h.images},
-		pool: &pool.Options{Launcher: h.launcher, Runtime: h.runtime, Clock: k.Clock},
+		pool: &pool.Options{Launcher: printingLauncher{FakeLauncher: h.launcher, output: h.output}, Runtime: h.runtime, Clock: k.Clock},
 		exec: lambda.ExecutionOptions{Docker: dockerEndpoint, Images: h.images, Code: code, Logs: h.output},
+
+		bindLogs: func(k *kerneltest.K) { h.logs.stub(k.Kernel) },
 	}
 	for _, opt := range opts {
 		opt(&cfg)
@@ -210,7 +214,7 @@ func withExec(k *kerneltest.K, handler pooltest.Handler, link *linkTo, fn func(h
 		link.set(h.x)
 	}
 	h.roles.stub(k.Kernel)
-	h.logs.stub(k.Kernel)
+	cfg.bindLogs(k)
 	defer func() {
 		if err := h.x.Close(context.Background()); err != nil {
 			k.Errorf("Close: %v", err)
@@ -342,6 +346,10 @@ type fakeOutput struct {
 	// the launcher follows a container's output from its start, so a
 	// follower that subscribes late still reads it.
 	unclaimed []launcher.Line
+	// lagging holds what containers print in held until they end, as a
+	// loaded Docker daemon delivers output late.
+	lagging bool
+	held    map[string][]launcher.Line
 }
 
 func newFakeOutput() *fakeOutput { return &fakeOutput{lines: map[string]chan launcher.Line{}} }
@@ -384,17 +392,79 @@ func (f *fakeOutput) End() {
 	}
 }
 
+// EndOf stops one container's output, as killing it does: what it printed
+// arrives first, however late.
+func (f *fakeOutput) EndOf(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if ch, ok := f.lines[id]; ok {
+		for _, line := range f.held[id] {
+			ch <- line
+		}
+		delete(f.held, id)
+		delete(f.lines, id)
+		close(ch)
+	}
+}
+
+// Lag delivers what containers print from now on only once they end.
+func (f *fakeOutput) Lag() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lagging, f.held = true, map[string][]launcher.Line{}
+}
+
 // Print writes text as a line of output of every followed container.
 func (f *fakeOutput) Print(text string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	line := launcher.Line{Stream: docker.Stdout, Text: text}
 	if len(f.lines) == 0 {
-		f.unclaimed = append(f.unclaimed, line)
+		f.unclaimed = append(f.unclaimed, launcher.Line{Stream: docker.Stdout, Text: text})
 	}
-	for _, ch := range f.lines {
+	for id := range f.lines {
+		f.printLocked(id, text)
+	}
+}
+
+// PrintTo writes text as a line of output of one container.
+func (f *fakeOutput) PrintTo(id, text string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.printLocked(id, text)
+}
+
+func (f *fakeOutput) printLocked(id, text string) {
+	line := launcher.Line{Stream: docker.Stdout, Text: text}
+	switch ch, ok := f.lines[id]; {
+	case !ok:
+	case f.lagging:
+		f.held[id] = append(f.held[id], line)
+	default:
 		ch <- line
 	}
+}
+
+// printingLauncher is a FakeLauncher whose containers' output ends when it
+// kills or removes them.
+type printingLauncher struct {
+	*pooltest.FakeLauncher
+	output *fakeOutput
+}
+
+func (l printingLauncher) Kill(ctx context.Context, id string) error {
+	err := l.FakeLauncher.Kill(ctx, id)
+	if err == nil {
+		l.output.EndOf(id)
+	}
+	return err
+}
+
+func (l printingLauncher) Remove(ctx context.Context, id string) error {
+	err := l.FakeLauncher.Remove(ctx, id)
+	if err == nil {
+		l.output.EndOf(id)
+	}
+	return err
 }
 
 // logSink stubs the CloudWatch Logs operations function logs use and keeps

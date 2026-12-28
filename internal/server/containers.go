@@ -163,6 +163,16 @@ func (h *containerHost) Start(ctx context.Context, spec launcher.Spec, slot laun
 	return run.launcher.Start(ctx, spec, slot)
 }
 
+// Kill kills a function container's processes; before the runtime is built
+// there is none.
+func (h *containerHost) Kill(ctx context.Context, id string) error {
+	run, ok := h.current()
+	if !ok {
+		return nil
+	}
+	return run.launcher.Kill(ctx, id)
+}
+
 // Remove removes a function container; before the runtime is built there
 // is none.
 func (h *containerHost) Remove(ctx context.Context, id string) error {

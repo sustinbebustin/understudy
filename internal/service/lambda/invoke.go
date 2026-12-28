@@ -90,7 +90,8 @@ const invokeNote = "an alias with weighted routing always runs its primary versi
 //     its batch is cut at; output that arrives between invocations goes
 //     ahead of the next START, or is cut on its own once it reaches a
 //     PutLogEvents request's size or the environment's container stops.
-//     A batch is written in order per stream, as tracked work.
+//     A batch is written in order per stream, as tracked work. Output cut
+//     between invocations never creates a log group (logBatch.between).
 //   - An image function runs the image its last deployment recorded: by
 //     repository digest, or by image ID for a local build without one.
 //     Resolved images are remembered until a container start fails, so a
@@ -105,7 +106,8 @@ const invokeNote = "an alias with weighted routing always runs its primary versi
 //     invocations of its scope already running and refuses later ones
 //     with ServiceException until RearmPollers, which the admin API calls
 //     once the reset or load has replaced the state, so no invocation
-//     outlives the state it started in.
+//     outlives the state it started in, nor do its log lines: Drain waits
+//     for them to be written and withdraws the rest (logScopes.finish).
 //   - A hot-reload directory serves every version of its function; the
 //     admin API's overlays end with a reset of their scope, configured
 //     ones never. UpdateFunctionCode under an overlay records the
@@ -163,7 +165,7 @@ type Execution struct {
 	envs     *environments
 	trees    *codeTrees
 	running  *concurrency
-	groups   logGroups
+	logs     logScopes
 	overlays *overlays
 	// codeSync orders syncCode's calls, so one never ends a binding
 	// another's newer reading of the state wants.
@@ -234,6 +236,7 @@ func NewExecution(svc *Service, d kernel.ServiceDeps, o ExecutionOptions) (*Exec
 	x.async = d.Kernel.Timers().Handle(TimerAsync, x.onAsync)
 	svc.overlayDir = x.overlays.dirOf
 	svc.codeChanged = func(scope aws.Scope) { x.syncCode(func(s aws.Scope) bool { return s == scope }) }
+	svc.functionDeleted = x.endDeleted
 	// A delivery is authorized at step 8, as every call is, so one to a
 	// deleted function is denied before the function is looked up
 	// (lambda.enforce.missing-resource.delivery deny-first;
@@ -288,25 +291,28 @@ func (x *Execution) Name() ref.ServiceID { return x.svc.Name() }
 // the moment it is called no invocation of scope starts, until
 // RearmPollers follows the reset or load; idle environments stop at once,
 // and Drain waits, while ctx lasts, for the invocations of scope already
-// running to finish, whose environments are removed on release. So none
-// writes into the new state. A failed Drain lets invocations start again
-// and keeps the queued events and the overlays, as the reset or load then
-// replaces nothing; only the stopped environments are gone, and the next
+// running to finish, whose environments are removed on release, and then
+// for their logs to be written (logScopes.finish). So none writes into the
+// new state. A failed Drain lets invocations start again and keeps the
+// queued events and the overlays, as the reset or load then replaces
+// nothing; only the stopped environments are gone, and the next
 // invocations start new ones.
 func (x *Execution) Drain(ctx context.Context, scope kernel.ResetScope) error {
 	running := x.running.hold(scope)
-	var errs []error
-	for _, fn := range x.envs.drop(scope) {
-		if x.pool != nil {
-			errs = append(errs, x.pool.Drain(ctx, pool.Function{ARN: fn}, pool.Reset))
-		}
-	}
+	errs := []error{x.endEnvironments(ctx, scope)}
 	if err := x.running.wait(ctx, running); err != nil {
 		errs = append(errs, fmt.Errorf("lambda: the drain stopped waiting for the invocations of the reset scope: %w; their environments are stopped, and the queued asynchronous invocations and hot-reload overlays are kept", err))
 	}
+	// An invocation counted as running before the hold may have started its
+	// environment after the first pass.
+	errs = append(errs, x.endEnvironments(ctx, scope))
 	if err := errors.Join(errs...); err != nil {
 		x.running.resume()
 		return err
+	}
+	if !x.logs.finish(ctx, scope) {
+		x.k.Log().LogAttrs(ctx, slog.LevelWarn, "a drain withdrew Lambda function logs that were not written in time, as when a latency fault rule holds the CloudWatch Logs calls or the Docker daemon is slow to deliver a container's output; those lines are lost",
+			slog.Duration("waited_for_output", outputDrainWait), slog.Duration("waited_for_writes", logDrainWait))
 	}
 	release := x.k.Gate().Exclusive()
 	x.queues.Reset(func(s aws.Scope) bool { return !scope.Covers(s) })
@@ -322,6 +328,39 @@ func (x *Execution) Drain(ctx context.Context, scope kernel.ResetScope) error {
 // where the remote address is the container's own (ARCHITECTURE.md 10).
 func (x *Execution) Link(p identity.Principal, remote netip.AddrPort) kernel.Link {
 	return x.envs.link(p, remote)
+}
+
+// endEnvironments removes the idle environments of the functions in scope,
+// and the leased ones on release.
+func (x *Execution) endEnvironments(ctx context.Context, scope kernel.ResetScope) error {
+	var errs []error
+	for _, fn := range x.envs.drop(func(v fnVersion) bool { return scope.Covers(v.scope) }) {
+		if x.pool != nil {
+			errs = append(errs, x.pool.Drain(ctx, pool.Function{ARN: fn}, pool.Reset))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// endDeleted ends the environments of a function DeleteFunction deleted, or
+// of the one version r names: idle ones now, one running an invocation when
+// that ends. A container left behind does not concern the caller, whose
+// function is gone, so it is logged. An invocation that read the function
+// before it was deleted may still start an environment; that one goes at
+// the idle timeout.
+func (x *Execution) endDeleted(ctx context.Context, r functionRef) {
+	x.envs.drop(func(v fnVersion) bool {
+		return v.scope == r.scope && v.name == r.name && (r.qualifier == "" || r.qualifier == v.version)
+	})
+	if x.pool == nil {
+		return
+	}
+	arn := fnVersion{scope: r.scope, name: r.name}.arn()
+	var deleted pool.Selector = pool.Function{ARN: arn}
+	if r.qualifier != "" {
+		deleted = pool.FunctionVersion{ARN: arn, Version: r.qualifier}
+	}
+	x.logRelease(ctx, x.pool.Drain(ctx, deleted, pool.Deleted))
 }
 
 // target is the function version an invocation runs, read from the state

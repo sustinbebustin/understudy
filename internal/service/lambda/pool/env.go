@@ -24,6 +24,8 @@ type Env struct {
 	leased bool
 	// drain, when set, is why the environment drains on release.
 	drain DrainReason
+	// onKillFailure, when set, is what OnKillFailure registered.
+	onKillFailure func()
 }
 
 // ID names the environment; its log stream and container name end in it.
@@ -59,6 +61,18 @@ func (e *Env) State() EnvState {
 	e.pool.mu.Lock()
 	defer e.pool.mu.Unlock()
 	return e.state
+}
+
+// OnKillFailure makes the pool call fn when it ends e but could not kill
+// e's container, before e's Runtime API listener closes: what the container
+// prints from then on is its runtime failing to reach the listener, not the
+// function's output. Only the leaseholder may call it, so the pool cannot
+// have begun to remove e. fn runs without the pool's lock, on the goroutine
+// that removes e.
+func (e *Env) OnKillFailure(fn func()) {
+	e.pool.mu.Lock()
+	defer e.pool.mu.Unlock()
+	e.onKillFailure = fn
 }
 
 // Reserve leases e again if it is idle, and reports whether it did. Unlike

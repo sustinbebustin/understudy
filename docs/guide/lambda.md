@@ -338,6 +338,15 @@ aws logs describe-log-streams --log-group-name /aws/lambda/hello --query 'logStr
 aws logs filter-log-events --log-group-name /aws/lambda/hello --filter-pattern '"got"' --query 'events[].message'
 ```
 
+As on AWS, the group appears with the first invoke and outlives the function. Delete it after the function and it stays deleted:
+
+```sh
+aws lambda delete-function --function-name hello
+aws logs delete-log-group --log-group-name /aws/lambda/hello
+```
+
+`delete-function` removes the function's idle containers before it answers; one still running an invocation finishes first, and its log lines create the group again if they arrive after it was deleted. Run `understudy settle` before deleting the group when an asynchronous invocation may still run.
+
 ## Hot reload
 
 Point a function at a directory on the host and every change to it takes effect on the next invoke:

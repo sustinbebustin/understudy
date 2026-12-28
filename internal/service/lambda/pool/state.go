@@ -73,6 +73,8 @@ const (
 	// Abandoned: its leaseholder gave up mid-invocation, so the runtime's
 	// state is unknown.
 	Abandoned
+	// Deleted: the function, or the version it runs, was deleted.
+	Deleted
 )
 
 func (r DrainReason) String() string {
@@ -89,6 +91,8 @@ func (r DrainReason) String() string {
 		return "shutdown"
 	case Abandoned:
 		return "abandoned"
+	case Deleted:
+		return "deleted"
 	}
 	return "DrainReason(" + strconv.Itoa(int(r)) + ")"
 }
@@ -119,6 +123,17 @@ func (Crashed) isFaultCause()           {}
 func (OutOfMemory) isFaultCause()       {}
 func (TimedOut) isFaultCause()          {}
 func (WrongArchitecture) isFaultCause() {}
+
+// containerStopped reports whether c means the container stopped by itself,
+// rather than still running until the pool removes it.
+func containerStopped(c FaultCause) bool {
+	switch c.(type) {
+	case Crashed, OutOfMemory, WrongArchitecture:
+		return true
+	case InitFailed, TimedOut:
+	}
+	return false
+}
 
 // faultOf returns the fault a failing outcome means; Success and
 // FunctionError leave the runtime healthy.
@@ -240,9 +255,17 @@ type Selector interface{ isSelector() }
 // generations.
 type Function struct{ ARN aws.ARN }
 
+// FunctionVersion selects every environment of one version of a function,
+// all generations.
+type FunctionVersion struct {
+	ARN     aws.ARN
+	Version string
+}
+
 // All selects every environment.
 type All struct{}
 
-func (Key) isSelector()      {}
-func (Function) isSelector() {}
-func (All) isSelector()      {}
+func (Key) isSelector()             {}
+func (Function) isSelector()        {}
+func (FunctionVersion) isSelector() {}
+func (All) isSelector()             {}

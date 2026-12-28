@@ -27,16 +27,22 @@ const (
 	// MinIdleTimeout keeps the reap interval (a quarter of the idle
 	// timeout) from spinning.
 	MinIdleTimeout = time.Second
-	// RemoveTimeout bounds each container removal, within any earlier
-	// deadline of the caller's context.
+	// RemoveTimeout bounds each container's kill and removal together,
+	// within any earlier deadline of the caller's context.
 	RemoveTimeout   = 30 * time.Second
 	minIdleCap      = 4
 	maxReapInterval = 30 * time.Second
+	// removeConcurrency bounds how many of the environments retired
+	// together are removed at once.
+	removeConcurrency = 16
 )
 
 // Launcher is what the pool needs from launcher.Launcher.
 type Launcher interface {
 	Start(ctx context.Context, spec launcher.Spec, slot launcher.Slot) (launcher.Container, error)
+	// Kill ends a container's processes with SIGKILL and keeps the
+	// container; one that no longer runs is no error.
+	Kill(ctx context.Context, id string) error
 	Remove(ctx context.Context, id string) error
 	// Exits has one consumer at a time; its channel closes after ctx ends,
 	// once Exits may be called again.
@@ -510,33 +516,39 @@ func (p *Pool) retireLogged(ctx context.Context, envs []*Env) {
 	}
 }
 
-// retire closes each environment's listener, then removes its container,
-// so a late request from the runtime finds nothing (ARCHITECTURE.md 14.2).
+// retire removes the environments, up to removeConcurrency at once, and
+// returns once all are gone.
 func (p *Pool) retire(ctx context.Context, envs []*Env) error {
-	errs := make([]error, 0, len(envs))
-	for _, e := range envs {
-		var err error
-		if e.endpoint != nil {
-			err = errors.Join(e.endpoint.Close(), p.remove(ctx, e.container.ID))
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("remove Lambda environment %s (container %s): %w", e.id, e.container.Name, err))
-		}
-		p.mu.Lock()
-		delete(p.envs, e)
-		delete(p.byContainer, e.container.ID)
-		e.state = Gone{}
-		p.mu.Unlock()
+	errs := make([]error, len(envs))
+	slots := make(chan struct{}, removeConcurrency)
+	var wg sync.WaitGroup
+	for i, e := range envs {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			if err := p.remove(ctx, e); err != nil {
+				errs[i] = fmt.Errorf("remove Lambda environment %s (container %s): %w", e.id, e.container.Name, err)
+			}
+		})
 	}
+	wg.Wait()
 	return errors.Join(errs...)
 }
 
-// remove deletes a container under the caller's deadline but not its
-// cancellation, so an environment whose leaseholder gave up still goes,
-// and at most RemoveTimeout, so a wedged Docker daemon cannot hold a
-// lease, a release or shutdown forever. A container left behind carries
-// understudy's labels, so the next cleanup sweep removes it.
-func (p *Pool) remove(ctx context.Context, id string) error {
+// remove ends one environment: it kills the container, closes the
+// listener, then deletes the container, so a late request from the runtime
+// finds nothing (ARCHITECTURE.md 14.2). The kill comes first because a
+// runtime that outlives its listener prints that it lost it; Lambda ends an
+// environment with SIGKILL too, so its runtime prints nothing (lambda-api.md
+// 9.7). A failed kill is not an error by itself: deleting the container
+// kills it again.
+//
+// It runs under the caller's deadline but not its cancellation, so an
+// environment whose leaseholder gave up still goes, and at most
+// RemoveTimeout, so a wedged Docker daemon cannot hold a lease, a release
+// or shutdown forever. A container left behind carries understudy's labels,
+// so the next cleanup sweep removes it.
+func (p *Pool) remove(ctx context.Context, e *Env) error {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), RemoveTimeout)
 	defer cancel()
 	if deadline, ok := ctx.Deadline(); ok {
@@ -544,7 +556,39 @@ func (p *Pool) remove(ctx context.Context, id string) error {
 		rctx, cancelDeadline = context.WithDeadline(rctx, deadline)
 		defer cancelDeadline()
 	}
-	return p.launcher.Remove(rctx, id)
+	var err error
+	if e.endpoint != nil {
+		p.kill(rctx, e)
+		err = errors.Join(e.endpoint.Close(), p.launcher.Remove(rctx, e.container.ID))
+	}
+	p.mu.Lock()
+	delete(p.envs, e)
+	delete(p.byContainer, e.container.ID)
+	e.state = Gone{}
+	p.mu.Unlock()
+	return err
+}
+
+// kill ends e's container unless it stopped by itself, and calls e's
+// OnKillFailure function when it cannot.
+func (p *Pool) kill(ctx context.Context, e *Env) {
+	p.mu.Lock()
+	failed := e.onKillFailure
+	faulted, ok := e.state.(Faulted)
+	stopped := ok && containerStopped(faulted.Cause)
+	p.mu.Unlock()
+	if stopped {
+		return
+	}
+	err := p.launcher.Kill(ctx, e.container.ID)
+	if err == nil {
+		return
+	}
+	p.log.WarnContext(ctx, "killing a Lambda container failed; its Runtime API closes while its runtime may still run",
+		slog.String("container", e.container.Name), slog.String("error", err.Error()))
+	if failed != nil {
+		failed()
+	}
 }
 
 func selects(sel Selector, key Key) bool {
@@ -553,6 +597,8 @@ func selects(sel Selector, key Key) bool {
 		return s == key
 	case Function:
 		return s.ARN == key.Function
+	case FunctionVersion:
+		return s.ARN == key.Function && s.Version == key.Version
 	case All:
 		return true
 	}
