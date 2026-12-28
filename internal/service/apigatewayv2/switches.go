@@ -112,7 +112,8 @@ type FrontAnswers struct {
 	// to its name, even where the $default stage has a route for the path.
 	StageSegmentWins bool
 	// BareStageIsRoot routes a named stage's bare /<stage> as /<stage>/, so
-	// GET / and a greedy ANY /{proxy+} serve it; false matches no route.
+	// GET / and a greedy ANY /{proxy+} serve it; false matches no route,
+	// $default included.
 	BareStageIsRoot bool
 	// UnknownAPI answers an API id no account holds, or a host naming
 	// another region than the API's.
@@ -272,11 +273,10 @@ func RouteMatchingSwitch() fidelity.Switch[RouteMatching] {
 // an API with no routes, deleting a deployment a stage serves and setting
 // a deployment on an autoDeploy stage are refused. An unknown API id has
 // no answer on AWS, whose execute-api name for it does not resolve;
-// understudy's 403 Forbidden is its own. BareStageIsRoot is what a REST
-// API does (APIGW1-07: /s1 and /s1/ both reach the root resource,
-// apigateway-rest.md 4.3); the bare stage of APIGW2-06 step 05 had no
-// route that / matches, so its 404 does not settle it. So the switch
-// stays inferred.
+// understudy's 403 Forbidden is its own. BareStageIsRoot is inferred: AWS
+// documents /<stage>, without a slash, as a named stage's URL (4.1), but
+// the bare stage of APIGW2-06 step 05 had no route that / matches, so its
+// 404 does not settle which routes serve it. So the switch stays inferred.
 func FrontAnswersSwitch() fidelity.Switch[FrontAnswers] {
 	notFound := GatewayAnswer{Status: http.StatusNotFound, Message: "Not Found"}
 	return fidelity.Switch[FrontAnswers]{

@@ -90,6 +90,7 @@ const (
 	invokeAPINote = "Lambda AWS_PROXY with payload 1.0 and 2.0; stage and route selection as documented and recorded (APIGW2-05, APIGW2-06); " +
 		"the order of two greedy routes of one method is inferred: more segments before the variable first, then the leftmost literal segment; " +
 		"/pets without its slash does not reach /pets/{proxy+} (inferred, unrecorded); " +
+		`a greedy variable's empty rest is "" in a 1.0 event as recorded in a 2.0 one, and a named stage's /<stage>/ and bare /<stage> reach a greedy route as / does (inferred, unrecorded); ` +
 		"HEAD reaches only HEAD and ANY routes (inferred, unrecorded); " +
 		"AWS_IAM routes, CORS requests and integrations other than Lambda AWS_PROXY answer 501; " +
 		"parameter mapping, access logging and throttling are not applied; " +

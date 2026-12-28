@@ -156,7 +156,11 @@ A `{name}` variable never matches an empty segment, so `/pets/` is not `GET /pet
 - the path is percent-decoded before matching, so `%2F` separates segments;
 - a route with no target takes no part in matching.
 
-Two answers are understudy's choice, because AWS's are not recorded: `/pets`, without the slash, does not reach `GET /pets/{proxy+}`, and a named stage's bare `/prod` is routed as `/prod/`, so `GET /` and `ANY /{proxy+}` serve it.
+AWS's empty rest was recorded on the `$default` stage with payload format 2.0. These answers are understudy's choice, because AWS's are not recorded:
+
+- a 1.0 event carries the empty rest as `""` too;
+- `/pets`, without the slash, does not reach `GET /pets/{proxy+}`;
+- a named stage's `/prod/` is served as `/` is, by `GET /` or `ANY /{proxy+}`, and so is a bare `/prod`.
 
 A route key with a trailing slash is refused, as AWS refuses it:
 
