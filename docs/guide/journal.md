@@ -99,7 +99,25 @@ A function whose role was never created runs too, by default, and the read then 
 26     2026-12-26T22:36:37.955221080Z  api-call       000000000000/us-east-1 iam.ResolveRole failed NoSuchEntityException 404 request-id 0d705eaf-9fa2-44cf-a346-4d6a05e9e789
 ```
 
-`trace --canonical` prints the tree with ids, times and request ids normalized away, so two runs of the same workload print the same thing and a test can assert on it.
+## Comparing two runs
+
+`trace --canonical` prints the tree in a form a test can assert on: positions in place of event ids, siblings in a fixed order, and no request ids, wall times or durations.
+
+```sh
+understudy journal trace 36 --canonical
+understudy journal trace 36 --canonical --output json
+```
+
+Two runs that send the same calls in the same order print the same tree, as text and as JSON, when both servers have the same `--seed`, a frozen clock and the same address ([Configuration](configuration.md#common-setups)). Without them the tree can differ, because it keeps each call's input and the emulator time of each event:
+
+- Without a seed, the ids inside the inputs differ, such as the event id in a message EventBridge sent; on a running clock, the times do.
+- Those values also decide the order of siblings of the same kind, operation and resource, so two sends to one queue, one failed and one not, can then swap places in the text form too.
+
+Even with them, some values can differ:
+
+- The `Signature` and `SigningCertURL` of an SNS notification, which show in the JSON form when a subscription does not use raw message delivery: the signing key is never seeded.
+- The id of a fault rule added without `--id`.
+- Ids drawn by work whose order follows wall time: Lambda functions running at the same time, and deliveries a latency rule holds.
 
 ## Following
 
@@ -120,9 +138,9 @@ curl -s 'http://127.0.0.1:4566/_understudy/v1/journal/events?kind=delivery&limit
 |---|---|
 | `/journal/events` | The events matching the CLI's filters, given as query parameters, paged with a cursor. With `tail=N`, the newest N matches in one page, oldest first |
 | `/journal/stream` | NDJSON as events are recorded, resumable with `?after=<event id>` |
-| `/journal/traces/<id>` | A causal tree |
+| `/journal/traces/<id>` | A causal tree, or with `?canonical=1` the form [two runs agree on](#comparing-two-runs) |
 
-Go tests use `admin.Client.JournalEvents`, `JournalTail`, `JournalStream` and `Trace`.
+Go tests use `admin.Client.JournalEvents`, `JournalTail`, `JournalStream`, `Trace` and `CanonicalTrace`.
 
 ```sh
 understudy reset --service sqs

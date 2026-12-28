@@ -1217,7 +1217,8 @@ The determinism contract is narrower than "byte-identical", because one client s
 
 - Fault hits are identical.
 - Snapshot state sections are byte-identical except a named set of wall-domain fields (STS `Expiration`, persisted as `expiry` by identity's export; Lambda REPORT durations; DynamoDB Local timestamps) and, between runs under different accounts, account ids (ARN and URL accounts, `Account`/`AccountId` members, and minted access key ids, whose whole value is masked when `ids.DecodeAccount` finds an account in it).
-- Journals are equal as canonical trace trees: children sorted by kind, operation and resource; ids replaced by tree positions; `Wall` and `Latency` ignored.
+- Journals are equal as canonical trace trees: children sorted by kind, operation and resource; event ids replaced by tree positions; request ids and wall-domain values (`Wall`, `Latency`, HTTP exchange and invocation durations) ignored. The emulator time of each event and the call inputs stay, so the clock must be frozen, and an SNS notification's signature and certificate URL differ, since its key is never seeded.
+- Request ids are not in the contract: client calls, internal deliveries and fired timers draw them from one stream while they run concurrently, so which call gets which can vary.
 
 `snapshot diff --normalize` applies the closed normalizer set of `internal/normalize`, which the parity replayer shares (section 19), and masks the manifest's wall readings: a Running or Scaled clock's time, and in every mode a `--persist` checkpoint's `cutWall` (section 13, ADR 0018 amendment 2026-11-13). The journal's `Canonical()` view gives the tree form above; golden fixtures never contain raw event ids. There is no single-worker deterministic mode.
 
