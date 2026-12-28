@@ -467,6 +467,73 @@ func TestRequestPathAsRecorded(t *testing.T) {
 	})
 }
 
+// A greedy route serves the path that ends at the slash before its
+// variable, and the event carries the variable as "" (recorded with
+// payload format 2.0, APIGW2-05 steps 18 and 16; apigateway-http.md 4.3).
+// That a 1.0 event carries it the same way is inferred.
+func TestGreedyRouteServesAnEmptyRest(t *testing.T) {
+	for _, version := range []string{"2.0", "1.0"} {
+		t.Run("payload "+version, func(t *testing.T) {
+			run(t, func(h *harness) {
+				id, _ := h.lambdaAPI(version, "GET /pets/dog/1", "GET /pets/{proxy+}", "ANY /{proxy+}")
+				for _, c := range []struct{ path, resource, routeKey string }{
+					{"/", "/{proxy+}", "ANY /{proxy+}"},
+					{"/pets/", "/pets/{proxy+}", "GET /pets/{proxy+}"},
+				} {
+					before := len(h.fn.invocations())
+					if rec := h.get(id, c.path); rec.Code != http.StatusOK {
+						t.Errorf("GET %s = %d %s, want the function's 200", c.path, rec.Code, rec.Body)
+						continue
+					}
+					ev := h.fn.invocations()[before].event(h)
+					route, want := ev["routeKey"], c.routeKey
+					if version == "1.0" {
+						route, want = ev["resource"], c.resource
+					}
+					if route != want {
+						t.Errorf("GET %s reached %v, want %s", c.path, route, want)
+					}
+					if got, ok := obj(h, ev, "pathParameters")["proxy"]; !ok || got != "" {
+						t.Errorf("GET %s pathParameters = %v, want proxy: \"\"", c.path, ev["pathParameters"])
+					}
+				}
+			})
+		})
+	}
+}
+
+// A named stage's /<stage>/ is its root, so a greedy route serves it as it
+// serves / (APIGW2-05 step 18; the stage segment is consumed,
+// apigateway-http.md 4.2). Whether a bare /<stage> is the root too is the
+// apigatewayv2.front.answers switch's BareStageIsRoot (inferred, 4.2).
+func TestBareStageRoutesAsItsRoot(t *testing.T) {
+	front := apigatewayv2.FrontAnswersSwitch().Value
+	run(t, func(h *harness) {
+		id, _ := h.lambdaAPI("2.0", "ANY /{proxy+}")
+		must(h, apigatewayv2api.OpCreateStage, stageInput(id, "prod"))
+		must(h, apigatewayv2api.OpCreateDeployment, &apigatewayv2api.CreateDeploymentInput{ApiId: id, StageName: new("prod")})
+		for _, c := range []struct {
+			path   string
+			served bool
+		}{{"/prod/", true}, {"/prod", front.BareStageIsRoot}} {
+			before := len(h.fn.invocations())
+			rec := h.get(id, c.path)
+			if !c.served {
+				wantAnswer(t, rec, front.NoRoute, "GET "+c.path)
+				continue
+			}
+			if rec.Code != http.StatusOK {
+				t.Errorf("GET %s = %d %s, want the function's 200", c.path, rec.Code, rec.Body)
+				continue
+			}
+			ev := h.fn.invocations()[before].event(h)
+			if stage := obj(h, ev, "requestContext")["stage"]; stage != "prod" || !maps.Equal(strs(ev["pathParameters"]), map[string]string{"proxy": ""}) {
+				t.Errorf("GET %s: stage %v, pathParameters %v; want prod and proxy: \"\"", c.path, stage, ev["pathParameters"])
+			}
+		}
+	})
+}
+
 // disableExecuteApiEndpoint stops the default endpoint answering (the
 // model's documentation, apigateway-http.md 3.1); its answer and when it
 // takes effect are the switch's DisabledEndpoint (UNVERIFIED, APIGW2-06),

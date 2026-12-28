@@ -197,7 +197,8 @@ def handler(event, context):
     return {
         "statusCode": 200,
         "headers": {"content-type": "application/json", "x-conformance": "yes"},
-        "body": json.dumps({"version": event.get("version"), "method": method, "stage": ctx.get("stage")}),
+        "body": json.dumps({"version": event.get("version"), "method": method, "stage": ctx.get("stage"),
+                            "routeKey": event.get("routeKey"), "pathParameters": event.get("pathParameters")}),
     }
 `
 
@@ -228,38 +229,49 @@ func deployAPIGatewayHandler(t *testing.T, fnName string) string {
 	return aws.ToString(out.FunctionArn)
 }
 
-// An HTTP API invokes a Lambda proxy integration in each payload format
-// through the execute-api path fallback /_understudy/execute-api/<api-id>/
-// (apigateway-http.md 11.3): the function sees the request in that format
-// and its response is the client's (5.1 to 5.4). The function's resource
-// policy must allow apigateway.amazonaws.com with the API's execute-api
-// source ARN, "${execution_arn}/*/*" here (5.5, 9.6).
+// deployLambdaHTTPAPI creates an HTTP API whose routes routeKeys reach a
+// function running apigwHandler, in payload format version, on a $default
+// stage that deploys automatically. The function's resource policy must
+// allow apigateway.amazonaws.com with the API's execute-api source ARN,
+// "${execution_arn}/*/*" here (apigateway-http.md 5.5, 9.6). It returns
+// the URL the API is called at, the execute-api path fallback
+// /_understudy/execute-api/<api-id> (11.3).
+func deployLambdaHTTPAPI(t *testing.T, version string, routeKeys ...string) string {
+	t.Helper()
+	ctx := t.Context()
+	client := apigatewayv2.NewFromConfig(awsCfg)
+	fnName := name(t, "conf-apigw")
+	fnARN := deployAPIGatewayHandler(t, fnName)
+	id := createHTTPAPI(t, client, name(t, "conf-invoke")).ApiId
+	integ, err := client.CreateIntegration(ctx, &apigatewayv2.CreateIntegrationInput{
+		ApiId: id, IntegrationType: agtypes.IntegrationTypeAwsProxy, IntegrationUri: aws.String(fnARN), PayloadFormatVersion: aws.String(version),
+	})
+	ok(t, err, "CreateIntegration")
+	for _, key := range routeKeys {
+		_, err = client.CreateRoute(ctx, &apigatewayv2.CreateRouteInput{ApiId: id, RouteKey: aws.String(key), Target: aws.String("integrations/" + aws.ToString(integ.IntegrationId))})
+		ok(t, err, "CreateRoute "+key)
+	}
+	_, err = client.CreateStage(ctx, &apigatewayv2.CreateStageInput{ApiId: id, StageName: aws.String("$default"), AutoDeploy: aws.Bool(true)})
+	ok(t, err, "CreateStage")
+	_, err = lambda.NewFromConfig(awsCfg).AddPermission(ctx, &lambda.AddPermissionInput{
+		FunctionName: aws.String(fnName), StatementId: aws.String("apigateway"), Action: aws.String("lambda:InvokeFunction"),
+		Principal: aws.String("apigateway.amazonaws.com"),
+		SourceArn: aws.String("arn:aws:execute-api:" + region() + ":" + account(t) + ":" + aws.ToString(id) + "/*/*"),
+	})
+	ok(t, err, "AddPermission for API Gateway")
+	return endpoint.String() + "/_understudy/execute-api/" + aws.ToString(id)
+}
+
+// An HTTP API invokes a Lambda proxy integration in each payload format:
+// the function sees the request in that format and its response is the
+// client's (apigateway-http.md 5.1 to 5.4).
 func TestAPIGatewayV2InvokesLambda(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"1.0", "2.0"} {
 		t.Run("payload "+version, func(t *testing.T) {
 			t.Parallel()
-			ctx := t.Context()
-			client := apigatewayv2.NewFromConfig(awsCfg)
-			fnName := name(t, "conf-apigw")
-			fnARN := deployAPIGatewayHandler(t, fnName)
-			id := createHTTPAPI(t, client, name(t, "conf-invoke")).ApiId
-			integ, err := client.CreateIntegration(ctx, &apigatewayv2.CreateIntegrationInput{
-				ApiId: id, IntegrationType: agtypes.IntegrationTypeAwsProxy, IntegrationUri: aws.String(fnARN), PayloadFormatVersion: aws.String(version),
-			})
-			ok(t, err, "CreateIntegration")
-			_, err = client.CreateRoute(ctx, &apigatewayv2.CreateRouteInput{ApiId: id, RouteKey: aws.String("GET /hello"), Target: aws.String("integrations/" + aws.ToString(integ.IntegrationId))})
-			ok(t, err, "CreateRoute")
-			_, err = client.CreateStage(ctx, &apigatewayv2.CreateStageInput{ApiId: id, StageName: aws.String("$default"), AutoDeploy: aws.Bool(true)})
-			ok(t, err, "CreateStage")
-			_, err = lambda.NewFromConfig(awsCfg).AddPermission(ctx, &lambda.AddPermissionInput{
-				FunctionName: aws.String(fnName), StatementId: aws.String("apigateway"), Action: aws.String("lambda:InvokeFunction"),
-				Principal: aws.String("apigateway.amazonaws.com"),
-				SourceArn: aws.String("arn:aws:execute-api:" + region() + ":" + account(t) + ":" + aws.ToString(id) + "/*/*"),
-			})
-			ok(t, err, "AddPermission for API Gateway")
-
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String()+"/_understudy/execute-api/"+aws.ToString(id)+"/hello", http.NoBody)
+			api := deployLambdaHTTPAPI(t, version, "GET /hello")
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, api+"/hello", http.NoBody)
 			ok(t, err, "building the request")
 			r := send(t, http.DefaultClient, req, "calling the API")
 			if r.status != http.StatusOK || r.header.Get("X-Conformance") != "yes" || r.header.Get("Apigw-Requestid") == "" {
@@ -272,5 +284,35 @@ func TestAPIGatewayV2InvokesLambda(t *testing.T) {
 				t.Errorf("the function saw version %q, method %q, stage %q; want %s, GET, $default", seen.Version, seen.Method, seen.Stage, version)
 			}
 		})
+	}
+}
+
+// A greedy route serves the path that ends at the slash before its
+// variable, with the variable "": GET / reaches ANY /{proxy+} and GET
+// /pets/ reaches GET /pets/{proxy+} (recorded, APIGW2-05 steps 18 and 16;
+// apigateway-http.md 4.3).
+func TestAPIGatewayV2GreedyRouteServesAnEmptyRest(t *testing.T) {
+	t.Parallel()
+	api := deployLambdaHTTPAPI(t, "2.0", "GET /pets/{proxy+}", "ANY /{proxy+}")
+	for _, c := range []struct{ path, routeKey, proxy string }{
+		{"/", "ANY /{proxy+}", ""},
+		{"/pets/", "GET /pets/{proxy+}", ""},
+		{"/pets/x", "GET /pets/{proxy+}", "x"},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, api+c.path, http.NoBody)
+		ok(t, err, "building the request")
+		r := send(t, http.DefaultClient, req, "calling the API")
+		if r.status != http.StatusOK {
+			t.Errorf("GET %s = %d: %s; want the function's 200", c.path, r.status, r.body)
+			continue
+		}
+		var seen struct {
+			RouteKey       string
+			PathParameters map[string]string
+		}
+		ok(t, json.Unmarshal(r.body, &seen), "decoding the function's view")
+		if proxy, bound := seen.PathParameters["proxy"]; seen.RouteKey != c.routeKey || !bound || proxy != c.proxy {
+			t.Errorf("GET %s reached %q with pathParameters %v, want %s with proxy %q", c.path, seen.RouteKey, seen.PathParameters, c.routeKey, c.proxy)
+		}
 	}
 }

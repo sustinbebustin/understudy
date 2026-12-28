@@ -111,6 +111,9 @@ type FrontAnswers struct {
 	// StageSegmentWins selects a named stage by a first path segment equal
 	// to its name, even where the $default stage has a route for the path.
 	StageSegmentWins bool
+	// BareStageIsRoot routes a named stage's bare /<stage> as /<stage>/, so
+	// GET / and a greedy ANY /{proxy+} serve it; false matches no route.
+	BareStageIsRoot bool
 	// UnknownAPI answers an API id no account holds, or a host naming
 	// another region than the API's.
 	UnknownAPI GatewayAnswer
@@ -262,20 +265,25 @@ func RouteMatchingSwitch() fidelity.Switch[RouteMatching] {
 }
 
 // FrontAnswersSwitch is apigatewayv2.front.answers (3.1, 3.5, 4.2, 4.5).
-// APIGW2-06 and APIGW2-04 recorded on 2026-11-03 every choice but one: a
+// APIGW2-06 and APIGW2-04 recorded on 2026-11-03 every choice but two: a
 // stage segment shadows a $default route, a disabled default endpoint,
 // no stage, a stage without a deployment and no route answer 404
 // {"message":"Not Found"} with Content-Type application/json, deploying
 // an API with no routes, deleting a deployment a stage serves and setting
 // a deployment on an autoDeploy stage are refused. An unknown API id has
 // no answer on AWS, whose execute-api name for it does not resolve;
-// understudy's 403 Forbidden is its own, so the switch stays inferred.
+// understudy's 403 Forbidden is its own. BareStageIsRoot is what a REST
+// API does (APIGW1-07: /s1 and /s1/ both reach the root resource,
+// apigateway-rest.md 4.3); the bare stage of APIGW2-06 step 05 had no
+// route that / matches, so its 404 does not settle it. So the switch
+// stays inferred.
 func FrontAnswersSwitch() fidelity.Switch[FrontAnswers] {
 	notFound := GatewayAnswer{Status: http.StatusNotFound, Message: "Not Found"}
 	return fidelity.Switch[FrontAnswers]{
 		Name: "apigatewayv2.front.answers",
 		Value: FrontAnswers{
 			StageSegmentWins: true,
+			BareStageIsRoot:  true,
 			UnknownAPI:       GatewayAnswer{Status: http.StatusForbidden, Message: "Forbidden"},
 			DisabledEndpoint: notFound,
 			NoStage:          notFound,
@@ -291,7 +299,7 @@ func FrontAnswersSwitch() fidelity.Switch[FrontAnswers] {
 			invokeAPI, "apigatewayv2.CreateDeployment", "apigatewayv2.DeleteDeployment",
 			"apigatewayv2.CreateStage", "apigatewayv2.UpdateStage",
 		},
-		Settles: fidelity.NoScenario{Reason: "unrecordable: an unknown API id's execute-api name does not resolve on AWS (APIGW2-06 step 08); the other choices are recorded (APIGW2-06, APIGW2-04)"},
+		Settles: fidelity.NoScenario{Reason: "unrecordable: an unknown API id's execute-api name does not resolve on AWS (APIGW2-06 step 08); unrecorded: a bare /<stage> where a route matches / (step 05 had none); the other choices are recorded (APIGW2-06, APIGW2-04)"},
 	}
 }
 

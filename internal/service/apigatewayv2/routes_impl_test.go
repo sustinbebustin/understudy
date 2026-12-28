@@ -9,7 +9,8 @@ import (
 // The guide's route selection table (apigateway-http.md 4.3) served
 // through the data plane: each request reaches the function with the
 // route key it selected and that route's path parameters, decoded (4.4,
-// 5.1), and $default catches what no other route matches.
+// 5.1). GET / reaches ANY /{proxy+} with proxy "" (APIGW2-05 step 18),
+// before $default as every greedy match is.
 func TestDataPlaneSelectsAsTheGuideTable(t *testing.T) {
 	run(t, func(h *harness) {
 		id, _ := h.lambdaAPI("2.0", "GET /pets/dog/1", "GET /pets/dog/{id}", "GET /pets/{proxy+}", "ANY /{proxy+}", "$default")
@@ -22,7 +23,7 @@ func TestDataPlaneSelectsAsTheGuideTable(t *testing.T) {
 			{http.MethodGet, "/pets/cat/1", "GET /pets/{proxy+}", map[string]string{"proxy": "cat/1"}},
 			{http.MethodPost, "/test/5", "ANY /{proxy+}", map[string]string{"proxy": "test/5"}},
 			{http.MethodGet, "/pets/dog/a%20b", "GET /pets/dog/{id}", map[string]string{"id": "a b"}},
-			{http.MethodGet, "/", "$default", nil},
+			{http.MethodGet, "/", "ANY /{proxy+}", map[string]string{"proxy": ""}},
 		} {
 			before := len(h.fn.invocations())
 			if rec := h.send(h.request(c.method, pathURL(id, c.path), "")); rec.Code != http.StatusOK {
