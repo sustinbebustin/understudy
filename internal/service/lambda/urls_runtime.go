@@ -15,6 +15,8 @@ import (
 	"github.com/sustinbebustin/understudy/internal/authz"
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awserr"
+	"github.com/sustinbebustin/understudy/internal/evidence"
+	"github.com/sustinbebustin/understudy/internal/fidelity"
 	"github.com/sustinbebustin/understudy/internal/identity"
 	"github.com/sustinbebustin/understudy/internal/ids"
 	"github.com/sustinbebustin/understudy/internal/kernel"
@@ -25,7 +27,8 @@ import (
 	"github.com/sustinbebustin/understudy/internal/store"
 )
 
-const urlNote = "BUFFERED only: a RESPONSE_STREAM URL answers buffered; AWS_IAM requires a SigV4 signature, verified under sigv4 verify, and no identity or resource policy is evaluated for it under any iam.enforce mode"
+const urlNote = "a RESPONSE_STREAM URL answers buffered: the stream is sent whole once the function ends, is held to a buffered response's 6 MB rather than 200 MB, " +
+	"and an error in the middle of it answers 502; a streaming handler behind a BUFFERED URL is read as a buffered response, what AWS does being unrecorded; AWS_IAM requires a SigV4 signature, verified under sigv4 verify, and no identity or resource policy is evaluated for it under any iam.enforce mode"
 
 // functionURL is the URL a function URL configuration answers on:
 // http://<url-id>.lambda-url.<region>.localhost:<port>/, on the port the
@@ -81,7 +84,9 @@ type urlServer struct {
 type served struct {
 	ref      functionRef
 	authType lambdaapi.FunctionUrlAuthType
-	cors     *furl.CORS
+	// invokeMode is empty when the caller set none, which is BUFFERED.
+	invokeMode lambdaapi.InvokeMode
+	cors       *furl.CORS
 	// policy is the stored resource policy document of ref's qualifier;
 	// empty when there is none. authorize parses it, so a corrupt one is
 	// reported rather than read as no policy.
@@ -186,13 +191,48 @@ func (u *urlServer) invoke(ctx context.Context, c *kernel.Call, r *http.Request,
 	if !ok {
 		return furl.BadGateway(), nil
 	}
-	resp, ierr := furl.Infer(success.Payload)
+	resp, ierr := s.infer(success)
 	if ierr != nil {
 		u.x.k.Log().LogAttrs(ctx, slog.LevelWarn, "function URL answered 502: the function's response is malformed",
 			slog.String("function", s.ref.qualifiedARN()), slog.String("problem", ierr.Error()))
 		return furl.BadGateway(), nil
 	}
 	return resp, nil
+}
+
+// infer reads the function's response as the URL's InvokeMode has it. Behind
+// a RESPONSE_STREAM URL, a response its runtime streamed or posted with a
+// prelude is a stream (lambda-events.md 7.5); aws-lambda-go posts a prelude
+// without the streaming header, so either is enough. What AWS answers for
+// the other two pairs is unrecorded: a handler that does not stream behind
+// a RESPONSE_STREAM URL, and a stream behind a BUFFERED one, are read as a
+// buffered response.
+func (s served) infer(o runtimeapi.Success) (furl.Response, error) {
+	if s.invokeMode == lambdaapi.InvokeModeResponseStream && (o.Mode == runtimeapi.ModeStreaming || furl.HasPrelude(o.ContentType)) {
+		return furl.InferStream(o.ContentType, o.Payload)
+	}
+	return furl.Infer(o.Payload)
+}
+
+// urlSwitches are the choices about a RESPONSE_STREAM URL made without a
+// recording of one (lambda-events.md 7.5): R13 recorded BUFFERED URLs only.
+// furl.InferStream implements each Value.
+func urlSwitches() []fidelity.Switch[string] {
+	inferred := func(name, value, reason string) fidelity.Switch[string] {
+		return fidelity.Switch[string]{
+			Name: name, Value: value, Label: evidence.Inferred,
+			Ref: "docs/research/lambda-events.md#75-response-streaming", Record: "R13", Ops: []string{"lambda.InvokeFunctionUrl"},
+			Settles: fidelity.NoScenario{Reason: "unrecorded: " + reason},
+		}
+	}
+	return []fidelity.Switch[string]{
+		inferred("lambda.url.stream-without-prelude", "200-with-posted-content-type",
+			"no RESPONSE_STREAM URL is recorded; AWS documents that the runtime's Content-Type is sent to the client, not the status"),
+		inferred("lambda.url.stream-prelude-defaults", "200,application/octet-stream",
+			"no RESPONSE_STREAM URL is recorded; every documented prelude for one has a statusCode and a Content-Type"),
+		inferred("lambda.url.stream-malformed-prelude", "502",
+			"no RESPONSE_STREAM URL is recorded; a BUFFERED one answers a malformed response 502 (lambda/R13/02-resp-sc99.json)"),
+	}
 }
 
 // authorization is authorize's verdict on a request.
@@ -371,9 +411,10 @@ func (st *State) urlByID(scope aws.Scope, id string) urlLookup {
 				continue
 			}
 			s := served{
-				ref:      functionRef{scope: scope, name: name, qualifier: qualifier},
-				authType: lambdaapi.FunctionUrlAuthType(u.AuthType),
-				cors:     u.Cors.forURL(),
+				ref:        functionRef{scope: scope, name: name, qualifier: qualifier},
+				authType:   lambdaapi.FunctionUrlAuthType(u.AuthType),
+				invokeMode: lambdaapi.InvokeMode(u.InvokeMode),
+				cors:       u.Cors.forURL(),
 			}
 			if p, ok := f.Policies[qualifier]; ok {
 				s.policy = p.document()

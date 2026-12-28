@@ -988,7 +988,7 @@ Raw operations:
 | Operation | Status | Evidence | Note |
 |---|---|---|---|
 | DownloadFunctionCode | full | unassessed |  |
-| InvokeFunctionUrl | partial | unassessed | BUFFERED only: a RESPONSE_STREAM URL answers buffered; AWS_IAM requires a SigV4 signature, verified under sigv4 verify, and no identity or resource policy is evaluated for it under any iam.enforce mode |
+| InvokeFunctionUrl | partial | inferred, 3 of 3 claims | a RESPONSE_STREAM URL answers buffered: the stream is sent whole once the function ends, is held to a buffered response's 6 MB rather than 200 MB, and an error in the middle of it answers 502; a streaming handler behind a BUFFERED URL is read as a buffered response, what AWS does being unrecorded; AWS_IAM requires a SigV4 signature, verified under sigv4 verify, and no identity or resource policy is evaluated for it under any iam.enforce mode |
 
 ### logs
 
@@ -1803,7 +1803,7 @@ Internal operations:
 
 Named behavior choice points, labelled by what backs their values, with the research they rest on and the parity scenario step that settles them, or why none does. A recorded deviation, where AWS was recorded doing otherwise, keeps the label of understudy's own choice and a reason that opens "AWS contradicts it". The count and order follow the label the code states; the Label column shows the recording's verdict where a replayed step settles or contradicts the switch.
 
-254 switches: 151 aws-recorded, 1 third-party-recorded, 17 aws-doc, 85 inferred.
+257 switches: 151 aws-recorded, 1 third-party-recorded, 17 aws-doc, 88 inferred.
 
 | Switch | Value | Label | Reference | Settled by |
 |---|---|---|---|---|
@@ -2018,6 +2018,9 @@ Named behavior choice points, labelled by what backs their values, with the rese
 | `lambda.esm-stream.partial-resend-budget` | `restart` | inferred | docs/research/lambda-stream-sources.md#55-reportbatchitemfailures | none: unrecorded: ESMS-08 is queued |
 | `lambda.esm-stream.retry-delay` | `poll-interval` | inferred | docs/research/lambda-stream-sources.md#51-what-blocks-a-shard-and-what-counts-as-a-retry | none: unrecorded: ESMS-06 is queued |
 | `lambda.esm.permission-loss` | `stay-enabled` | inferred | docs/research/iam-enforcement-surfaces.md#8.6 | none: unrecorded: IAM-ENF-25 waits in the recording queue (iam-enforcement-surfaces.md 13) |
+| `lambda.url.stream-malformed-prelude` | `502` | inferred | docs/research/lambda-events.md#75-response-streaming | none: unrecorded: no RESPONSE_STREAM URL is recorded; a BUFFERED one answers a malformed response 502 (lambda/R13/02-resp-sc99.json) |
+| `lambda.url.stream-prelude-defaults` | `200,application/octet-stream` | inferred | docs/research/lambda-events.md#75-response-streaming | none: unrecorded: no RESPONSE_STREAM URL is recorded; every documented prelude for one has a statusCode and a Content-Type |
+| `lambda.url.stream-without-prelude` | `200-with-posted-content-type` | inferred | docs/research/lambda-events.md#75-response-streaming | none: unrecorded: no RESPONSE_STREAM URL is recorded; AWS documents that the runtime's Content-Type is sent to the client, not the status |
 | `logs.authz.outdated-header` | `not-sent` | inferred | docs/research/secrets-logs-events-alarms.md#310-authorization-resources | none: AWS contradicts it: IAM-ENF-42 recorded the header x-amzn-log-group-authz: outdated on these actions when only a log-group:<name>:* statement allowed them; understudy omits it until the evaluator reports the matched form, and the replay signs as the account's root, which no statement form decides |
 | `logs.filter.delimited-field-count` | `last-absorbs` | inferred | docs/research/logs-filter-patterns.md#3 | none: logs/R10/03-filter-11.json is recorded; no scenario replays logs/R10 yet |
 | `s3.bucket.cross-account` | `served` | inferred | UNVERIFIED: no research note or recording shows AWS's answer to a bucket request from an account that does not own the bucket | none: unrecorded: no recording sends a bucket request from an account that does not own the bucket |

@@ -47,6 +47,7 @@ import {
   waitUntilFunctionUpdatedV2,
   type CreateFunctionCommandInput,
   type FunctionConfiguration,
+  type InvokeMode,
 } from "@aws-sdk/client-lambda";
 import { CreateRoleCommand, DeleteRoleCommand, IAMClient } from "@aws-sdk/client-iam";
 import { CloudWatchLogsClient, DeleteLogGroupCommand, DescribeLogGroupsCommand, DescribeLogStreamsCommand, FilterLogEventsCommand } from "@aws-sdk/client-cloudwatch-logs";
@@ -184,11 +185,13 @@ const roleArn = () => (sharedRole ??= makeRole());
 
 interface MakeOptions extends Partial<Omit<CreateFunctionCommandInput, "Code" | "FunctionName">> {
   wait?: boolean;
+  /** The package's one file, lambda_function.py by default: HANDLER names lambda_function in any runtime. */
+  file?: string;
 }
 
-/** Creates a python3.13 function running code and, by default, waits until it is Active. */
+/** Creates a function running code, python3.13 unless options say otherwise, and by default waits until it is Active. */
 async function makeFunction(code: string = ECHO, options: MakeOptions = {}): Promise<FunctionConfiguration & { FunctionName: string; FunctionArn: string }> {
-  const { wait = true, ...rest } = options;
+  const { wait = true, file = "lambda_function.py", ...rest } = options;
   const name = uniq("conf-fn");
   const created = await lambda.send(
     new CreateFunctionCommand({
@@ -196,7 +199,7 @@ async function makeFunction(code: string = ECHO, options: MakeOptions = {}): Pro
       Runtime: RUNTIME,
       Role: await roleArn(),
       Handler: HANDLER,
-      Code: { ZipFile: zip({ "lambda_function.py": code }) },
+      Code: { ZipFile: zip({ [file]: code }) },
       ...rest,
     }),
   );
@@ -991,9 +994,9 @@ function callUrl(
 }
 
 describe.skipIf(!lambdaExecutionEnabled)("Lambda function URLs", () => {
-  async function publicUrl(code: string): Promise<string> {
-    const { FunctionName: name } = await makeFunction(code);
-    const config = await lambda.send(new CreateFunctionUrlConfigCommand({ FunctionName: name, AuthType: "NONE" }));
+  async function publicUrl(code: string, options: MakeOptions = {}, invokeMode?: InvokeMode): Promise<string> {
+    const { FunctionName: name } = await makeFunction(code, options);
+    const config = await lambda.send(new CreateFunctionUrlConfigCommand({ FunctionName: name, AuthType: "NONE", InvokeMode: invokeMode }));
     cleanups.push(() => lambda.send(new DeleteFunctionUrlConfigCommand({ FunctionName: name })));
     await lambda.send(
       new AddPermissionCommand({ FunctionName: name, StatementId: "url-public", Action: "lambda:InvokeFunctionUrl", Principal: "*", FunctionUrlAuthType: "NONE" }),
@@ -1083,6 +1086,27 @@ def handler(event, context):
     const res = await callUrl(url, "GET", "/");
     expect(res.status).toBe(200);
     expect([...res.body]).toEqual(Array.from({ length: 256 }, (_, i) => i));
+  });
+
+  // The handler and the output are those of AWS's tutorial, without its pauses
+  // (https://docs.aws.amazon.com/lambda/latest/dg/response-streaming-tutorial.html;
+  // lambda-events.md 7.5).
+  test("a RESPONSE_STREAM URL answers a streaming handler's metadata and body", async () => {
+    const code = `
+exports.handler = awslambda.streamifyResponse(async (event, responseStream, _context) => {
+  const metadata = { statusCode: 200, headers: { "Content-Type": "application/json", "CustomHeader": "outerspace" } };
+  responseStream = awslambda.HttpResponseStream.from(responseStream, metadata);
+  responseStream.write("Streaming with Helper \\n");
+  for (const i of [0, 1, 2]) responseStream.write("Hello " + i + " \\n");
+  responseStream.end();
+});
+`;
+    const url = await publicUrl(code, { Runtime: "nodejs22.x", file: "lambda_function.js" }, "RESPONSE_STREAM");
+    const res = await callUrl(url, "GET", "/");
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toBe("application/json");
+    expect(res.headers["customheader"]).toBe("outerspace");
+    expect(res.body.toString()).toBe("Streaming with Helper \nHello 0 \nHello 1 \nHello 2 \n");
   });
 
   test("a function URL without the public permission statements is forbidden", async () => {

@@ -209,8 +209,8 @@ func lambdaAction(name string) registry.IAMAction {
 }
 
 // Switches lists the service's fidelity switches: the state transitions,
-// the asynchronous queue's, destinations' and layers' choices, the event
-// source mapping filter engine's choices, Lambda's denial body, how a
+// the asynchronous queue's, destinations', layers' and streaming function
+// URLs' choices, the event source mapping filter engine's choices, Lambda's denial body, how a
 // mapping meets a role refused the queue (iam-enforcement-surfaces.md 8.6,
 // 12.8) and the stream poller's LATEST anchor, retry delay and
 // partial-resend budget. The transitions govern the calls that create or
@@ -245,7 +245,7 @@ func (s *Service) Switches() []fidelity.Entry {
 		},
 		Settles: fidelity.NoScenario{Reason: "a deliberate default (ARCHITECTURE.md 9), which a recording of AWS's transient states does not change"},
 	}.Entry()}
-	for _, sw := range append(asyncSwitches(), layerSwitches()...) {
+	for _, sw := range slices.Concat(asyncSwitches(), layerSwitches(), urlSwitches()) {
 		entries = append(entries, sw.Entry())
 	}
 	entries = append(entries, esm.Switches()...)

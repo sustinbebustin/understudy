@@ -185,6 +185,7 @@ func newDockerStack(t *testing.T, extra ...stackServices) *dockerStack {
 		t.Fatal(err)
 	}
 	link.set(x)
+	x.BindFunctionURLs(deps, lambda.FunctionURLOptions{})
 	newIAMRoles().stub(k)
 	logs := &logSink{}
 	logs.stub(k)

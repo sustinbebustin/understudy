@@ -120,6 +120,9 @@ The only Kinesis recording is of its access-denial answer (`kinesis/IAM-ENF/36-k
 ### Function URLs
 
 - An `isBase64Encoded` body that is not valid base64 is decoded leniently: characters outside the base64 alphabet are skipped and the rest decoded. AWS's answer to one such body is recorded (`lambda/R13/02-resp-badb64.json`); the rule beyond it is inferred.
+- A URL with `InvokeMode` `RESPONSE_STREAM` sends a stream whole once the function ends, with a `Content-Length` and no chunks. A stream over 6 MB, where AWS allows 200 MB, and one the function fails in the middle of, after AWS has sent the status, answer 502. `InvokeWithResponseStream` is not implemented.
+- What AWS answers from such a URL is documented for a handler that uses `awslambda.HttpResponseStream.from`, and recorded for none. Inferred: a stream without that metadata is a 200 with the content type the handler set, or else `application/octet-stream`; metadata without a `statusCode` or a `Content-Type` has the same defaults; metadata that is malformed, or never sent because the handler wrote nothing to the stream, is a 502.
+- A streaming handler behind a `BUFFERED` URL is read as a buffered response: a stream that is not JSON answers 502. AWS's answer is unrecorded.
 
 ### Function URL refusals
 

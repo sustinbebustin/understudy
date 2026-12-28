@@ -1,12 +1,13 @@
 // Package furl serves Lambda function URLs using the payload format version
 // 2.0 (lambda-events.md 7): it resolves the URL a request names (Resolve),
 // builds the request event (Event), infers the HTTP response from the
-// function's output (Infer), applies a URL's CORS configuration (CORS) and
-// words the answers Lambda's front end gives itself (BadGateway,
-// UnknownURL, Forbidden, Denied). Event and Infer fill in a function URL's
-// context around the payload format 2.0 builders of internal/httpevent,
-// which API Gateway HTTP APIs share. It is pure: the lambda package finds
-// the URL configuration, authorizes the request and runs the function.
+// function's output (Infer) or stream (InferStream), applies a URL's CORS
+// configuration (CORS) and words the answers Lambda's front end gives
+// itself (BadGateway, UnknownURL, Forbidden, Denied). Event and Infer fill
+// in a function URL's context around the payload format 2.0 builders of
+// internal/httpevent, which API Gateway HTTP APIs share. It is pure: the
+// lambda package finds the URL configuration, authorizes the request and
+// runs the function.
 //
 // Decisions the research leaves open:
 //
@@ -41,6 +42,9 @@
 //     httpevent's rules, listed in its package doc. A malformed output is
 //     answered with 502; the length sent is the body's, as AWS's front end
 //     frames its own response.
+//   - A stream without a prelude, a prelude that leaves out statusCode or
+//     Content-Type, and one that does not parse are answered as InferStream
+//     says, all inferred (the lambda.url.stream switches).
 //   - A CORS preflight is answered with 200; configured CORS headers
 //     replace any the function set, and a request without Origin gets
 //     none. The preflight is answered before the auth type applies, since
