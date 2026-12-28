@@ -554,7 +554,8 @@ describe.skipIf(!lambdaExecutionEnabled)("Lambda Invoke", () => {
   // The Node.js runtime posts an uncaught exception and then exits. "If this
   // environment is used for a new invocation, Lambda re-initializes the
   // extension and runtime together with the next invocation" (lambda-api.md
-  // 9.6), so the exit fails no other invocation, however soon it follows.
+  // 9.6), so the exit fails no other invocation, however soon it follows. No
+  // other test uses this base image, so the first invoke may pull it.
   test("the invocation after an uncaught exception that ends the Node.js runtime succeeds", async () => {
     const { FunctionName: name } = await makeFunction(ECHO, {
       Runtime: "nodejs22.x",
@@ -570,7 +571,7 @@ describe.skipIf(!lambdaExecutionEnabled)("Lambda Invoke", () => {
       expect(next.body).toEqual({ n });
       expect(next.out.FunctionError).toBeUndefined();
     }
-  });
+  }, 180_000);
 
   test("a timeout is reported as a Sandbox.Timedout function error", async () => {
     const { FunctionName: name } = await makeFunction(SLEEPS, { Timeout: 1 });
