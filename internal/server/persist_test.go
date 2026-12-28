@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -257,6 +258,145 @@ func TestCrashAfterADeleteKeepsTheSavedState(t *testing.T) {
 	if body := s3Call(t, second, http.MethodGet, "/crash/k", "", http.StatusOK); body != "hello" {
 		t.Errorf("GetObject after the restart = %q, want the saved object's body", body)
 	}
+}
+
+// A crash between a put and the next checkpoint loses that put and nothing
+// else. A power loss can also leave a blob stored in between with its name but
+// without its bytes, since a put does not wait for the disk; the blobs the
+// state file names were on disk before it was (ADR 0009). The restart serves
+// the saved state and drops every other blob before it stores anything, so
+// storing the lost bytes again does not take what is left of them for a copy.
+func TestPowerLossBetweenAPutAndTheCheckpoint(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Config{Persist: PersistDir{Path: dir}, Docker: DockerDisabled{}, LogOutput: io.Discard}
+	first, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s3Call(t, first, http.MethodPut, "/crash", "", http.StatusOK)
+	s3Call(t, first, http.MethodPut, "/crash/k", "saved", http.StatusOK)
+	if err := first.wired.persist.checkpoint(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	s3Call(t, first, http.MethodPut, "/crash/k", "newer", http.StatusOK)
+	s3Call(t, first, http.MethodPut, "/crash/lost", "lost", http.StatusOK)
+	// Close releases what New opened without the shutdown checkpoint.
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	saved, stored := savedBlobs(t, dir), storedBlobs(t, dir)
+	if len(saved) != 1 || len(stored) != 3 {
+		t.Fatalf("the state file names %d blobs and %d are stored, want 1 and 3", len(saved), len(stored))
+	}
+	for _, name := range stored {
+		if !slices.Contains(saved, name) {
+			if err := os.Truncate(filepath.Join(dir, blobsDir, "sha256", name), 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	second, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New after a power loss = %v, want the saved state loaded", err)
+	}
+	t.Cleanup(func() {
+		if err := second.Close(); err != nil {
+			t.Errorf("Close = %v", err)
+		}
+	})
+	if got := storedBlobs(t, dir); !slices.Equal(got, saved) {
+		t.Errorf("blobs after the restart = %v, want those the state file names, %v", got, saved)
+	}
+	if body := s3Call(t, second, http.MethodGet, "/crash/k", "", http.StatusOK); body != "saved" {
+		t.Errorf("GetObject after the restart = %q, want the saved object's body", body)
+	}
+	s3Call(t, second, http.MethodGet, "/crash/lost", "", http.StatusNotFound)
+	s3Call(t, second, http.MethodPut, "/crash/lost", "lost", http.StatusOK)
+	if body := s3Call(t, second, http.MethodGet, "/crash/lost", "", http.StatusOK); body != "lost" {
+		t.Errorf("GetObject of the bytes stored again = %q, want %q", body, "lost")
+	}
+}
+
+// An archive is published only once every blob it names is on disk (ADR 0009):
+// a checkpoint that cannot sync the blobs fails, keeps the previous state file
+// and leaves the new state for the next one.
+func TestCheckpointPublishesNothingWhileTheBlobsAreNotOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	srv, err := New(Config{Persist: PersistDir{Path: dir}, Docker: DockerDisabled{}, LogOutput: io.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := srv.Close(); err != nil {
+			t.Errorf("Close = %v", err)
+		}
+	})
+	s3Call(t, srv, http.MethodPut, "/bucket", "", http.StatusOK)
+	s3Call(t, srv, http.MethodPut, "/bucket/one", "one", http.StatusOK)
+	if err := srv.wired.persist.checkpoint(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(filepath.Join(dir, stateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s3Call(t, srv, http.MethodPut, "/bucket/two", "two", http.StatusOK)
+
+	// Without its directory the blob store cannot sync.
+	blobs := filepath.Join(dir, blobsDir, "sha256")
+	if err := os.Rename(blobs, blobs+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.wired.persist.checkpoint(t.Context(), false); err == nil || !strings.Contains(err.Error(), "syncing the blob store") {
+		t.Errorf("checkpoint = %v, want it to fail syncing the blob store", err)
+	}
+	if now, err := os.ReadFile(filepath.Join(dir, stateFile)); err != nil || !bytes.Equal(now, before) {
+		t.Errorf("the failed checkpoint changed the state file (%v); want the previous one kept", err)
+	}
+	if err := os.Rename(blobs+".away", blobs); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.wired.persist.checkpoint(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := savedBlobs(t, dir), storedBlobs(t, dir); len(want) != 2 || !slices.Equal(got, want) {
+		t.Errorf("the next checkpoint names %v, want both stored blobs %v", got, want)
+	}
+}
+
+// savedBlobs are the blobs the state file under dir names, sorted.
+func savedBlobs(t *testing.T, dir string) []string {
+	t.Helper()
+	f, err := os.Open(filepath.Join(dir, stateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	a, err := snapshot.Read(f, snapshot.ReadOptions{MaxBytes: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, s := range a.Sections {
+		names = append(names, s.Blobs...)
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// storedBlobs are the blobs with a file under dir, sorted.
+func storedBlobs(t *testing.T, dir string) []string {
+	t.Helper()
+	files, err := os.ReadDir(filepath.Join(dir, blobsDir, "sha256"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, len(files))
+	for i, f := range files {
+		names[i] = f.Name()
+	}
+	return names
 }
 
 // A restart resumes a Running clock at its offset from wall time at the
