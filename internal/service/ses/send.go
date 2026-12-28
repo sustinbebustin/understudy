@@ -142,8 +142,9 @@ const sendEmailCoverage = "journal-only: validates and applies identity and sand
 // that says which resources the send is authorized on
 // (iam-enforcement-surfaces.md 10.6).
 const sendAuthorizationCoverage = "when iam.enforce is enforce or advise the send is authorized on its sender's identity and on a configuration set " +
-	"it names, not on an identity's default configuration set, which AWS's guide says SES checks too, nor on a template " +
-	"(switch ses.authorize.configuration-set, inferred)"
+	"it names, not on an identity's default configuration set, which AWS's guide says SES checks too and a send through which journals " +
+	"a check-not-run advisory under every mode, nor in the sandbox on a recipient's identity, which the guide says SES checks there, " +
+	"nor on a template (switch ses.authorize.configuration-set, inferred)"
 
 // sendResources are the resources a send from the addr-spec sender is
 // authorized on, in the order step 8 asks about them: the sender's
@@ -153,12 +154,17 @@ const sendAuthorizationCoverage = "when iam.enforce is enforce or advise the sen
 // its guide's application policy grants the send on the set (aws-doc);
 // that the set a request names is the one evaluated, after the identity
 // and whether or not it exists, is switch ses.authorize.configuration-set
-// (inferred). The set an identity's default would apply and a template
-// are not among them: the default is read under the send's write, after
-// step 8, and nothing shows a template is evaluated.
+// (inferred). An empty name names no set: the ARN configuration-set/ is
+// no resource to grant, so the send is left to the handler's not-found
+// answer (what AWS answers is unrecorded, SES-34). The set an identity's
+// default would apply, a recipient's identity and a template are not
+// among them: the default is read under the send's write, after step 8,
+// where accept journals it as a check not run; the guide's sentence that
+// SES checks recipient identities in the sandbox is all there is on
+// those; and nothing shows a template is evaluated.
 func sendResources(scope aws.Scope, sender string, set *string) []aws.ARN {
 	out := []aws.ARN{identityARN(scope, sender)}
-	if set != nil {
+	if set != nil && *set != "" {
 		out = append(out, configurationSetARN(scope, *set))
 	}
 	return out

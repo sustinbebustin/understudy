@@ -260,3 +260,98 @@ func TestSESIAMPolicyNamesTheConfigurationSet(t *testing.T) {
 		t.Errorf("generated policy = %v\nwant %v", got, want)
 	}
 }
+
+// A send whose ConfigurationSetName or X-SES-CONFIGURATION-SET header is
+// empty names no configuration set (iam-enforcement-surfaces.md 10.6): it
+// is asked about on its sender's identity alone, never on the nameless
+// ARN configuration-set/. So under enforce a user holding the guide's
+// policy gets the answer a set that does not exist gets (ses.md 8), as it
+// did before sends were authorized on sets, and GET /iam/policy grants
+// nothing on that ARN. What AWS answers to an empty name is unrecorded
+// (SES-34).
+func TestSESSendNamingAnEmptyConfigurationSetIsAskedOnTheIdentityAlone(t *testing.T) {
+	c, endpoint := sesSetServer(t, server.IAMEnforceEnforce)
+	u := sesUser(t, endpoint, "u", sesSendsOn("Allow", sesIdentity+"*", sesSetARN))
+	emptyHeader := base64.StdEncoding.EncodeToString([]byte(
+		"From: " + sesSender + "\r\nTo: " + sesSimulatorTo + "\r\nSubject: s\r\nX-SES-CONFIGURATION-SET: \r\n\r\nb\r\n"))
+	for _, send := range []struct {
+		name string
+		do   func() wire
+	}{
+		{"v1 SendEmail, the member", func() wire {
+			return queryCall(t, u, endpoint, "ses", sesV1Values(sesShape{}, url.Values{
+				"Action": {"SendEmail"}, "Message.Subject.Data": {"s"}, "Message.Body.Text.Data": {"b"}, "ConfigurationSetName": {""},
+			}))
+		}},
+		{"v1 SendRawEmail, the header", func() wire {
+			return queryCall(t, u, endpoint, "ses", url.Values{"Action": {"SendRawEmail"}, "Version": {sesV1Version}, "RawMessage.Data": {emptyHeader}})
+		}},
+		{"v2 Simple, the member", func() wire {
+			return sesV2Send(t, u, endpoint, `{"ConfigurationSetName":"",`+strings.TrimPrefix(sesV2SimpleBody, "{"))
+		}},
+		{"v2 Raw, the header", func() wire {
+			return sesV2Send(t, u, endpoint, `{"Content":{"Raw":{"Data":"`+emptyHeader+`"}}}`)
+		}},
+	} {
+		w := send.do()
+		if w.status == http.StatusOK || w.status == http.StatusForbidden ||
+			!strings.Contains(w.body, "Configuration set &lt;&gt; does not exist.") && !strings.Contains(w.body, "Configuration set <> does not exist.") {
+			t.Errorf("%s naming an empty set = %d %s, want the set's not-found answer and no denial", send.name, w.status, w.body)
+		}
+	}
+	want := map[string][]string{sesIdentity + sesSender: {"ses:SendEmail", "ses:SendRawEmail"}}
+	if got := granted(t, c, userU); !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+		t.Errorf("generated policy = %v\nwant %v: nothing on %s", got, want, sesSetARNs)
+	}
+}
+
+// Under enforce a send that names no set goes through its identity's
+// default configuration set whatever the caller's policy says about that
+// set, here an explicit Deny, since the default set is not asked about
+// (switch ses.authorize.configuration-set; AWS's guide says SES checks it,
+// iam-enforcement-surfaces.md 10.6). The send journals a check-not-run
+// advisory naming the set, so the journal does not show it as authorized
+// on a resource it lists, and GET /iam/policy grants the send on the
+// identity alone. A send from an identity with no default journals none.
+func TestSESSendThroughADefaultSetUnderEnforceJournalsCheckNotRun(t *testing.T) {
+	c, endpoint := sesSetServer(t, server.IAMEnforceEnforce)
+	u := sesUser(t, endpoint, "u", sesSendsOn("Allow", "*"), sesSendsOn("Deny", sesSetARN))
+	unchecked := func() int {
+		t.Helper()
+		page, err := c.JournalEvents(t.Context(), admin.JournalQuery{Kind: "advisory", Resource: sesSetARN})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for i := range page.Events {
+			var d struct{ Advisory, Text string }
+			if json.Unmarshal(page.Events[i].Detail, &d) == nil && d.Advisory == "check-not-run" && strings.Contains(d.Text, "default configuration set") {
+				n++
+			}
+		}
+		return n
+	}
+	if w := sesV2Send(t, u, endpoint, sesV2SimpleBody); w.status != http.StatusOK {
+		t.Fatalf("SendEmail naming no set, the identity having no default = %d %s", w.status, w.body)
+	}
+	if got := unchecked(); got != 0 {
+		t.Fatalf("%d check-not-run advisories before the identity has a default set, want none", got)
+	}
+
+	const body = `{"ConfigurationSetName":"` + sesSet + `"}`
+	put := newRequest(t, http.MethodPut, endpoint+"/v2/email/identities/"+url.PathEscape(sesSender)+"/configuration-set", body)
+	put.Header.Set("Content-Type", "application/json")
+	if w := signedCall(t, dummy, "ses", put, body); w.status != http.StatusOK {
+		t.Fatalf("PutEmailIdentityConfigurationSetAttributes = %d %s", w.status, w.body)
+	}
+	if w := sesV2Send(t, u, endpoint, sesV2SimpleBody); w.status != http.StatusOK {
+		t.Fatalf("SendEmail through the default set, as a user denied the send on it = %d %s, want 200: the default set is not asked about", w.status, w.body)
+	}
+	if got := unchecked(); got != 1 {
+		t.Errorf("%d check-not-run advisories naming %s after one send through it as the default, want 1", got, sesSetARN)
+	}
+	want := map[string][]string{sesIdentity + sesSender: {"ses:SendEmail"}}
+	if got := granted(t, c, userU); !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+		t.Errorf("generated policy = %v\nwant %v: the default set is not in it", got, want)
+	}
+}

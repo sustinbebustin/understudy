@@ -223,10 +223,13 @@ func clickVerificationLink(t *testing.T, addr string) {
 // sends through that set (iam-enforcement-surfaces.md 10.6; the guide's
 // policy lists identity/* and configuration-set/default-example_com
 // "because SES checks permission for it on every send from your domain").
-// The same user without the grant on the set is denied on AWS, which a
-// server that does not enforce IAM cannot show, so it is not asserted
-// here; the IAM loop (conformance/iam-loop) runs this test under
-// enforcement.
+// The test guards one thing: the guide's policy is not refused. It passes
+// whether or not the set is asked about, so it does not show that a send
+// needs the grant on the set. That the same user without it is denied is
+// inferred from the guide and unrecorded (SES-34), and a server that does
+// not enforce IAM could not show it, so it is not asserted here;
+// understudy's refusal is tested in internal/server. The IAM loop
+// (conformance/iam-loop) runs this test under enforcement.
 func TestSESv2SendThroughAConfigurationSetWithTheGuidePolicy(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

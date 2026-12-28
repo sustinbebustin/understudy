@@ -10,6 +10,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/awserr"
 	"github.com/sustinbebustin/understudy/internal/blob"
 	"github.com/sustinbebustin/understudy/internal/clock"
+	"github.com/sustinbebustin/understudy/internal/journal"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 )
 
@@ -41,10 +42,19 @@ type outgoing struct {
 // sandbox-recipient and daily-quota checks, in SendChecks order, on the
 // caller's scope; a send that passes them is counted and recorded, and
 // accept returns its MessageId. Nothing changes when a check fails.
+//
+// A send that names no set and takes its sender identity's default
+// journals a check-not-run advisory naming that set: step 8 asked about
+// the identity alone, since the default is state read here, under the
+// write, and AWS's guide says SES checks permission for it on every send
+// (iam-enforcement-surfaces.md 10.6; inferred, SES-34).
 func (s *Service) accept(ctx context.Context, c *kernel.Call, o outgoing) (string, *awserr.Error) {
 	type accepted struct {
 		id       string
 		released []blob.Ref
+		// defaultSet is the sender identity's default configuration set
+		// the send took, nil when it named its set or took none.
+		defaultSet *aws.ARN
 	}
 	scope := c.Scope()
 	got, err := kernel.Write(c, s.cells, scope, func(st *state, now clock.Instant, _ *kernel.Tx) (accepted, *awserr.Error) {
@@ -63,19 +73,24 @@ func (s *Service) accept(ctx context.Context, c *kernel.Call, o outgoing) (strin
 		r := s.newRecord(c, o.api, KindSend, now)
 		r.Envelope = slices.Clone(o.envelope)
 		r.Simulator = simulated
+		var defaultSet *aws.ARN
 		if o.configurationSet != nil {
 			r.ConfigurationSet = *o.configurationSet
 		} else if name := st.defaultConfigurationSet(s.view(o.api), o.senders); name != "" {
 			r.ConfigurationSet = name
-			c.Touch(configurationSetARN(scope, name))
+			defaultSet = new(configurationSetARN(scope, name))
+			c.Touch(*defaultSet)
 		}
 		o.fill(&r)
-		return accepted{id: r.MessageID, released: st.record(r)}, nil
+		return accepted{id: r.MessageID, released: st.record(r), defaultSet: defaultSet}, nil
 	})
 	if err != nil {
 		return "", err
 	}
 	s.release(ctx, got.released...)
+	if got.defaultSet != nil {
+		c.Record(ctx, scope, journal.Advisory{Kind: journal.AdvisoryCheckNotRun, Resource: *got.defaultSet, Text: DefaultSetUncheckedText})
+	}
 	return got.id, nil
 }
 

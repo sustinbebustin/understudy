@@ -9,6 +9,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/api/sesv2api"
 	"github.com/sustinbebustin/understudy/internal/evidence"
 	"github.com/sustinbebustin/understudy/internal/fidelity"
+	"github.com/sustinbebustin/understudy/internal/journal"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
 	"github.com/sustinbebustin/understudy/internal/service/ses"
@@ -44,10 +45,15 @@ func pairsAsked(q kernel.AuthzQuery) []string {
 // identity is asked first; a set that does not exist is asked about all
 // the same, before the handler looks for it; a send that names no set is
 // asked on the identity alone, also when the identity's default set
-// applies to it; and a template is never asked about.
+// applies to it; a template is never asked about; and neither is a
+// recipient's identity in the sandbox, which AWS's guide says SES checks
+// there. An empty name, by member or by header, names no set: no ARN
+// configuration-set/ is asked about, and the handler's not-found answer
+// stands (what AWS answers is unrecorded).
 func TestSendsAreAuthorizedOnTheConfigurationSetTheyName(t *testing.T) {
 	const template = "receipt"
 	headed := mime("body\r\n", "From: "+sender, "To: "+simulator, "X-SES-CONFIGURATION-SET: orders")
+	emptyHeaded := mime("body\r\n", "From: "+sender, "To: "+simulator, "X-SES-CONFIGURATION-SET: ")
 	plain := mime("body\r\n", "From: "+sender, "To: "+simulator)
 	v1Raw := func(data []byte, set *string) *sesapi.SendRawEmailInput {
 		in := rawEmail(data)
@@ -110,8 +116,35 @@ func TestSendsAreAuthorizedOnTheConfigurationSetTheyName(t *testing.T) {
 			_, err := call(h, sesapi.OpSendEmail, in)
 			wantErr(h, err, sesapi.IdentityConfigurationSetDoesNotExistException(), setMissingText("missing"))
 		}},
+		{"an empty ConfigurationSetName, v1", "ses.SendEmail", "ses:SendEmail", nil, func(h *harness) {
+			in := email(sender, simulator)
+			in.ConfigurationSetName = new("")
+			_, err := call(h, sesapi.OpSendEmail, in)
+			wantErr(h, err, sesapi.IdentityConfigurationSetDoesNotExistException(), setMissingText(""))
+		}},
+		{"an empty ConfigurationSetName, v2", "sesv2.SendEmail", "ses:SendEmail", nil, func(h *harness) {
+			in := simpleEmail(sender, simulator)
+			in.ConfigurationSetName = new("")
+			_, err := call(h, sesv2api.OpSendEmail, in)
+			wantErr(h, err, sesv2api.IdentityNotFoundException(), setMissingText(""))
+		}},
+		{"an empty X-SES-CONFIGURATION-SET header, v1", "ses.SendRawEmail", "ses:SendRawEmail", nil, func(h *harness) {
+			_, err := call(h, sesapi.OpSendRawEmail, v1Raw(emptyHeaded, nil))
+			wantErr(h, err, sesapi.IdentityConfigurationSetDoesNotExistException(), setMissingText(""))
+		}},
+		{"an empty X-SES-CONFIGURATION-SET header, v2", "sesv2.SendEmail", "ses:SendRawEmail", nil, func(h *harness) {
+			_, err := call(h, sesv2api.OpSendEmail, v2Raw(emptyHeaded, nil))
+			wantErr(h, err, sesv2api.IdentityNotFoundException(), setMissingText(""))
+		}},
+		{"an empty member over the header", "ses.SendRawEmail", "ses:SendRawEmail", nil, func(h *harness) {
+			_, err := call(h, sesapi.OpSendRawEmail, v1Raw(headed, new("")))
+			wantErr(h, err, sesapi.IdentityConfigurationSetDoesNotExistException(), setMissingText(""))
+		}},
 		{"no set", "ses.SendEmail", "ses:SendEmail", nil, func(h *harness) {
 			must(h, sesapi.OpSendEmail, email(sender, simulator))
+		}},
+		{"no set, a verified recipient in the sandbox", "ses.SendEmail", "ses:SendEmail", nil, func(h *harness) {
+			must(h, sesapi.OpSendEmail, email(sender, recipient))
 		}},
 		{"no set, a raw send", "ses.SendRawEmail", "ses:SendRawEmail", nil, func(h *harness) {
 			must(h, sesapi.OpSendRawEmail, v1Raw(plain, nil))
@@ -154,13 +187,17 @@ func TestSendsAreAuthorizedOnTheConfigurationSetTheyName(t *testing.T) {
 // iam-enforcement-surfaces.md 10.6 anchor and SES-34, governing the v1
 // sends (it governs v2 SendEmail too, which, being another service's
 // operation, it does not list). Its value says what a send is authorized
-// on and what it is not; its reason names the unrecorded case and the two
-// sources that disagree about the default set.
-// TestSendsAreAuthorizedOnTheConfigurationSetTheyName fails when the
-// behaviour leaves the value.
+// on and what it is not: the default set, a template and, in the sandbox,
+// a recipient's identity, which the guide page that states the
+// default-set check states too ("In the sandbox, SES also checks
+// permissions for recipient identities"). Its reason names the unrecorded
+// case, the two sources that disagree about the default set and the
+// recipient check. TestSendsAreAuthorizedOnTheConfigurationSetTheyName
+// fails when the behaviour leaves the value.
 func TestConfigurationSetAuthorizationSwitch(t *testing.T) {
 	const value = "a send that names a configuration set, by ConfigurationSetName or a raw message's X-SES-CONFIGURATION-SET header, " +
-		"is authorized on its sender's identity and then on the set; an identity's default configuration set and a template are not authorized"
+		"is authorized on its sender's identity and then on the set; an identity's default configuration set, a template and, " +
+		"in the sandbox, a recipient's identity are not authorized"
 	run(t, func(h *harness) {
 		entries := h.svc.Switches()
 		i := slices.IndexFunc(entries, func(e fidelity.Entry) bool { return e.Name == "ses.authorize.configuration-set" })
@@ -175,8 +212,74 @@ func TestConfigurationSetAuthorizationSwitch(t *testing.T) {
 			h.Errorf("ses.authorize.configuration-set governs %q, want %q", e.Ops, want)
 		}
 		reason, unsettled := e.Settles.(fidelity.NoScenario)
-		if !unsettled || !strings.Contains(reason.Reason, "SES-34") || !strings.Contains(reason.Reason, "default") {
-			h.Errorf("ses.authorize.configuration-set is settled by %+v, want SES-34 unrecorded and the default-set disagreement named", e.Settles)
+		if !unsettled || !strings.Contains(reason.Reason, "SES-34") || !strings.Contains(reason.Reason, "default") || !strings.Contains(reason.Reason, "recipient") {
+			h.Errorf("ses.authorize.configuration-set is settled by %+v, want SES-34 unrecorded, the default-set disagreement and the recipient check named", e.Settles)
+		}
+	})
+}
+
+// checksNotRun are the resources the journal's check-not-run advisories
+// name, in order, each with the text ses.DefaultSetUncheckedText.
+func (h *harness) checksNotRun() []string {
+	h.Helper()
+	var out []string
+	events := h.Journal.Query(journal.Filter{Kind: journal.KindAdvisory}).Events
+	for i := range events {
+		a, ok := events[i].Detail.(journal.Advisory)
+		if !ok || a.Kind != journal.AdvisoryCheckNotRun {
+			continue
+		}
+		if a.Text != ses.DefaultSetUncheckedText {
+			h.Errorf("check-not-run advisory text = %q, want %q", a.Text, ses.DefaultSetUncheckedText)
+		}
+		out = append(out, a.Resource.String())
+	}
+	return out
+}
+
+// A send that names no configuration set and takes its sender identity's
+// default journals a check-not-run advisory naming that set: understudy
+// served the send without asking about the set, where AWS's guide says
+// SES checks permission for it on every send
+// (iam-enforcement-surfaces.md 10.6; inferred, SES-34 unrecorded). So the
+// journal, which lists the set among the send's resources, does not read
+// as if the set had been authorized. A send from an identity with no
+// default journals none, and neither does one that names its set, which
+// step 8 asks about.
+func TestSendThroughADefaultSetJournalsCheckNotRun(t *testing.T) {
+	runVerified(t, ses.Options{}, func(h *harness) {
+		h.createSet("orders")
+		h.createSet("audit")
+		named := func() *sesv2api.SendEmailInput {
+			in := simpleEmail(sender, simulator)
+			in.ConfigurationSetName = new("audit")
+			return in
+		}
+		must(h, sesv2api.OpSendEmail, simpleEmail(sender, simulator))
+		must(h, sesv2api.OpSendEmail, named())
+		if got := h.checksNotRun(); len(got) != 0 {
+			h.Fatalf("check-not-run advisories before the identity has a default set = %v, want none", got)
+		}
+
+		h.putDefaultSet(sender, new("orders"))
+		must(h, sesv2api.OpSendEmail, named())
+		if got := h.checksNotRun(); len(got) != 0 {
+			h.Fatalf("check-not-run advisories for a send that names its set = %v, want none", got)
+		}
+		if got := h.sentSet(simpleEmail(sender, simulator)); got != "orders" {
+			h.Fatalf("the v2 send recorded set %q, want the sender's default orders", got)
+		}
+		must(h, sesapi.OpSendEmail, email(sender, simulator))
+		must(h, sesapi.OpSendRawEmail, rawEmail(mime("body\r\n", "From: "+sender, "To: "+simulator)))
+		sends := h.sends()
+		for _, s := range sends[len(sends)-2:] {
+			if s.ConfigurationSet != "orders" {
+				h.Fatalf("a v1 send recorded set %q, want the sender's default orders", s.ConfigurationSet)
+			}
+		}
+		want := []string{h.setARN("orders"), h.setARN("orders"), h.setARN("orders")}
+		if got := h.checksNotRun(); !slices.Equal(got, want) {
+			h.Errorf("check-not-run advisories name %v, want %v: one for each send through the default set", got, want)
 		}
 	})
 }

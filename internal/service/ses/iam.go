@@ -129,7 +129,8 @@ func addressFormSwitch() fidelity.Entry {
 // ses.authorize.configuration-set's value: the resources a send is
 // authorized on besides its sender's identity (sendResources).
 const ConfigurationSetAuthorizationValue = "a send that names a configuration set, by ConfigurationSetName or a raw message's X-SES-CONFIGURATION-SET header, " +
-	"is authorized on its sender's identity and then on the set; an identity's default configuration set and a template are not authorized"
+	"is authorized on its sender's identity and then on the set; an identity's default configuration set, a template and, " +
+	"in the sandbox, a recipient's identity are not authorized"
 
 // configurationSetAuthorizationSwitch is switch
 // ses.authorize.configuration-set (iam-enforcement-surfaces.md 10.6). That
@@ -137,12 +138,13 @@ const ConfigurationSetAuthorizationValue = "a send that names a configuration se
 // service reference and its guide's application policy; the rest is
 // inferred and unrecorded: that a set the request names is evaluated
 // (both guide sentences are about a default set), the identity before the
-// set, a missing set before the handler looks for it, the denial text
-// naming the set, and leaving out the identity's default set, which AWS's
-// guide says SES checks and a re:Post answer says it does not, and the
-// template, which the service reference lists as a resource too. It
-// governs v2 SendEmail as well, which, being another service's operation,
-// it does not list.
+// set, a missing set before the handler looks for it, an empty name
+// naming no set, the denial text naming the set, and leaving out the
+// identity's default set, which AWS's guide says SES checks and a re:Post
+// answer says it does not, a recipient's identity, which the same guide
+// page says SES checks in the sandbox, and the template, which the
+// service reference lists as a resource too. It governs v2 SendEmail as
+// well, which, being another service's operation, it does not list.
 func configurationSetAuthorizationSwitch() fidelity.Entry {
 	return fidelity.Switch[string]{
 		Name:   "ses.authorize.configuration-set",
@@ -152,9 +154,19 @@ func configurationSetAuthorizationSwitch() fidelity.Entry {
 		Record: "SES-34",
 		Ops:    []string{"ses.SendEmail", "ses.SendRawEmail", "ses.SendTemplatedEmail"},
 		Settles: fidelity.NoScenario{Reason: "unrecorded: SES-34 (ses.md 12.2) has not been run; AWS's guide says SES checks an identity's default " +
-			"configuration set on every send and a re:Post answer says it is not evaluated, so understudy may allow a send AWS denies"},
+			"configuration set on every send, which a re:Post answer says is not evaluated, and in the sandbox recipient identities, " +
+			"so understudy may allow a send AWS denies"},
 	}.Entry()
 }
+
+// DefaultSetUncheckedText is the check-not-run advisory of a send that
+// took its sender identity's default configuration set
+// (iam-enforcement-surfaces.md 10.6): the set is among the send's
+// resources in the journal and was never asked about.
+const DefaultSetUncheckedText = "understudy did not authorize this send on the default configuration set of its sender's identity: " +
+	"AWS's guide says SES checks permission for that set on every send, an AWS re:Post answer says it is not evaluated, " +
+	"and no recording settles it (iam-enforcement-surfaces.md 10.6, SES-34); the send was accepted, " +
+	"and understudy iam policy leaves the set out"
 
 // DenialIdentityValue is switch ses.denial.identity's value: the identity a
 // denial under iam.enforce answers with in each API, from the
