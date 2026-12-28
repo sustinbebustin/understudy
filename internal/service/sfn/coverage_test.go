@@ -27,7 +27,7 @@ var wantCoverage = map[string]registry.BindCoverage{
 	"ListStateMachineVersions":       registry.Partial{Note: "Always empty: publishing versions is not implemented (publish is refused and PublishStateMachineVersion is unbound)"},
 	"StartExecution": registry.Partial{Note: "Standard executions. Unrecorded AWS behavior understudy chooses, each with its recording case: malformed input other than the recorded cases answers 'Invalid execution input.' (SFN-08); an input over 262,144 UTF-8 bytes is checked once the other members pass, so it is not listed beside another member's violation (SFN-08); a missing path in a Task or Parallel template fails with States.Runtime (ASL-04); '.$' fields of objects inside arrays of a payload template are evaluated, as the ASL specification and AWS's guide say and no exchange records, and a missing path there fails like one outside an array (ASL-21); a ResultPath conflict deeper than one step names the node it stops at (ASL-03); a Wait past the one-year execution limit ends with States.Timeout at the limit (ASL-09); a Task or Map leaves a wider margin before the 25,000-event history limit than the recorded Pass and Choice steps (ASL-16); FULL jitter is drawn uniformly from understudy's seeded stream (ASL-10); a retrier with IntervalSeconds 0 waits 0 s before every retry, as the documented delay formula gives (ASL-22); IsTimestamp follows the documented RFC 3339 profile (ASL-07); a JSONPath function other than length() fails at run time as length() does (ASL-19); a backslash in a quoted JSONPath name or filter string is dropped, except before a double quote in a single-quoted name, where AWS keeps it (ASL-19). Known differences from AWS: a runtime error's cause quotes the state's input as compact JSON, where AWS quotes the input as sent (ASL-04). A lambda:invoke InvocationType that resolves to anything but RequestResponse or Event fails with States.Runtime (SFN-13). InvocationType Event invokes the function through Lambda's asynchronous invoke and succeeds at once with StatusCode 202, Payload null and no ExecutedVersion, as recorded (SFN-13). lambda:invoke results carry SdkHttpMetadata with AWS's recorded header names; the X-Amzn-Trace-Id value is understudy's. traceHeader, or the X-Amzn-Trace-Id request header when both are sent, is stored and returned by DescribeExecution; no X-Ray trace is emitted. A Lambda task in flight when a snapshot was saved is invoked again after load. " +
 		"Each execution puts a Step Functions Execution Status Change event on the default event bus at RUNNING and at its terminal status, in LocalStack's recorded form for RUNNING and " +
-		"SUCCEEDED and AWS's documented one for FAILED, TIMED_OUT and ABORTED (SFN-17); its redriveStatus for ABORTED and its error for TIMED_OUT are the documented ones, which DescribeExecution was recorded contradicting. " +
+		"SUCCEEDED and AWS's documented one for FAILED, TIMED_OUT and ABORTED (SFN-17); its redriveStatus for ABORTED and its error for TIMED_OUT are the documented ones, which DescribeExecution was recorded contradicting, and its null cause for TIMED_OUT is inferred. " +
 		"States.MathRandom never reproduces AWS's sequence for a seed. " +
 		"States.ArrayUnique keeps first-seen order, where AWS returns the unique elements in a hash set's order (ASL-06)"},
 	"StopExecution":        registry.Full{},
@@ -154,15 +154,17 @@ func TestSwitches(t *testing.T) {
 	// The rest describe the status change events, whose forms the tests of
 	// events_test.go hold; what each claims is its label.
 	labels := map[string]evidence.Label{
-		"sfn.status-event.detail":                 evidence.ThirdPartyRecorded,
-		"sfn.status-event.dates":                  evidence.AWSDoc,
-		"sfn.status-event.unsuccessful-detail":    evidence.AWSDoc,
-		"sfn.status-event.aborted-redrive-status": evidence.AWSDoc,
-		"sfn.status-event.timed-out-error":        evidence.AWSDoc,
-		"sfn.status-event.stop-error-cause":       evidence.Inferred,
-		"sfn.status-event.history-limit-redrive":  evidence.Inferred,
-		"sfn.status-event.excluded-data":          evidence.Inferred,
-		"sfn.status-event.envelope-time":          evidence.Inferred,
+		"sfn.status-event.detail":                  evidence.ThirdPartyRecorded,
+		"sfn.status-event.dates":                   evidence.AWSDoc,
+		"sfn.status-event.unsuccessful-detail":     evidence.AWSDoc,
+		"sfn.status-event.aborted-redrive-status":  evidence.AWSDoc,
+		"sfn.status-event.timed-out-error":         evidence.AWSDoc,
+		"sfn.status-event.timed-out-cause":         evidence.Inferred,
+		"sfn.status-event.stop-error-cause":        evidence.Inferred,
+		"sfn.status-event.history-limit-redrive":   evidence.Inferred,
+		"sfn.status-event.deleted-machine-redrive": evidence.Inferred,
+		"sfn.status-event.excluded-data":           evidence.Inferred,
+		"sfn.status-event.envelope-time":           evidence.Inferred,
 	}
 	events := got[len(want):]
 	if len(events) != len(labels) {

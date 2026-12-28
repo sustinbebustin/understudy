@@ -136,7 +136,8 @@ func TestStatusChangeEventsOfASucceededExecution(t *testing.T) {
 // examples (aws-doc dg/eventbridge-integration; stepfunctions-api.md 6.7),
 // since no recording shows one: a failed and a timed-out execution is
 // REDRIVABLE with a reason, an aborted one is NOT_REDRIVABLE, and a timeout
-// has the error States.Timeout.
+// has the error States.Timeout. The documented timeout also has a cause;
+// that it is a placeholder, and the event's null, is inferred (SFN-17).
 func TestStatusChangeEventsOfExecutionsThatDoNotSucceed(t *testing.T) {
 	const noOutput = "null"
 	closed := func(h *harness, d detail) {
@@ -234,9 +235,13 @@ func TestStatusChangeEventsReportOnlyStatusChanges(t *testing.T) {
 }
 
 // An execution that ends in its Lambda task's answer, and one that ends
-// because its machine was deleted (SFN-06), put their terminal event like
-// any other.
+// because its machine was deleted, put their terminal event like any other.
+// The deleted machine's has the error, cause and redrive status
+// DescribeExecution was recorded giving while the machine was DELETING
+// (SFN-06); that the event repeats the redrive status is inferred
+// (stepfunctions-api.md 6.7).
 func TestStatusChangeEventsOfALambdaTaskAndADeletedMachine(t *testing.T) {
+	// inferred, SFN-17
 	run(t, func(h *harness) {
 		task := h.create("task", `{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"`+h.functionArn("f")+`","End":true}}}`)
 		h.start(task, "ok", nil)
@@ -252,12 +257,20 @@ func TestStatusChangeEventsOfALambdaTaskAndADeletedMachine(t *testing.T) {
 		}
 
 		deleted := h.create("deleted", `{"StartAt":"W","States":{"W":{"Type":"Wait","Seconds":60,"Next":"P"},"P":{"Type":"Pass","End":true}}}`)
+		started := h.now()
 		h.start(deleted, "x", nil)
 		must(h, sfnapi.OpDeleteStateMachine, &sfnapi.DeleteStateMachineInput{StateMachineArn: deleted})
 		h.advance(time.Minute)
-		if s := statuses(h, h.events()); s != "RUNNING FAILED" {
-			h.Errorf("events of a deleted machine's execution = %q, want RUNNING FAILED", s)
+		got := h.events()
+		if s := statuses(h, got); s != "RUNNING FAILED" {
+			h.Fatalf("events of a deleted machine's execution = %q, want RUNNING FAILED", s)
 		}
+		h.wantDetail(got[1], detail{
+			machine: "deleted", name: "x", status: "FAILED", start: started, stop: millis(started.Add(time.Minute)),
+			input: `"{}"`, output: "null", outputDetails: "null",
+			redriveStatus: "REDRIVABLE", redriveReason: "Execution is FAILED and is redrivable",
+			failure: `"States.Runtime"`, cause: `"State machine deleted has been deleted"`,
+		})
 	})
 }
 

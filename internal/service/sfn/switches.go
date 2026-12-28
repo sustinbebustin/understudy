@@ -202,14 +202,25 @@ func eventSwitches() []fidelity.Entry {
 		sw("sfn.status-event.dates", "epoch-milliseconds-null-while-running", evidence.AWSDoc, start, stop),
 		// FAILED, TIMED_OUT and ABORTED have AWS's documented examples only.
 		sw("sfn.status-event.unsuccessful-detail", "documented-examples", evidence.AWSDoc, start, stop),
-		// DescribeExecution was recorded answering REDRIVABLE for an
-		// aborted execution, and no error for a timed-out one.
+		// The event's documented example. AWS contradicts it for the
+		// execution itself: DescribeExecution was recorded answering
+		// REDRIVABLE for an aborted one (SFN-04), dg/redrive-executions
+		// lists aborted executions as redrivable, and
+		// API_DescribeExecution has no NOT_REDRIVABLE reason for them.
 		sw("sfn.status-event.aborted-redrive-status", "NOT_REDRIVABLE", evidence.AWSDoc, stop),
-		sw("sfn.status-event.timed-out-error", "States.Timeout-without-cause", evidence.AWSDoc, start),
+		// DescribeExecution was recorded giving neither for a timed-out
+		// execution. The documented example has a cause, "An error
+		// occurred.", read as a placeholder.
+		sw("sfn.status-event.timed-out-error", "States.Timeout", evidence.AWSDoc, start),
+		sw("sfn.status-event.timed-out-cause", "null", evidence.Inferred, start),
 		// The documented ABORTED example is of a stop without an error or a
 		// cause.
 		sw("sfn.status-event.stop-error-cause", "as-given", evidence.Inferred, stop),
 		sw("sfn.status-event.history-limit-redrive", "as-DescribeExecution", evidence.Inferred, start),
+		// API_DescribeExecution documents a NOT_REDRIVABLE reason for a
+		// DELETING machine, which the recorded DescribeExecution of an
+		// execution such a machine ended does not give (SFN-06).
+		sw("sfn.status-event.deleted-machine-redrive", "as-DescribeExecution", evidence.Inferred, start),
 		// The 248 KiB limit is documented; the size it is compared with and
 		// the form of a member left out are not.
 		sw("sfn.status-event.excluded-data", "null-with-included-false", evidence.Inferred, start, stop),

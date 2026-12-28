@@ -56,8 +56,9 @@ func statusChangeEvent(exec executionRef, rec *Execution) serviceevent.Event {
 			redrivable()
 		}
 	case asl.TimedOut:
-		// The engine keeps no error, as DescribeExecution answers none; the
-		// documented event has States.Timeout.
+		// The engine keeps no error or cause, as DescribeExecution answers
+		// none; the documented event has States.Timeout. Its null cause is
+		// inferred (stepfunctions-api.md 6.7).
 		failure, cause = document.String("States.Timeout"), textOrNull(o.Cause)
 		redrivable()
 	case asl.Aborted:

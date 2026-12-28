@@ -255,7 +255,10 @@ An `input` over 262,144 answers 400 with `__type` `com.amazon.coral.validate#Val
 | `TIMED_OUT` | `REDRIVABLE` | `Execution is TIMED_OUT and is redrivable` | `States.Timeout` | `An error occurred.` |
 | `ABORTED` | `NOT_REDRIVABLE` | `Execution is ABORTED and cannot be redriven` | `null` | `null` |
 
-  Two of these contradict a recording of `DescribeExecution`, which answers `REDRIVABLE` for an aborted execution (SFN-04) and neither error nor cause for a timed-out one (6.3). The examples are the only evidence for the event, so it follows them, with `cause` `null` for a timeout: `An error occurred.` stands in the `FAILED` example too and reads as a placeholder. UNVERIFIED (SFN-17): both, the `error` and `cause` of a stop that gave them (sent as given), and the redrive members of an execution failed at the history event limit (sent as `DescribeExecution` has them, ASL-16).
+  Two of these disagree with what AWS says of the execution itself:
+  - `ABORTED` as `NOT_REDRIVABLE`. `DescribeExecution` was recorded answering `REDRIVABLE` for an aborted execution (SFN-04, 2026-11-03); executions that can be redriven "include failed, aborted, or timed out executions" ([D] [redrive-executions](https://docs.aws.amazon.com/step-functions/latest/dg/redrive-executions.html), read 2026-12-28); and none of the `NOT_REDRIVABLE` reasons of API_DescribeExecution (6.3) is of an aborted one. understudy still sends the example's value, the only one AWS gives for the event: the event's redrive members are not a copy of `DescribeExecution`'s, which has no reason for a `REDRIVABLE` execution where the event has one.
+  - `TIMED_OUT` with an error and a cause. `DescribeExecution` was recorded giving neither (6.3). understudy sends the documented `States.Timeout`, and `null` for the cause [I]: `An error occurred.` stands in the `FAILED` example too and reads as a placeholder.
+- UNVERIFIED (SFN-17): both of those; the `error` and `cause` of a stop that gave them (sent as given); the redrive members of an execution failed at the history event limit (sent as `DescribeExecution` has them, ASL-16); and those of one ended by deleting its machine. API_DescribeExecution documents `NOT_REDRIVABLE` with `State machine is in DELETING status.`, but such an execution was recorded `REDRIVABLE` while its machine was `DELETING` (SFN-06), so the event says `REDRIVABLE`.
 - "If the combined escaped input and escaped output sent to EventBridge exceeds 248 KiB, then the input is excluded. Similarly, if the escaped output exceeds 248 KiB, then the output is excluded", and `inputDetails`/`outputDetails` tell whether they were ([D] same page). understudy counts the bytes of each text as escaped in the event, without its quotes, against 253,952, and sends an excluded member as `null` with `{"included": false}`. UNVERIFIED (SFN-17): the size and the form.
 - The envelope's `time` is the second the execution changed status [I] (SFN-17).
 - `PENDING_REDRIVE` is a documented status of the event; redrive is not implemented, so none is sent.
@@ -485,10 +488,12 @@ Nothing is `StoredOnly`: every stored-only member sits inside an operation that 
 | `sfn.status-event.detail` | the recorded members of a `RUNNING` and a `SUCCEEDED` event, in their order, with their nulls | third-party-recorded (2024-02-07) | 6.7 | switch |
 | `sfn.status-event.dates` | `startDate` and `stopDate` in epoch milliseconds, `stopDate` `null` at `RUNNING` | aws-doc | 6.7 | switch |
 | `sfn.status-event.unsuccessful-detail` | the documented examples of `FAILED`, `TIMED_OUT` and `ABORTED`, with the execution's own error and cause | aws-doc | 6.7 | switch |
-| `sfn.status-event.aborted-redrive-status` | `NOT_REDRIVABLE`, where `DescribeExecution` answers `REDRIVABLE` (SFN-04) | aws-doc | 6.7 | switch |
-| `sfn.status-event.timed-out-error` | `States.Timeout` with `cause` `null`, where `DescribeExecution` has neither | aws-doc | 6.7 | switch |
+| `sfn.status-event.aborted-redrive-status` | `NOT_REDRIVABLE`, where `DescribeExecution` answers `REDRIVABLE` (SFN-04) and AWS's redrive guide counts aborted executions as redrivable | aws-doc | 6.7 | switch |
+| `sfn.status-event.timed-out-error` | `States.Timeout`, where `DescribeExecution` has no error | aws-doc | 6.7 | switch |
+| `sfn.status-event.timed-out-cause` | `null`, where the documented example has `An error occurred.` | inferred | 6.7 | switch |
 | `sfn.status-event.stop-error-cause` | the `error` and `cause` given to `StopExecution` | inferred | 6.7 | switch |
 | `sfn.status-event.history-limit-redrive` | `NOT_REDRIVABLE` with the reason `DescribeExecution` was recorded giving (ASL-16) | inferred | 6.7 | switch |
+| `sfn.status-event.deleted-machine-redrive` | `REDRIVABLE`, as `DescribeExecution` was recorded answering while the machine was `DELETING` (SFN-06) | inferred | 6.7 | switch |
 | `sfn.status-event.excluded-data` | over 253,952 escaped bytes, `null` with `{"included": false}` | inferred (the 248 KiB limit is aws-doc) | 6.7 | switch |
 | `sfn.status-event.envelope-time` | the second the execution changed status | inferred | 6.7 | switch |
 
@@ -981,12 +986,14 @@ mk fail '{"StartAt":"F","States":{"F":{"Type":"Fail","Error":"MyError","Cause":"
 mk bare '{"StartAt":"F","States":{"F":{"Type":"Fail"}}}'
 mk slow '{"StartAt":"W","TimeoutSeconds":5,"States":{"W":{"Type":"Wait","Seconds":300,"End":true}}}'
 mk loop '{"StartAt":"A","States":{"A":{"Type":"Pass","Next":"C"},"C":{"Type":"Choice","Choices":[{"Variable":"$.stop","IsPresent":true,"Next":"S"}],"Default":"A"},"S":{"Type":"Succeed"}}}'
+mk gone '{"StartAt":"W","States":{"W":{"Type":"Wait","Seconds":30,"Next":"P"},"P":{"Type":"Pass","End":true}}}'
 run() {  # run <machine> <execution> [input file]; the case's rec names the start
   rec "SFN-17/start-$2" aws stepfunctions start-execution --state-machine-arn "$SM:$P-$1" --name "$P-$2" --input "file://${3:-empty.json}"
 }
 echo '{"k": "v"}' >empty.json
 run evt-pass pass; run evt-fail fail; run evt-bare bare; run evt-slow timeout; run evt-loop loop
-run wait stop; run wait stop-error; sleep 2
+run wait stop; run wait stop-error; run evt-gone gone; sleep 2
+rec SFN-17/delete aws stepfunctions delete-state-machine --state-machine-arn "$SM:$P-evt-gone"  # its execution fails after 30 s
 rec SFN-17/stop aws stepfunctions stop-execution --execution-arn "arn:aws:states:$R:$A:execution:$P-wait:$P-stop"
 rec SFN-17/stop-error aws stepfunctions stop-execution --execution-arn "arn:aws:states:$R:$A:execution:$P-wait:$P-stop-error" --error MyError --cause "my cause"
 # Sizes: a JSON string's own quotes escape to two bytes each. half: input and output are 126,976 escaped bytes
@@ -1004,7 +1011,7 @@ for i in 1 2 3 4 5 6 7 8 9; do
 done
 ```
 
-Expect two events per execution, 22 in all; a message is received once, since the visibility timeout outlasts the case. In `notes.md`, for each status, record the member order, every null, the redrive members and the `error` and `cause`; `startDate` and `stopDate` against the `start` and `stop` answers; the envelope's `time` against both; and for each sized execution which of `input` and `output` is present and what `inputDetails` and `outputDetails` hold.
+Expect two events per execution, 24 in all; a message is received once, since the visibility timeout outlasts the case. In `notes.md`, for each status, record the member order, every null, the redrive members and the `error` and `cause`; `startDate` and `stopDate` against the `start` and `stop` answers; the envelope's `time` against both; and for each sized execution which of `input` and `output` is present and what `inputDetails` and `outputDetails` hold.
 
 Teardown:
 

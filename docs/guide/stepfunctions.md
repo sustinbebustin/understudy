@@ -385,6 +385,6 @@ Step Functions behavior follows a recording against AWS made on 2026-11-03, AWS'
 - the status of an access denial;
 - whether deleting a machine fails its running executions.
 
-The nine `sfn.status-event` switches describe the [status change events](#status-change-events), which follow LocalStack's recording and AWS's documentation, or are inferred; each says which.
+The `sfn.status-event` switches describe the [status change events](#status-change-events), which follow LocalStack's recording and AWS's documentation, or are inferred; each says which.
 
 [Differences from AWS](differences.md#step-functions) lists what still differs.
