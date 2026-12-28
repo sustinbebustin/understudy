@@ -234,7 +234,7 @@ func (a *API) selectRoute(owner aws.Scope, addr address, method string, origin b
 	if refused := a.refuse(origin); refused != nil {
 		return refused
 	}
-	stage, path, ok := a.selectStage(addr.path, method)
+	stage, path, ok := a.selectStage(&front, addr.path, method)
 	if !ok {
 		return answered{front.NoStage}
 	}
@@ -330,12 +330,11 @@ func (a *API) refuse(origin bool) selection {
 // routes see (apigateway-http.md 4.2): a first segment equal to a named
 // stage's name selects it and is consumed, so /prod/ routes as /;
 // otherwise the $default stage serves the whole path. Whether a named
-// stage's segment shadows a $default route of the same path is the
-// apigatewayv2.front.answers switch's StageSegmentWins (APIGW2-06), and
-// whether a bare /prod routes as / too its BareStageIsRoot; the path is ""
-// when it does not, which no route matches.
-func (a *API) selectStage(path, method string) (Stage, string, bool) {
-	front := FrontAnswersSwitch().Value
+// stage's segment shadows a $default route of the same path is front's
+// StageSegmentWins (APIGW2-06), and whether a bare /prod routes as / too
+// its BareStageIsRoot; the path is "" when it does not, which no route
+// matches, $default included.
+func (a *API) selectStage(front *FrontAnswers, path, method string) (Stage, string, bool) {
 	def, hasDefault := a.stage(defaultStage)
 	first, rest, slash := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 	if named, ok := a.stage(first); ok && first != defaultStage {

@@ -16,6 +16,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
 	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/service/apigatewayv2"
+	"github.com/sustinbebustin/understudy/internal/service/apigatewayv2/route"
 )
 
 // invokeAPI is the raw data-plane operation.
@@ -276,10 +277,9 @@ func TestNamedStage(t *testing.T) {
 }
 
 // "If the request explicitly matches a stage, API Gateway sends the request
-// to that stage" (the routes page, apigateway-http.md 4.2); whether that
-// shadows a $default route starting with the stage's name is UNVERIFIED
-// (APIGW2-06), so which stage /prod/x reaches follows the switch's
-// StageSegmentWins.
+// to that stage" (the routes page, apigateway-http.md 4.2), which shadows
+// a $default route starting with the stage's name (recorded, APIGW2-06):
+// the stage /prod/x reaches follows the switch's StageSegmentWins.
 func TestStageSegmentFollowsTheSwitch(t *testing.T) {
 	wins := apigatewayv2.FrontAnswersSwitch().Value.StageSegmentWins
 	run(t, func(h *harness) {
@@ -486,12 +486,12 @@ func TestGreedyRouteServesAnEmptyRest(t *testing.T) {
 						continue
 					}
 					ev := h.fn.invocations()[before].event(h)
-					route, want := ev["routeKey"], c.routeKey
+					reached, want := ev["routeKey"], c.routeKey
 					if version == "1.0" {
-						route, want = ev["resource"], c.resource
+						reached, want = ev["resource"], c.resource
 					}
-					if route != want {
-						t.Errorf("GET %s reached %v, want %s", c.path, route, want)
+					if reached != want {
+						t.Errorf("GET %s reached %v, want %s", c.path, reached, want)
 					}
 					if got, ok := obj(h, ev, "pathParameters")["proxy"]; !ok || got != "" {
 						t.Errorf("GET %s pathParameters = %v, want proxy: \"\"", c.path, ev["pathParameters"])
@@ -503,7 +503,8 @@ func TestGreedyRouteServesAnEmptyRest(t *testing.T) {
 }
 
 // A named stage's /<stage>/ is its root, so a greedy route serves it as it
-// serves / (APIGW2-05 step 18; the stage segment is consumed,
+// serves / (inferred from two recordings: the stage segment is consumed,
+// APIGW2-06, and / reaches a greedy route, APIGW2-05 step 18;
 // apigateway-http.md 4.2). Whether a bare /<stage> is the root too is the
 // apigatewayv2.front.answers switch's BareStageIsRoot (inferred, 4.2).
 func TestBareStageRoutesAsItsRoot(t *testing.T) {
@@ -532,6 +533,35 @@ func TestBareStageRoutesAsItsRoot(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Each value of FrontAnswers' BareStageIsRoot, since the switch holds only
+// one: a bare /<stage> selects the stage under both, and routes as / or,
+// when false, as no route, $default included. /<stage>/ is the root under
+// both (apigateway-http.md 4.2).
+func TestBareStageIsRootValues(t *testing.T) {
+	api := &apigatewayv2.API{Stages: []apigatewayv2.Stage{{Name: "$default"}, {Name: "prod"}}}
+	table := route.Table{{ID: "default", Key: route.Default{}}}
+	for _, c := range []struct {
+		isRoot     bool
+		path, want string
+		served     bool
+	}{
+		{true, "/prod", "/", true},
+		{true, "/prod/", "/", true},
+		{false, "/prod", "", false},
+		{false, "/prod/", "/", true},
+	} {
+		front := apigatewayv2.FrontAnswersSwitch().Value
+		front.BareStageIsRoot = c.isRoot
+		stage, path, ok := apigatewayv2.SelectStage(api, &front, c.path, http.MethodGet)
+		if !ok || stage.Name != "prod" || path != c.want {
+			t.Errorf("BareStageIsRoot %v: %s selects stage %q, path %q, %v; want prod, %q", c.isRoot, c.path, stage.Name, path, ok, c.want)
+		}
+		if _, served := table.Match(http.MethodGet, path, apigatewayv2.RouteMatchingSwitch().Value.Matching); served != c.served {
+			t.Errorf("BareStageIsRoot %v: %s reaches a $default route: %v, want %v", c.isRoot, c.path, served, c.served)
+		}
+	}
 }
 
 // disableExecuteApiEndpoint stops the default endpoint answering (the

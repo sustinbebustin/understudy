@@ -21,10 +21,10 @@ func reversed(tbl route.Table) route.Table {
 }
 
 // Inside apigateway-http.md 4.3's tiers the order is inferred: the guide
-// leaves path specificity against method specificity, two greedy routes
-// and literal against variable segments open (APIGW2-05). These vectors
-// pin the choices Table.Match documents, in both table orders, so that
-// recording APIGW2-05 lands here.
+// leaves two greedy routes and literal against variable segments open.
+// That a full match on ANY comes before a greedy match on the method is
+// recorded (APIGW2-05 step 22). These vectors pin the choices Table.Match
+// documents, in both table orders, so that a recording lands here.
 func TestMatchOrdersInsideATierAsInferred(t *testing.T) {
 	for _, c := range []struct {
 		what   string
