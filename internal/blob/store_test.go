@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"math"
 	"os"
 	"regexp"
@@ -54,7 +55,7 @@ func modes() []mode {
 		{name: "disk", open: func(t *testing.T) (*blob.Store, *os.Root) {
 			t.Helper()
 			root := openRoot(t, t.TempDir())
-			s, err := blob.NewDisk(root)
+			s, err := blob.NewDisk(root, slog.New(slog.DiscardHandler))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -302,7 +303,7 @@ func TestReleaseWithoutReferenceIsRefused(t *testing.T) {
 	if err := root.WriteFile("sha256/"+sha256Hex(body), body, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s, err := blob.NewDisk(root)
+	s, err := blob.NewDisk(root, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +333,7 @@ func TestNewDiskRefusesForeignFilesAndClearsTemporaries(t *testing.T) {
 	if err := root.WriteFile("tmp/partial", []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := blob.NewDisk(root); err != nil {
+	if _, err := blob.NewDisk(root, slog.New(slog.DiscardHandler)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := root.Stat("tmp/partial"); !errors.Is(err, fs.ErrNotExist) {
@@ -341,7 +342,7 @@ func TestNewDiskRefusesForeignFilesAndClearsTemporaries(t *testing.T) {
 	if err := root.WriteFile("sha256/notes.txt", []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := blob.NewDisk(root); err == nil {
+	if _, err := blob.NewDisk(root, slog.New(slog.DiscardHandler)); err == nil {
 		t.Fatal("NewDisk accepted a non-hex file in sha256/")
 	} else if ue, ok := errors.AsType[*blob.UnexpectedFileError](err); !ok || ue.Name != "sha256/notes.txt" {
 		t.Fatalf("NewDisk error = %v, want *UnexpectedFileError", err)
@@ -589,7 +590,7 @@ func TestStreamingPutUsesBoundedMemory(t *testing.T) {
 		},
 		"disk": func(t *testing.T) *blob.Store {
 			t.Helper()
-			s, err := blob.NewDisk(openRoot(t, t.TempDir()))
+			s, err := blob.NewDisk(openRoot(t, t.TempDir()), slog.New(slog.DiscardHandler))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -729,12 +730,12 @@ func TestPruneDeletesEveryUnreferencedBlob(t *testing.T) {
 func TestPruneReclaimsOrphansNewDiskIndexed(t *testing.T) {
 	t.Parallel()
 	root := openRoot(t, t.TempDir())
-	first, err := blob.NewDisk(root)
+	first, err := blob.NewDisk(root, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
 	orphan := put(t, first, []byte("written after the last checkpoint"), -1)
-	reopened, err := blob.NewDisk(root)
+	reopened, err := blob.NewDisk(root, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

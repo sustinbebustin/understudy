@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -255,7 +256,7 @@ func newDiskEmulator(t *testing.T, dir string) *emulator {
 			t.Error(err)
 		}
 	})
-	bs, err := blob.NewDisk(root)
+	bs, err := blob.NewDisk(root, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

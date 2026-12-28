@@ -3,6 +3,7 @@ package blob
 import (
 	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"testing"
 	"time"
@@ -20,7 +21,7 @@ func TestSyncRunsWithoutTheStoreMutex(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	s, err := NewDisk(root)
+	s, err := NewDisk(root, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

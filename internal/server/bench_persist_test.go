@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -66,6 +68,35 @@ func BenchmarkPersistS3Put(b *testing.B) {
 			for i := 0; b.Loop(); i++ {
 				c.must(s3Op(http.MethodPut, "/bench/object-"+strconv.Itoa(i), []byte(v.body(i))))
 			}
+		})
+	}
+}
+
+// BenchmarkPersistS3PutParallel is one PutObject of 1 KiB of distinct bytes by
+// one of a number of clients that all write at once. Past the blobs that may
+// wait for the disk it shows what the disk sustains, which takes some thousand
+// iterations: -benchtime 20000x.
+func BenchmarkPersistS3PutParallel(b *testing.B) {
+	text := benchText(1000)
+	for _, clients := range []int{8, 64, 256} {
+		b.Run(fmt.Sprintf("clients=%d", clients), func(b *testing.B) {
+			env := newBenchEnv(b, persistConfig(b))
+			env.client(b).must(s3Op(http.MethodPut, "/bench", nil))
+			var next atomic.Int64
+			var wg sync.WaitGroup
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range clients {
+				c := env.client(b)
+				wg.Go(func() {
+					for i := next.Add(1); i <= int64(b.N); i = next.Add(1) {
+						if !c.do(s3Op(http.MethodPut, fmt.Sprintf("/bench/object-%d", i), []byte(fmt.Sprintf("%024d", i)+text))) {
+							return
+						}
+					}
+				})
+			}
+			wg.Wait()
 		})
 	}
 }

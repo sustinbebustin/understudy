@@ -3,7 +3,7 @@ package blob
 import (
 	"context"
 	"errors"
-	"fmt"
+	"log/slog"
 	"os"
 	"sync"
 	"syscall"
@@ -12,12 +12,15 @@ import (
 const (
 	// maxUnflushed is how many published blobs may be waiting for the disk.
 	// It bounds what a Sync, and so the checkpoint at shutdown, still has to
-	// flush, and what a power loss can leave half written.
-	maxUnflushed = 1024
+	// flush, and what a power loss can leave half written. The largest Kinesis
+	// PutRecords, 500 records, fits. A longer queue hardly raises what clients
+	// that keep writing get, since a Put past it flushes its own blob, and
+	// lengthens the shutdown in proportion.
+	maxUnflushed = 512
 
-	// maxFlushers is how many blobs are flushed at once. A journaling file
-	// system commits the flushes that wait together in one go, so the time to
-	// flush many blobs falls with their number.
+	// maxFlushers is how many blobs are flushed at once in the background. A
+	// journaling file system commits the flushes that wait together in one go,
+	// so the time to flush many blobs falls with their number.
 	maxFlushers = 64
 
 	// flushInPut is the size above which a Put flushes its blob itself: the
@@ -35,18 +38,21 @@ type flusher struct {
 	// flush flushes the file of one blob; a blob deleted meanwhile is not an
 	// error.
 	flush func(Ref) error
-	// slots holds one element per blob admitted and not yet flushed.
-	slots chan struct{}
+	// limit is how many blobs may wait for the disk.
+	limit int
+	log   *slog.Logger
 	// syncing is held through a Store.Sync, so a second one cannot return
 	// while the first still repairs what both must report.
 	syncing sync.Mutex
 
-	mu      sync.Mutex
+	mu sync.Mutex
+	// places counts the blobs admitted and not yet flushed.
+	places  int
 	queue   []unflushed
 	running int
-	// batch counts the blobs published since the last settle.
+	// batch counts the blobs published since the last await.
 	batch *sync.WaitGroup
-	// failed holds the blobs whose flush failed since the last settle.
+	// failed holds the blobs whose flush failed since the last await.
 	failed map[Ref]struct{}
 }
 
@@ -56,22 +62,28 @@ type unflushed struct {
 	batch *sync.WaitGroup
 }
 
-func newFlusher(limit int, flush func(Ref) error) *flusher {
-	return &flusher{flush: flush, slots: make(chan struct{}, limit), batch: new(sync.WaitGroup), failed: map[Ref]struct{}{}}
+func newFlusher(limit int, log *slog.Logger, flush func(Ref) error) *flusher {
+	return &flusher{flush: flush, limit: limit, log: log, batch: new(sync.WaitGroup), failed: map[Ref]struct{}{}}
 }
 
-// admit waits until fewer than the limit of blobs wait for the disk and
-// reserves a place for one more, which add takes or cancel gives back.
-func (f *flusher) admit(ctx context.Context) error {
-	select {
-	case f.slots <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return fmt.Errorf("wait for the disk to take the %d blobs stored before this one: %w", cap(f.slots), ctx.Err())
+// admit reserves a place for one more blob, which add takes or cancel gives
+// back. It refuses when as many blobs as the limit wait for the disk, or when
+// one waits for a Sync to repair it: the caller then flushes its blob itself.
+func (f *flusher) admit() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.places >= f.limit || len(f.failed) > 0 {
+		return false
 	}
+	f.places++
+	return true
 }
 
-func (f *flusher) cancel() { <-f.slots }
+func (f *flusher) cancel() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.places--
+}
 
 // add queues an admitted blob. It does not block, so the store calls it under
 // its mutex, in one step with publishing the blob: whoever can name the blob
@@ -95,10 +107,12 @@ func (f *flusher) run() {
 			return
 		}
 		if err := f.flush(next.ref); err != nil {
+			f.log.LogAttrs(context.Background(), slog.LevelWarn, "a stored blob did not reach the disk; the next checkpoint writes it again to a new file",
+				slog.String("blob", next.ref.String()), slog.String("error", err.Error()))
 			f.fail(next.ref)
 		}
 		next.batch.Done()
-		<-f.slots
+		f.cancel()
 	}
 }
 
@@ -114,24 +128,16 @@ func (f *flusher) next() (unflushed, bool) {
 	return next, true
 }
 
-// fail records a blob whose bytes the disk may not hold. The flush's error is
-// not kept: settle's caller flushes the bytes again and reports what that says.
+// fail records a blob whose bytes the disk may not hold.
 func (f *flusher) fail(ref Ref) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.failed[ref] = struct{}{}
 }
 
-// failing reports whether a blob waits for a Sync to repair it.
-func (f *flusher) failing() bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.failed) > 0
-}
-
-// settle waits until every blob added before the call was flushed and returns
+// await waits until every blob added before the call was flushed and returns
 // those whose flush failed, forgetting them.
-func (f *flusher) settle() map[Ref]struct{} {
+func (f *flusher) await() map[Ref]struct{} {
 	f.mu.Lock()
 	batch := f.batch
 	f.batch = new(sync.WaitGroup)

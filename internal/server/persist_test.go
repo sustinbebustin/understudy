@@ -319,9 +319,10 @@ func TestPowerLossBetweenAPutAndTheCheckpoint(t *testing.T) {
 }
 
 // An archive is published only once every blob it names is on disk (ADR 0009):
-// a checkpoint that cannot sync the blobs fails, keeps the previous state file
-// and leaves the new state for the next one.
-func TestCheckpointPublishesNothingWhileTheBlobsAreNotOnDisk(t *testing.T) {
+// a checkpoint whose blob store cannot sync fails, keeps the previous state file
+// and leaves the new state for the next one. That a sync covers each blob, and
+// fails for one the disk refuses, is internal/blob's to test.
+func TestCheckpointPublishesNothingWhenTheBlobStoreCannotSync(t *testing.T) {
 	dir := t.TempDir()
 	srv, err := New(Config{Persist: PersistDir{Path: dir}, Docker: DockerDisabled{}, LogOutput: io.Discard})
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"slices"
@@ -38,8 +39,8 @@ const (
 // a power loss can leave a name under sha256/ on missing or partial bytes; the
 // caller persists the name only after a Sync, and drops blobs nothing persisted
 // names when it opens the store again (NewDisk). At most maxUnflushed blobs of
-// at most flushInPut bytes wait for the disk at once: a Put past that waits,
-// and one of a larger blob flushes it itself.
+// at most flushInPut bytes wait for the disk at once: a Put past that, or of a
+// larger blob, flushes its blob itself before it publishes it.
 //
 // Store's mutex is held over no other lock but the flusher's, which is a leaf.
 // The bytes of a Put are written to tmp/ before it is taken; under it run only
@@ -131,8 +132,9 @@ func NewMemory(spillDir string, spillAbove int64) (*Store, error) {
 // the blobs its persisted state names, which a Sync made durable before that
 // state was, and calls Prune to delete the rest. A Put before that could take
 // partial bytes for its own. Leftover temporary files from an interrupted Put
-// are removed. The caller owns root and closes it after Close.
-func NewDisk(root *os.Root) (*Store, error) {
+// are removed. log hears of a blob the disk refused after its Put returned. The
+// caller owns root and closes it after Close.
+func NewDisk(root *os.Root, log *slog.Logger) (*Store, error) {
 	if err := root.RemoveAll(tmpDir); err != nil {
 		return nil, fmt.Errorf("clear temporary blobs in %q: %w", root.Name(), err)
 	}
@@ -143,7 +145,7 @@ func NewDisk(root *os.Root) (*Store, error) {
 		return nil, fmt.Errorf("sync blob directory %q: %w", root.Name(), err)
 	}
 	s := &Store{root: root, flush: flushFile, entries: map[Ref]*entry{}}
-	s.mode = diskMode{flusher: newFlusher(maxUnflushed, s.flushBlob)}
+	s.mode = diskMode{flusher: newFlusher(maxUnflushed, log, s.flushBlob)}
 	existing, err := fs.ReadDir(root.FS(), blobDir)
 	if err != nil {
 		return nil, fmt.Errorf("list blobs in %q: %w", root.Name(), err)
@@ -169,8 +171,10 @@ func NewDisk(root *os.Root) (*Store, error) {
 // buffered and is never trusted as the real size.
 //
 // In a disk store the bytes may not be on disk when Put returns: Sync makes
-// them durable, and a disk that refused them fails that Sync, and until it is
-// repaired every Put that needs the disk.
+// them durable. When the disk refuses them after that, the store logs it and
+// Sync writes them again, and fails if the disk refuses them once more. Until
+// a Sync has, every Put of new bytes flushes its own blob, and fails when the
+// disk refuses that one.
 func (s *Store) Put(ctx context.Context, r io.Reader, sizeHint int64) (Ref, int64, error) {
 	ref, n, _, err := s.put(ctx, r, sizeHint, 1)
 	return ref, n, err
@@ -318,7 +322,7 @@ func (s *Store) Sync() error {
 		m.flusher.syncing.Lock()
 		defer m.flusher.syncing.Unlock()
 		var errs []error
-		for ref := range m.flusher.settle() {
+		for ref := range m.flusher.await() {
 			if err := s.rewrite(ref); err != nil {
 				m.flusher.fail(ref)
 				errs = append(errs, fmt.Errorf("blob %s did not reach the disk: %w", ref, err))
@@ -385,7 +389,7 @@ func (s *Store) Close() error {
 	case diskMode:
 		m.flusher.syncing.Lock()
 		defer m.flusher.syncing.Unlock()
-		for ref := range m.flusher.settle() {
+		for ref := range m.flusher.await() {
 			m.flusher.fail(ref)
 		}
 		return nil
@@ -445,7 +449,7 @@ func (s *Store) put(ctx context.Context, r io.Reader, sizeHint int64, refs int) 
 	case memoryMode:
 		created, err = s.publishFile(ref, n, tmp, refs, func(Ref) {})
 	case diskMode:
-		created, err = s.publishFlushed(ctx, m.flusher, ref, n, tmp, refs)
+		created, err = s.publishFlushed(m.flusher, ref, n, tmp, refs)
 	}
 	if err != nil {
 		return Ref{}, 0, false, err
@@ -453,19 +457,22 @@ func (s *Store) put(ctx context.Context, r io.Reader, sizeHint int64, refs int) 
 	return ref, n, created, nil
 }
 
-// publishFlushed is publishFile for a disk store: it leaves the file to the
-// background flusher, or flushes it first when it is large or the disk refused
-// an earlier blob, so that the caller storing the bytes hears of a failing
-// disk. Bytes already stored are not flushed again.
-func (s *Store) publishFlushed(ctx context.Context, f *flusher, ref Ref, size int64, tmp string, refs int) (created bool, err error) {
-	if (size > flushInPut || f.failing()) && !s.stored(ref) {
+// publishFlushed is publishFile for a disk store. It leaves the file to the
+// background flusher. A large one it flushes first, and so it does when the
+// flusher does not admit the blob: a caller that stores blobs faster than the
+// background flushes them then waits for the disk, each for its own blob, so
+// callers in parallel share the file system's commits; and one that stores a
+// blob while the disk refuses them hears of it. Bytes already stored cost no
+// flush and wait for none.
+func (s *Store) publishFlushed(f *flusher, ref Ref, size int64, tmp string, refs int) (created bool, err error) {
+	if s.addRefs(ref, refs) {
+		return false, s.discardDuplicate(ref, tmp, refs)
+	}
+	if size > flushInPut || !f.admit() {
 		if err := s.flushPath(tmp); err != nil {
 			return false, errors.Join(fmt.Errorf("sync temporary blob file: %w", err), s.root.Remove(tmp))
 		}
 		return s.publishFile(ref, size, tmp, refs, func(Ref) {})
-	}
-	if err := f.admit(ctx); err != nil {
-		return false, errors.Join(err, s.root.Remove(tmp))
 	}
 	created, err = s.publishFile(ref, size, tmp, refs, f.add)
 	if !created {
@@ -474,10 +481,15 @@ func (s *Store) publishFlushed(ctx context.Context, f *flusher, ref Ref, size in
 	return created, err
 }
 
-func (s *Store) stored(ref Ref) bool {
+// addRefs adds refs references to a blob when it is stored, and reports
+// whether it is.
+func (s *Store) addRefs(ref Ref, refs int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, ok := s.entries[ref]
+	e, ok := s.entries[ref]
+	if ok {
+		e.refs += refs
+	}
 	return ok
 }
 
@@ -591,15 +603,22 @@ func (s *Store) publishFile(ref Ref, size int64, tmp string, refs int, published
 	case created:
 		return true, nil
 	}
-	if err := s.root.Remove(tmp); err != nil {
-		// The Put fails, so it must not keep the references it added.
-		errs := []error{fmt.Errorf("discard duplicate temporary blob for %s: %w", ref, err)}
-		for range refs {
-			errs = append(errs, s.Release(ref))
-		}
-		return false, errors.Join(errs...)
+	return false, s.discardDuplicate(ref, tmp, refs)
+}
+
+// discardDuplicate deletes the file of bytes already stored, for which refs
+// references were added. When it cannot, the Put fails, so it must not keep
+// those references.
+func (s *Store) discardDuplicate(ref Ref, tmp string, refs int) error {
+	err := s.root.Remove(tmp)
+	if err == nil {
+		return nil
 	}
-	return false, nil
+	errs := []error{fmt.Errorf("discard duplicate temporary blob for %s: %w", ref, err)}
+	for range refs {
+		errs = append(errs, s.Release(ref))
+	}
+	return errors.Join(errs...)
 }
 
 // dropUnreferenced deletes a blob nobody references, undoing a refused

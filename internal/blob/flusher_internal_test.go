@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"runtime"
 	"strings"
@@ -28,9 +29,16 @@ type fakeDisk struct {
 	refuse func(os.FileInfo) error
 	// gate, when set, holds every flush until it is closed.
 	gate chan struct{}
+	// asked counts the flushes begun.
+	asked int
+	// log is what the store over the disk logged; read it after a Sync.
+	log bytes.Buffer
 }
 
 func (d *fakeDisk) flush(f *os.File) error {
+	d.mu.Lock()
+	d.asked++
+	d.mu.Unlock()
 	if d.gate != nil {
 		<-d.gate
 	}
@@ -66,6 +74,12 @@ func (d *fakeDisk) flushes() int {
 	return len(d.files)
 }
 
+func (d *fakeDisk) begun() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.asked
+}
+
 func (d *fakeDisk) setRefuse(refuse func(os.FileInfo) error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -81,14 +95,27 @@ func diskOver(t *testing.T, d *fakeDisk, limit int) *Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	s, err := NewDisk(root)
+	log := slog.New(slog.NewTextHandler(&d.log, nil))
+	s, err := NewDisk(root, log)
 	if err != nil {
 		t.Fatal(err)
 	}
 	d.holds = map[Ref]int{}
 	s.flush = d.flush
-	s.mode = diskMode{flusher: newFlusher(limit, s.flushBlob)}
+	s.mode = diskMode{flusher: newFlusher(limit, log, s.flushBlob)}
 	return s
+}
+
+// places is how many blobs wait for the disk.
+func places(t *testing.T, s *Store) int {
+	t.Helper()
+	m, ok := s.mode.(diskMode)
+	if !ok {
+		t.Fatalf("mode = %T, want a disk store's", s.mode)
+	}
+	m.flusher.mu.Lock()
+	defer m.flusher.mu.Unlock()
+	return m.flusher.places
 }
 
 func mustPut(t *testing.T, s *Store, body string) Ref {
@@ -170,105 +197,176 @@ func TestSyncCoversABlobAnotherPutPublished(t *testing.T) {
 
 // A blob is in the queue before anyone else can find it stored: a Put of the
 // same bytes that found it earlier could name it in an archive after a Sync
-// that never waited for it. The test stops a Put between the two by holding the
-// flusher's mutex, which only code that holds the store's may then wait for.
+// that never waited for it. The test stops a Put where it queues its blob, by
+// holding the flusher's mutex: it must then hold the store's, which finding a
+// blob takes. It is not parallel, so that no other test's Put is on the stacks
+// it reads.
 func TestABlobIsQueuedBeforeItCanBeFound(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		d := &fakeDisk{gate: make(chan struct{})}
-		s := diskOver(t, d, 1)
-		m, ok := s.mode.(diskMode)
-		if !ok {
-			t.Fatalf("mode = %T", s.mode)
-		}
-		// The first blob fills the flusher, so the second Put waits for a place.
-		mustPut(t, s, "first")
-		h := sha256.New()
-		h.Write([]byte("second"))
-		second := refOf(h)
-		put := make(chan error, 1)
-		go func() {
-			_, _, err := s.Put(context.Background(), strings.NewReader("second"), 6)
-			put <- err
-		}()
-		synctest.Wait()
+	s := diskOver(t, &fakeDisk{}, 1)
+	m, ok := s.mode.(diskMode)
+	if !ok {
+		t.Fatalf("mode = %T", s.mode)
+	}
+	put := make(chan error, 1)
+	m.flusher.mu.Lock()
+	go func() {
+		_, _, err := s.Put(context.Background(), strings.NewReader("body"), 4)
+		put <- err
+	}()
+	// Past admit the Put takes the store's mutex, so it stops there while the
+	// flusher's is let go and taken again.
+	waitForCall("(*flusher).admit(")
+	s.mu.Lock()
+	m.flusher.mu.Unlock()
+	for places(t, s) == 0 {
+		runtime.Gosched()
+	}
+	m.flusher.mu.Lock()
+	s.mu.Unlock()
+	waitForCall("(*flusher).add(")
+	if s.mu.TryLock() {
+		s.mu.Unlock()
+		t.Error("a blob can be found before it is queued for the disk")
+	}
+	m.flusher.mu.Unlock()
+	if err := <-put; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Sync(); err != nil {
+		t.Fatal(err)
+	}
+}
 
-		m.flusher.mu.Lock()
-		<-m.flusher.slots // the first blob's place, given back below
-		for {
-			if _, err := s.root.Stat(second.path()); err == nil {
-				break
-			}
-			runtime.Gosched()
-		}
-		for range 10_000 {
-			if s.mu.TryLock() {
-				_, found := s.entries[second]
-				s.mu.Unlock()
-				if found {
-					t.Error("a blob can be found before it is queued for the disk")
-					break
-				}
-			}
-			runtime.Gosched()
-		}
-		m.flusher.mu.Unlock()
-		close(d.gate)
-		m.flusher.slots <- struct{}{}
-		if err := <-put; err != nil {
-			t.Fatal(err)
-		}
-		if err := s.Sync(); err != nil {
-			t.Fatal(err)
-		}
-	})
+// waitForCall waits until some goroutine is in a call of the function.
+func waitForCall(function string) {
+	stacks := make([]byte, 1<<20)
+	for !bytes.Contains(stacks[:runtime.Stack(stacks, true)], []byte(function)) {
+		runtime.Gosched()
+	}
 }
 
 // The set of blobs waiting for the disk is what the checkpoint at shutdown has
 // to flush within a container's stop grace, so it is bounded: a Put past the
-// bound waits for the disk, and gives up with its request.
-func TestPutWaitsWhenTheDiskFallsBehind(t *testing.T) {
+// bound waits until the disk holds its blob. It flushes that itself, so as many
+// clients as store blobs at once keep the disk busy, and a file system that
+// commits flushes together takes them all in one go.
+func TestPutWaitsForItsOwnBlobWhenTheDiskFallsBehind(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		const limit, writers = 2, 3 * maxFlushers
 		d := &fakeDisk{gate: make(chan struct{})}
-		s := diskOver(t, d, 2)
+		s := diskOver(t, d, limit)
 		mustPut(t, s, "one")
 		mustPut(t, s, "two")
 
-		ctx, cancel := context.WithCancel(t.Context())
-		gaveUp, stored := make(chan error, 1), make(chan error, 1)
-		go func() {
-			_, _, err := s.Put(ctx, strings.NewReader("three"), 5)
-			gaveUp <- err
-		}()
-		go func() {
-			_, _, err := s.Put(context.WithoutCancel(ctx), strings.NewReader("four"), 4)
-			stored <- err
-		}()
-		synctest.Wait()
-		if len(gaveUp)+len(stored) != 0 {
-			t.Fatal("a third Put returned while two blobs waited for a disk that takes two")
+		type put struct {
+			ref Ref
+			err error
 		}
-		cancel()
-		if err := <-gaveUp; !errors.Is(err, context.Canceled) {
-			t.Errorf("Put of a cancelled request = %v, want context.Canceled", err)
+		stored := make(chan put, writers)
+		for i := range writers {
+			go func() {
+				ref, _, err := s.Put(context.Background(), strings.NewReader(fmt.Sprint("writer ", i)), -1)
+				stored <- put{ref, err}
+			}()
+		}
+		synctest.Wait()
+		if len(stored) != 0 {
+			t.Errorf("%d Puts returned with %d blobs waiting for a disk that takes none", len(stored), limit)
+		}
+		if n := places(t, s); n != limit {
+			t.Errorf("%d blobs are left to a Sync, want %d", n, limit)
+		}
+		if n := d.begun(); n != limit+writers {
+			t.Errorf("%d Puts past the bound keep the disk busy with %d flushes, want one each and the %d waiting", writers, n, limit)
 		}
 		close(d.gate)
-		if err := <-stored; err != nil {
-			t.Errorf("Put once the disk caught up = %v", err)
+		for range writers {
+			p := <-stored
+			if p.err != nil {
+				t.Errorf("Put once the disk caught up = %v", p.err)
+			} else if n := d.flushed(p.ref); n != 1 {
+				t.Errorf("blob %s was flushed %d times when its Put returned, want once", p.ref, n)
+			}
 		}
 		if err := s.Sync(); err != nil {
 			t.Fatal(err)
-		}
-		if got := len(s.Refs()); got != 3 {
-			t.Errorf("the store holds %d blobs, want 3: the cancelled Put stores nothing", got)
 		}
 		if n := temporaries(t, s); n != 0 {
 			t.Errorf("%d temporary files are left", n)
 		}
 		synctest.Wait()
-		if m, ok := s.mode.(diskMode); !ok || len(m.flusher.slots) != 0 {
-			t.Errorf("places are still taken with nothing left to flush: %+v", s.mode)
+		if n := places(t, s); n != 0 {
+			t.Errorf("%d places are still taken with nothing left to flush", n)
 		}
 	})
+}
+
+// Bytes the store already holds need no flush, so their Put does not wait for
+// one, however far behind the disk is.
+func TestPutOfStoredBytesDoesNotWaitForTheDisk(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := &fakeDisk{gate: make(chan struct{})}
+		s := diskOver(t, d, 1)
+		first := mustPut(t, s, "body")
+		again := make(chan Ref, 1)
+		go func() {
+			ref, _, err := s.Put(context.Background(), strings.NewReader("body"), 4)
+			if err != nil {
+				t.Errorf("Put of stored bytes = %v", err)
+			}
+			again <- ref
+		}()
+		synctest.Wait()
+		if len(again) == 0 {
+			t.Error("a Put of stored bytes waits for the disk")
+		}
+		close(d.gate)
+		if ref := <-again; ref != first {
+			t.Errorf("Put of stored bytes = %s, want %s", ref, first)
+		}
+		for range 2 {
+			if err := s.Release(first); err != nil {
+				t.Errorf("Release of one of two references = %v", err)
+			}
+		}
+		if n := temporaries(t, s); n != 0 {
+			t.Errorf("%d temporary files are left", n)
+		}
+	})
+}
+
+// A disk store flushes with fsync(2). A pipe has nothing to sync, and fsync(2)
+// says so (EINVAL on Linux), which shows that the call was made.
+func TestDiskStoreCallsFsync(t *testing.T) {
+	t.Parallel()
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	s, err := NewDisk(root, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := errors.Join(r.Close(), w.Close()); err != nil {
+			t.Error(err)
+		}
+	})
+	if serr, ok := errors.AsType[*os.SyscallError](s.flush(w)); !ok || serr.Syscall != "fsync" {
+		t.Errorf("flush of a pipe = %v, want the error of an fsync", serr)
+	}
+	f, err := root.Create("file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(s.flush(f), f.Close()); err != nil {
+		t.Errorf("flush of a file = %v", err)
+	}
 }
 
 // Storing bytes the store already holds costs no flush, whatever their size.
@@ -340,6 +438,10 @@ func TestSyncWritesABlobTheDiskRefusedAgain(t *testing.T) {
 	}
 	if d.flushed(ref) != 1 {
 		t.Errorf("the blob was flushed %d times once the disk recovered, want 1", d.flushed(ref))
+	}
+	// The repair leaves no other trace, so the log is where a failing disk shows.
+	if log := d.log.String(); strings.Count(log, "level=WARN") != 1 || !strings.Contains(log, ref.String()) || !strings.Contains(log, syscall.EIO.Error()) {
+		t.Errorf("the store logged %q, want one warning with the blob and the disk's error", log)
 	}
 	mustPut(t, s, "next")
 	if err := s.Sync(); err != nil {
