@@ -71,6 +71,8 @@ type running struct{ call *call }
 type failed struct{ outcome Outcome }
 
 // spoiled: the runtime is alive but cannot be trusted with an invocation.
+// Its container is about to be killed, so its requests get no answer: a
+// refusal would make it log an error of its own.
 type spoiled struct{ reason Spoilage }
 
 // closed: the listener is closed.
@@ -442,11 +444,11 @@ func (e *Environment) next(w http.ResponseWriter, r *http.Request) {
 		case retrying:
 			e.dispatch(w, p.call, p.call.inv.Timeout-p.elapsed())
 			return
-		case failed, spoiled, closed:
+		case failed, closed:
 			e.mu.Unlock()
 			writeError(w, http.StatusGone, "EnvironmentGone", "this execution environment takes no more invocations; exit so it can be replaced")
 			return
-		case starting, idle, running:
+		case starting, idle, running, spoiled:
 		}
 		changed := e.changed
 		e.mu.Unlock()
@@ -537,18 +539,31 @@ func (e *Environment) invocationError(w http.ResponseWriter, r *http.Request) {
 }
 
 // complete hands o to the running invocation named by the request path. A
-// reply for any other invocation, including one that timed out, gets 400
-// InvalidInvocationId, and so does an echoed Lambda-Runtime-Invocation-Id
-// that does not match.
+// reply for any other invocation gets 400 InvalidInvocationId, and so does
+// an echoed Lambda-Runtime-Invocation-Id that does not match. In a spoiled
+// environment, as after a timeout, a reply waits for Close.
 func (e *Environment) complete(w http.ResponseWriter, r *http.Request, o Outcome) bool {
 	id := r.PathValue("id")
 	echoed := r.Header.Get(headerInvocationID)
 	e.mu.Lock()
+	for {
+		if _, ok := e.phase.(spoiled); !ok {
+			break
+		}
+		changed := e.changed
+		e.mu.Unlock()
+		select {
+		case <-changed:
+		case <-r.Context().Done():
+			return false
+		}
+		e.mu.Lock()
+	}
 	run, ok := e.phase.(running)
 	if !ok || string(run.call.inv.RequestID) != id || echoed != "" && echoed != run.call.inv.InvocationID {
 		e.mu.Unlock()
 		writeError(w, http.StatusBadRequest, "InvalidInvocationId",
-			fmt.Sprintf("invocation %s is not in progress in this execution environment; it finished, timed out or never existed", id))
+			fmt.Sprintf("invocation %s is not in progress in this execution environment; it finished or never existed", id))
 		return false
 	}
 	run.call.outcome = o

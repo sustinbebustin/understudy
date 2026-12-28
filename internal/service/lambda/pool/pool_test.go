@@ -783,46 +783,124 @@ func TestDrainByFunctionVersionSparesOtherVersions(t *testing.T) {
 	}
 }
 
-// The pool announces that it ends a running container before its Runtime
-// API closes, once; a container that stopped by itself is not announced.
-func TestBeforeStopRunsBeforeTheListenerCloses(t *testing.T) {
+// stepLauncher and stepRuntime note in steps the order an environment's
+// container and listener end in.
+type stepLauncher struct {
+	*pooltest.FakeLauncher
+	steps *[]string
+}
+
+func (l stepLauncher) Kill(ctx context.Context, id string) error {
+	*l.steps = append(*l.steps, "kill")
+	return l.FakeLauncher.Kill(ctx, id)
+}
+
+func (l stepLauncher) Remove(ctx context.Context, id string) error {
+	*l.steps = append(*l.steps, "remove")
+	return l.FakeLauncher.Remove(ctx, id)
+}
+
+type stepRuntime struct {
+	*pooltest.FakeRuntime
+	steps *[]string
+}
+
+func (r stepRuntime) Open(ctx context.Context) (pool.Endpoint, error) {
+	e, err := r.FakeRuntime.Open(ctx)
+	return stepEndpoint{Endpoint: e, steps: r.steps}, err
+}
+
+type stepEndpoint struct {
+	pool.Endpoint
+	steps *[]string
+}
+
+func (e stepEndpoint) Close() error {
+	*e.steps = append(*e.steps, "close")
+	return e.Endpoint.Close()
+}
+
+// A runtime must not outlive its listener, which it would report as a
+// crash, and a container must not be deleted before its listener closes
+// (ARCHITECTURE.md 14.2).
+func TestAnEnvironmentsRuntimeDiesBeforeItsListenerCloses(t *testing.T) {
+	drain := func(p *pool.Pool, _ *fakeWall) error { return p.Drain(context.Background(), pool.All{}, pool.Reset) }
+	reap := func(p *pool.Pool, w *fakeWall) error {
+		w.advance(pool.DefaultIdleTimeout)
+		return p.Reap(context.Background())
+	}
+	released := func(*pool.Pool, *fakeWall) error { return nil }
 	for _, tc := range []struct {
 		name string
 		// payload is the invocation's, end what ends the environment then.
-		payload string
-		end     func(h *harness) error
-		want    int
+		payload  string
+		end      func(*pool.Pool, *fakeWall) error
+		killFail bool
+		want     []string
 	}{
-		{"drained", "x", func(h *harness) error { return h.pool.Drain(context.Background(), pool.All{}, pool.Reset) }, 1},
-		{"idle too long", "x", func(h *harness) error {
-			h.wall.advance(pool.DefaultIdleTimeout)
-			return h.pool.Reap(context.Background())
-		}, 1},
-		{"timed out", "timeout", func(*harness) error { return nil }, 1},
-		{"exited", "exit", func(*harness) error { return nil }, 0},
+		{"drained", "x", drain, false, []string{"kill", "close", "remove"}},
+		{"idle too long", "x", reap, false, []string{"kill", "close", "remove"}},
+		{"timed out", "timeout", released, false, []string{"kill", "close", "remove"}},
+		{"stopped by itself", "exit", released, false, []string{"close", "remove"}},
+		{"kill fails", "x", drain, true, []string{"kill", "kill failed", "close", "remove"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, pool.Options{}, outcomeHandler)
-			e := acquire(t, h.pool, fnSpec("f", 1))
-			calls := 0
-			e.BeforeStop(func() {
-				calls++
-				if h.runtime.Endpoints()[0].Closed() {
-					t.Error("the listener closed before the announcement")
-				}
-				if len(h.launcher.Live()) != 1 {
-					t.Error("the container was removed before the announcement")
-				}
-			})
-			h.invoke(t, e, tc.payload)
-			if err := tc.end(h); err != nil {
+			var steps []string
+			wall := newFakeWall()
+			c, err := clock.New(clock.Options{Wall: wall.now})
+			if err != nil {
 				t.Fatal(err)
 			}
-			if calls != tc.want || !isGone(e.State()) {
-				t.Errorf("announced %d times and %#v, want %d and Gone", calls, e.State(), tc.want)
+			l := stepLauncher{FakeLauncher: pooltest.NewFakeLauncher(), steps: &steps}
+			p, err := pool.New(pool.Options{Launcher: l, Runtime: stepRuntime{FakeRuntime: pooltest.NewFakeRuntime(outcomeHandler), steps: &steps}, Clock: c})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := acquire(t, p, fnSpec("f", 1))
+			e.OnKillFailure(func() { steps = append(steps, "kill failed") })
+			if tc.killFail {
+				l.FailNextKill(errors.New("daemon unavailable"))
+			}
+			o, err := e.Invoke(context.Background(), invocationOf(tc.payload))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := p.Release(context.Background(), e, o); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.end(p, wall); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(steps, tc.want) || !isGone(e.State()) {
+				t.Errorf("steps = %q and %#v, want %q and Gone", steps, e.State(), tc.want)
 			}
 		})
 	}
+}
+
+// DeleteFunction and a reset answer only once their environments are gone,
+// so those go together rather than one after another.
+func TestADrainRemovesItsEnvironmentsTogether(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const envs = 4 // the smallest default idle cap keeps them all
+		p, l := newSlowRemoveHarness(t, time.Second)
+		leased := make([]*pool.Env, envs)
+		for i := range leased {
+			leased[i] = acquire(t, p, fnSpec("f", 1))
+		}
+		for _, e := range leased {
+			if err := p.Release(context.Background(), e, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		start := time.Now()
+		if err := p.Drain(context.Background(), pool.All{}, pool.Deleted); err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(start); took != time.Second || len(l.Live()) != 0 {
+			t.Errorf("removing %d idle environments took %s and left %d, want the second one removal takes and none", envs, took, len(l.Live()))
+		}
+	})
 }
 
 func TestReleaseWithoutAnOutcome(t *testing.T) {

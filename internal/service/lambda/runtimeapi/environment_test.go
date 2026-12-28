@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/netip"
@@ -314,7 +315,11 @@ func TestOversizedResponseIsResponseSizeTooLarge(t *testing.T) {
 	}
 }
 
-func TestTimeoutReturnsSandboxTimedoutAndRefusesTheLateReply(t *testing.T) {
+// The runtime of a timed-out invocation is about to be killed, and on AWS
+// already was: "Lambda ends the process using a SIGKILL signal"
+// (lambda-api.md 9.7). A refusal would make it log an error of its own, so
+// what it still asks stays unanswered until the environment closes.
+func TestTimeoutReturnsSandboxTimedoutAndLeavesTheRuntimeUnanswered(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		env, sim := openBubbleEnv(t, 0)
 		inv := invocation(150*time.Millisecond, "{}")
@@ -335,13 +340,31 @@ func TestTimeoutReturnsSandboxTimedoutAndRefusesTheLateReply(t *testing.T) {
 		if got := string(r.outcome.Response(inv.RequestID)); got != want {
 			t.Errorf("timeout payload = %s, want %s", got, want)
 		}
-		late := sim.respond(t.Context(), ev.requestID(), `"too late"`)
-		if late.status != http.StatusBadRequest || !strings.Contains(late.body, `"errorType":"InvalidInvocationId"`) {
-			t.Errorf("late /response = %d %s, want 400 InvalidInvocationId", late.status, late.body)
+		answered := make(chan string, 3)
+		for _, path := range []string{"/response", "/error"} {
+			go func() {
+				r, err := sim.send(t.Context(), "/invocation/"+ev.requestID()+path, strings.NewReader(`"too late"`), nil, nil)
+				answered <- fmt.Sprintf("%s: %d %s %v", path, r.status, r.body, err)
+			}()
+		}
+		go func() {
+			next, err := sim.next(t.Context())
+			answered <- fmt.Sprintf("/next: %d %v", next.status, err)
+		}()
+		synctest.Wait()
+		if n := len(answered); n != 0 {
+			t.Errorf("the runtime got %d answers after its timeout, want none; the first is %s", n, <-answered)
 		}
 		var unusable *runtimeapi.UnusableError
 		if _, err := env.Invoke(t.Context(), invocation(time.Minute, "{}")); !errors.As(err, &unusable) || unusable.Reason != runtimeapi.TimedOut {
 			t.Errorf("Invoke after a timeout = %v, want *UnusableError TimedOut (the next invoke must be cold)", err)
+		}
+		if err := env.Close(); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if n := len(answered); n != cap(answered) {
+			t.Errorf("%d of %d requests ended with the environment, want all", n, cap(answered))
 		}
 	})
 }

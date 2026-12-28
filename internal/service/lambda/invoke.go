@@ -90,10 +90,8 @@ const invokeNote = "an alias with weighted routing always runs its primary versi
 //     its batch is cut at; output that arrives between invocations goes
 //     ahead of the next START, or is cut on its own once it reaches a
 //     PutLogEvents request's size or the environment's container stops.
-//     A batch is written in order per stream, as tracked work. What the
-//     container prints once understudy began to end the environment is
-//     dropped (logStream.mute), and output cut between invocations never
-//     creates a log group (logBatch.between).
+//     A batch is written in order per stream, as tracked work. Output cut
+//     between invocations never creates a log group (logBatch.between).
 //   - An image function runs the image its last deployment recorded: by
 //     repository digest, or by image ID for a local build without one.
 //     Resolved images are remembered until a container start fails, so a
@@ -109,7 +107,7 @@ const invokeNote = "an alias with weighted routing always runs its primary versi
 //     with ServiceException until RearmPollers, which the admin API calls
 //     once the reset or load has replaced the state, so no invocation
 //     outlives the state it started in, nor do its log lines: Drain waits
-//     up to logDrainWait for them to be written and withdraws the rest.
+//     for them to be written and withdraws the rest (logScopes.finish).
 //   - A hot-reload directory serves every version of its function; the
 //     admin API's overlays end with a reset of their scope, configured
 //     ones never. UpdateFunctionCode under an overlay records the
@@ -313,8 +311,8 @@ func (x *Execution) Drain(ctx context.Context, scope kernel.ResetScope) error {
 		return err
 	}
 	if !x.logs.finish(ctx, scope) {
-		x.k.Log().LogAttrs(ctx, slog.LevelWarn, "a drain withdrew Lambda function logs CloudWatch Logs had not taken in time, as when a latency fault rule holds the calls; those lines are lost",
-			slog.Duration("waited", logDrainWait))
+		x.k.Log().LogAttrs(ctx, slog.LevelWarn, "a drain withdrew Lambda function logs that were not written in time, as when a latency fault rule holds the CloudWatch Logs calls or the Docker daemon is slow to deliver a container's output; those lines are lost",
+			slog.Duration("waited_for_output", outputDrainWait), slog.Duration("waited_for_writes", logDrainWait))
 	}
 	release := x.k.Gate().Exclusive()
 	x.queues.Reset(func(s aws.Scope) bool { return !scope.Covers(s) })

@@ -10,11 +10,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -453,18 +455,88 @@ def handler(event, context):
 	if _, err := s.k.Settle(t.Context(), time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	background := 0
-	for _, m := range s.logs.messages() {
-		switch {
-		case m == "background work\n":
-			background++
-		case m == "in the handler\n":
-		case !strings.HasPrefix(m, "INIT_START ") && !strings.HasPrefix(m, "START ") && !strings.HasPrefix(m, "END ") && !strings.HasPrefix(m, "REPORT "):
+	printed := s.printed()
+	if !slices.Contains(printed, "background work\n") {
+		t.Error("the line printed after the first invocation was lost")
+	}
+	for _, m := range printed {
+		if m != "background work\n" && m != "in the handler\n" {
 			t.Errorf("the log group holds %q, which neither the function nor Lambda wrote", m)
 		}
 	}
-	if background == 0 {
-		t.Error("the line printed after the first invocation was lost")
+}
+
+// printed is what the log groups hold beyond the lines Lambda writes.
+func (s *dockerStack) printed() []string {
+	return slices.DeleteFunc(s.logs.messages(), func(m string) bool {
+		return strings.HasPrefix(m, "INIT_START ") || strings.HasPrefix(m, "START ") || strings.HasPrefix(m, "END ") || strings.HasPrefix(m, "REPORT ")
+	})
+}
+
+// An invocation that prints more than the daemon delivers within the settle
+// barrier keeps every line when its environment is removed as it ends, and
+// the drain that removes it returns once they are written.
+func TestDockerADrainKeepsAllTheOutputOfARunningInvocation(t *testing.T) {
+	const lines = 20_000
+	s := newDockerStack(t)
+	s.create(t, "py", "python3.13", "app.handler", 60, map[string]string{"app.py": `def handler(event, context):
+    for i in range(event["lines"]):
+        print("line", i)
+    return event["lines"]
+`})
+	done := make(chan *awserr.Error, 1)
+	go func() {
+		_, err := dispatch(t, s, lambdaapi.OpInvoke, &lambdaapi.InvokeInput{FunctionName: "py", Payload: fmt.Appendf(nil, `{"lines": %d}`, lines)})
+		done <- err
+	}()
+	for len(s.containers(t)) == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := s.x.Drain(t.Context(), kernel.ResetScope{}); err != nil {
+		t.Fatal(err)
+	}
+	s.x.RearmPollers()
+	if left := s.containers(t); len(left) != 0 {
+		t.Errorf("%d containers run after the drain, want none", len(left))
+	}
+	printed := s.printed()
+	if err := <-done; err != nil {
+		t.Fatalf("Invoke: %s %s", err.ID.Shape.Name(), err.Message)
+	}
+	for i, m := range printed {
+		if want := fmt.Sprintf("line %d\n", i); m != want {
+			t.Fatalf("message %d is %q, want %q", i, m, want)
+		}
+	}
+	if len(printed) != lines {
+		t.Errorf("%d of %d lines are logged once the drain returned", len(printed), lines)
+	}
+}
+
+// A handler that returns just after its timeout has its runtime post a
+// response nobody takes; AWS killed that runtime at the timeout, so the log
+// group holds no complaint of it.
+func TestDockerATimedOutRuntimeLogsNothingOfItsLateResponse(t *testing.T) {
+	s := newDockerStack(t)
+	s.create(t, "py", "python3.13", "app.handler", 1, map[string]string{"app.py": `import time
+
+
+def handler(event, context):
+    print("in the handler")
+    time.sleep(context.get_remaining_time_in_millis() / 1000)
+    return 1
+`})
+	for range 3 {
+		s.invoke(t, "py", `{}`)
+	}
+	time.Sleep(time.Second)
+	if _, err := s.k.Settle(t.Context(), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range s.printed() {
+		if m != "in the handler\n" {
+			t.Errorf("the log group holds %q, which neither the function nor Lambda wrote", m)
+		}
 	}
 }
 

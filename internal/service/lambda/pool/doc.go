@@ -14,12 +14,11 @@
 // used idle one), and reaped after the idle timeout (default 10 minutes)
 // measured on monotonic wall time, never on the emulator clock. A newer
 // generation of a function drains its older idle environments at once and
-// its busy ones on release. Removal closes the listener before deleting
-// the container (ARCHITECTURE.md 14.2), and announces the end of a container
-// still running before either (Env.BeforeStop), so the service tells the
-// function's output from its runtime losing the listener. Run consumes the
-// launcher's exit stream, so a crashed container fails its invocation and
-// leaves the pool.
+// its busy ones on release. Removal kills the container and closes the
+// listener before deleting the container (ARCHITECTURE.md 14.2), so a
+// runtime never outlives its listener, which it would report in the
+// function's log. Run consumes the launcher's exit stream, so a crashed
+// container fails its invocation and leaves the pool.
 //
 // Decisions the architecture leaves open:
 //

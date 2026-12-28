@@ -2,6 +2,7 @@ package lambda_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sustinbebustin/understudy/internal/api/iamapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
 	"github.com/sustinbebustin/understudy/internal/fault"
@@ -27,9 +29,8 @@ import (
 const lastWords = "[ERROR] [1798321623952] LAMBDA_RUNTIME Failed to get next invocation. No Response from endpoint"
 
 // logsHarness is an execHarness over the real CloudWatch Logs service,
-// whose containers behave as real ones do when they are removed: the
-// runtime prints lastWords once its Runtime API closes, and the output ends
-// with the container.
+// whose runtimes behave as real ones do: one still running when its Runtime
+// API closes prints lastWords.
 type logsHarness struct {
 	*execHarness
 	logs *logs.Service
@@ -39,22 +40,21 @@ func runWithLogs(t *testing.T, handler pooltest.Handler, fn func(h *logsHarness)
 	t.Helper()
 	var svc *logs.Service
 	overReal := func(c *execConfig) {
-		output, ok := c.exec.Logs.(*fakeOutput)
+		containers, ok := c.pool.Launcher.(printingLauncher)
 		if !ok {
-			t.Fatalf("the harness follows containers through a %T, want *fakeOutput", c.exec.Logs)
+			t.Fatalf("the harness starts containers through a %T, want printingLauncher", c.pool.Launcher)
 		}
-		c.pool.Runtime = dyingRuntime{Runtime: c.pool.Runtime, output: output}
-		c.pool.Launcher = removingLauncher{Launcher: c.pool.Launcher, output: output}
+		c.pool.Runtime = dyingRuntime{Runtime: c.pool.Runtime, containers: containers}
 		c.bindLogs = func(k *kerneltest.K) { svc = logs.New(k.Deps(logsapi.Service()), logs.Options{}) }
 	}
 	runExec(t, handler, func(h *execHarness) { fn(&logsHarness{execHarness: h, logs: svc}) }, append([]execOptions{overReal}, opts...)...)
 }
 
-// dyingRuntime opens endpoints whose runtime prints lastWords when they
-// close.
+// dyingRuntime opens endpoints whose runtime, if its container still runs
+// when they close, prints lastWords.
 type dyingRuntime struct {
 	pool.Runtime
-	output *fakeOutput
+	containers printingLauncher
 }
 
 func (r dyingRuntime) Open(ctx context.Context) (pool.Endpoint, error) {
@@ -62,29 +62,25 @@ func (r dyingRuntime) Open(ctx context.Context) (pool.Endpoint, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &dyingEndpoint{Endpoint: e, output: r.output}, nil
+	return &dyingEndpoint{Endpoint: e, containers: r.containers}, nil
 }
 
 type dyingEndpoint struct {
 	pool.Endpoint
-	output *fakeOutput
-	once   sync.Once
+	containers printingLauncher
+	once       sync.Once
 }
 
 func (e *dyingEndpoint) Close() error {
-	e.once.Do(func() { e.output.Print(lastWords) })
+	e.once.Do(func() {
+		started := e.containers.Started()
+		for i := range started {
+			if id := started[i].Container.ID; started[i].Slot.RuntimeAPI == e.Addr() && e.containers.Running(id) {
+				e.containers.output.PrintTo(id, lastWords)
+			}
+		}
+	})
 	return e.Endpoint.Close()
-}
-
-// removingLauncher ends a container's output when it removes it.
-type removingLauncher struct {
-	pool.Launcher
-	output *fakeOutput
-}
-
-func (l removingLauncher) Remove(ctx context.Context, id string) error {
-	defer l.output.EndOf(id)
-	return l.Launcher.Remove(ctx, id)
 }
 
 // groups names the log groups that exist.
@@ -106,6 +102,18 @@ func (h *logsHarness) messages(group string) []string {
 		messages[i] = *out.Events[i].Message
 	}
 	return messages
+}
+
+// count is how many messages of fn's log group are message.
+func (h *logsHarness) count(message string) int {
+	h.Helper()
+	n := 0
+	for _, m := range h.messages("/aws/lambda/fn") {
+		if m == message {
+			n++
+		}
+	}
+	return n
 }
 
 func (h *logsHarness) deleteGroup(group string) {
@@ -132,8 +140,8 @@ func (h *logsHarness) reset() {
 	h.x.RearmPollers()
 }
 
-// holdLogs holds every call of op function logs make for d.
-func (h *logsHarness) holdLogs(op ref.OperationID, d time.Duration) {
+// hold holds every call of op Lambda makes itself for d.
+func (h *logsHarness) hold(op ref.OperationID, d time.Duration) {
 	h.Helper()
 	if _, err := h.Faults.Add(fault.Rule{
 		Match:   fault.Match{Operations: []ref.OperationID{op}, Origin: fault.InternalOnly},
@@ -176,7 +184,7 @@ func TestAResetLeavesNoLogGroupOfARunningInvocation(t *testing.T) {
 				}
 				// Long enough that the batch is still unwritten when the
 				// invocation has ended.
-				h.holdLogs(logsapi.OpPutLogEventsInternal.Descriptor().ID, 100*time.Millisecond)
+				h.hold(logsapi.OpPutLogEventsInternal.Descriptor().ID, 100*time.Millisecond)
 				h.resetDuring(s)
 				h.settle()
 				if got := h.groups(); len(got) != 0 {
@@ -202,7 +210,7 @@ func TestAResetWithdrawsALogDeliveryALatencyRuleHolds(t *testing.T) {
 			s := newScript()
 			runWithLogs(t, s.handle, func(h *logsHarness) {
 				h.createFunction("fn")
-				h.holdLogs(op, time.Hour)
+				h.hold(op, time.Hour)
 				start := time.Now()
 				h.resetDuring(s)
 				if took := time.Since(start); took > 2*time.Second {
@@ -225,7 +233,7 @@ func TestADrainWritesTheLogsOfItsInvocations(t *testing.T) {
 	s := newScript()
 	runWithLogs(t, s.handle, func(h *logsHarness) {
 		h.createFunction("fn")
-		h.holdLogs(logsapi.OpPutLogEventsInternal.Descriptor().ID, 100*time.Millisecond)
+		h.hold(logsapi.OpPutLogEventsInternal.Descriptor().ID, 100*time.Millisecond)
 		s.setDuring(func(runtimeapi.Invocation) { h.output.Print("before the reset") })
 		running := h.invokeInBackground(invokeInput("fn", `{"action":"block"}`))
 		synctest.Wait()
@@ -295,6 +303,103 @@ func TestARetiredEnvironmentsLastWordsAreNotLogged(t *testing.T) {
 			}, tc.opts...)
 		})
 	}
+}
+
+// What an invocation printed is logged however late the Docker daemon
+// delivers it, also when its environment is removed as soon as it ends: no
+// line is taken for the runtime's own.
+func TestLateOutputOfARetiredEnvironmentIsLogged(t *testing.T) {
+	const printed = 50
+	for _, tc := range []struct {
+		name string
+		// payload is the invocation's; during runs once it has printed.
+		payload string
+		during  func(h *logsHarness, s *script)
+	}{
+		{"DeleteFunction", `{"action":"block"}`, func(h *logsHarness, s *script) { h.deleteFunction(); s.unblock() }},
+		{"drain", `{"action":"block"}`, func(h *logsHarness, s *script) {
+			go s.unblock()
+			h.drainAll()
+			// A reset of lambda alone keeps the log groups, and must find the
+			// lines written once its drain returned.
+			if n := h.count("line\n"); n != printed {
+				h.Errorf("%d of %d lines are logged once the drain returned", n, printed)
+			}
+		}},
+		{"function timeout", `{"action":"timeout"}`, func(*logsHarness, *script) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newScript()
+			runWithLogs(t, s.handle, func(h *logsHarness) {
+				h.createFunction("fn")
+				// The next invocation runs in a container already followed.
+				h.invoke(invokeInput("fn", `{}`))
+				h.output.Lag()
+				s.setDuring(func(runtimeapi.Invocation) {
+					for range printed {
+						h.output.Print("line")
+					}
+				})
+				running := h.invokeInBackground(invokeInput("fn", tc.payload))
+				synctest.Wait()
+				tc.during(h, s)
+				h.wait(running)
+				synctest.Wait()
+				h.settle()
+				if n := h.count("line\n"); n != printed {
+					h.Errorf("%d of %d lines are logged, want all", n, printed)
+				}
+				if n := h.count(lastWords + "\n"); n != 0 {
+					h.Error("the runtime's last words are logged")
+				}
+				if live := h.launcher.Live(); len(live) != 0 {
+					h.Errorf("containers %q are left", live)
+				}
+			})
+		})
+	}
+}
+
+// A container Docker does not end when asked to loses its Runtime API all
+// the same; what it prints from then on is not the function's.
+func TestAnEnvironmentThatCannotBeKilledIsMuted(t *testing.T) {
+	runWithLogs(t, pooltest.Echo, func(h *logsHarness) {
+		h.createFunction("fn")
+		h.invoke(invokeInput("fn", `{}`))
+		h.output.Print("background work")
+		synctest.Wait()
+		h.launcher.FailNextKill(errors.New("daemon unavailable"))
+		start := time.Now()
+		h.drainAll()
+		if took := time.Since(start); took != 0 {
+			h.Errorf("the drain waited %s for the output of a container that was not killed", took)
+		}
+		h.settle()
+		if h.count("background work\n") != 1 || h.count(lastWords+"\n") != 0 {
+			h.Errorf("messages = %q, want the function's line and none of the runtime's", h.messages("/aws/lambda/fn"))
+		}
+	})
+}
+
+// An invocation admitted before a drain may start its environment after the
+// drain removed the idle ones; that environment goes before the drain
+// returns.
+func TestADrainRemovesAnEnvironmentStartedWhileItWaits(t *testing.T) {
+	runWithLogs(t, pooltest.Echo, func(h *logsHarness) {
+		h.createFunction("fn")
+		// The invocation reads its role before it leases an environment.
+		h.hold(iamapi.OpResolveRole.Descriptor().ID, time.Second)
+		running := h.invokeInBackground(invokeInput("fn", `{}`))
+		synctest.Wait()
+		if n := len(h.started()); n != 0 {
+			h.Fatalf("%d containers started before the drain, want the invocation held ahead of its lease", n)
+		}
+		h.drainAll()
+		h.wait(running)
+		if n, live := len(h.started()), h.launcher.Live(); n != 1 || len(live) != 0 {
+			h.Errorf("%d containers started and %q are left after the drain, want one and none", n, live)
+		}
+	})
 }
 
 // Once a client has deleted a function and its log group, in either order,

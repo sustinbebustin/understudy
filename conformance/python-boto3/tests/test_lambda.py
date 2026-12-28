@@ -485,6 +485,8 @@ def test_a_replaced_environment_logs_nothing_of_its_runtime(
 def test_the_log_group_of_a_deleted_function_stays_deleted(
     lambda_: Any, logs: Any, admin: Admin, make_function: Callable[..., dict[str, Any]]
 ) -> None:
+    """Removing a deleted function's environments must not write to its log group.
+    That nothing does so later, at the idle timeout, is a unit test's to show."""
     name = make_function()["FunctionName"]
     group = f"/aws/lambda/{name}"
     invoke_json(lambda_, name, {})

@@ -4,7 +4,7 @@
 //
 // FakeLauncher starts nothing: it records specs, hands out container IDs
 // and Linux bridge addresses, reports the exits a test scripts with Crash,
-// and fails the Start or Remove calls a test queues. FakeRuntime opens
+// and fails the Start, Kill or Remove calls a test queues. FakeRuntime opens
 // endpoints whose
 // invocations a test handler answers; a Terminate fails the in-flight and
 // every later invocation with the exit's outcome, as the real Runtime API
@@ -36,7 +36,9 @@ type FakeLauncher struct {
 	mu         sync.Mutex
 	started    []Started
 	live       map[string]bool
+	killed     map[string]bool
 	failNext   []error
+	failKill   []error
 	failRemove []error
 	exits      chan launcher.Exit
 	watching   bool
@@ -46,7 +48,7 @@ var _ pool.Launcher = (*FakeLauncher)(nil)
 
 // NewFakeLauncher returns a launcher with no containers.
 func NewFakeLauncher() *FakeLauncher {
-	return &FakeLauncher{live: map[string]bool{}, exits: make(chan launcher.Exit, exitQueue)}
+	return &FakeLauncher{live: map[string]bool{}, killed: map[string]bool{}, exits: make(chan launcher.Exit, exitQueue)}
 }
 
 // Start records the call and returns a new container, or the error queued
@@ -76,6 +78,36 @@ func fakeAddr(n int) netip.Addr {
 	return netip.AddrFrom4([4]byte{172, 17, byte(n / 254), byte(n%254 + 1)}) //nolint:gosec // tests start far fewer than 65000 containers
 }
 
+// Kill ends the container's processes and keeps the container, as with the
+// real launcher; killing one that does not run is not an error. A failure
+// queued by FailNextKill leaves it running and returns that error.
+func (f *FakeLauncher) Kill(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.failKill) > 0 {
+		err := f.failKill[0]
+		f.failKill = f.failKill[1:]
+		return err
+	}
+	f.killed[id] = true
+	return nil
+}
+
+// Running reports whether the container's processes run: it was started
+// and neither killed, removed nor crashed.
+func (f *FakeLauncher) Running(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.runningLocked(id)
+}
+
+// FailNextKill makes the next Kill fail with err.
+func (f *FakeLauncher) FailNextKill(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failKill = append(f.failKill, err)
+}
+
 // Remove deletes the container; removing an unknown one is not an error,
 // as with the real launcher. A failure queued by FailNextRemove leaves the
 // container live and returns that error.
@@ -95,12 +127,12 @@ func (f *FakeLauncher) Remove(_ context.Context, id string) error {
 // the Max Memory Used of AWS's recorded REPORT line (lambda-api.md 9.7).
 const FakeMemoryUsed = 36 << 20
 
-// MemoryUsed reports FakeMemoryUsed for a live container and fails for any
-// other, as the daemon has no statistics of a removed one.
+// MemoryUsed reports FakeMemoryUsed for a running container and fails for
+// any other, as the daemon has no statistics of one without processes.
 func (f *FakeLauncher) MemoryUsed(_ context.Context, id string) (uint64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.live[id] {
+	if !f.runningLocked(id) {
 		return 0, fmt.Errorf("pooltest: no container %s runs", id)
 	}
 	return FakeMemoryUsed, nil
@@ -194,6 +226,9 @@ func (f *FakeLauncher) Live() []string {
 	slices.Sort(ids)
 	return ids
 }
+
+// runningLocked is Running. Callers hold f.mu.
+func (f *FakeLauncher) runningLocked(id string) bool { return f.live[id] && !f.killed[id] }
 
 // Handler answers one invocation for a FakeRuntime.
 type Handler func(ctx context.Context, inv runtimeapi.Invocation) (runtimeapi.Outcome, error)

@@ -85,8 +85,8 @@ type logStream struct {
 	mu           sync.Mutex
 	pending      []string
 	pendingBytes int
-	// muted is set once understudy ends the environment: its output is no
-	// longer the function's.
+	// muted is set by mute: the container's output is no longer the
+	// function's.
 	muted bool
 	// current is the call the open invocation's output is written on
 	// behalf of, from its begin until it ends; nil between invocations.
@@ -151,16 +151,22 @@ func (x *Execution) openStream(env *pool.Env, t *target, group string) *logStrea
 		clock: x.k.Clock(),
 		logs:  x.logs.of(t.ref.scope),
 	}
-	env.BeforeStop(func() {
-		if s.mute() {
-			x.startDelivery(s)
-		}
-	})
 	if x.logSrc == nil {
 		return s
 	}
+	s.logs.output.begin()
+	ended := sync.OnceFunc(s.logs.output.end)
+	env.OnKillFailure(func() {
+		if s.mute() {
+			x.startDelivery(s)
+		}
+		ended()
+	})
 	id := env.Container().ID
-	x.wg.Go(func() { x.follow(s, id) })
+	x.wg.Go(func() {
+		defer ended()
+		x.follow(s, id)
+	})
 	return s
 }
 
@@ -228,11 +234,12 @@ func (s *logStream) add(message string) bool {
 	return s.queueLocked(logBatch{parent: on, messages: s.takeLocked(), between: s.current == nil})
 }
 
-// mute drops the output that arrives from now on, once understudy begins
-// to end the environment: its idle runtime then loses its Runtime API and
-// prints that it did, which on AWS, where it is frozen and then killed, it
-// never does (lambda-api.md 9.7). What an invocation printed has arrived by
-// its settle barrier; what the container printed since is cut here.
+// mute drops the output that arrives from now on, once understudy ends the
+// environment but could not kill its container: the runtime then loses its
+// Runtime API and prints that it did, which on AWS, where it is frozen and
+// then killed, it never does (lambda-api.md 9.7). What the container printed
+// since the last invocation is cut here. The output of a killed container
+// is all the function's, and is read to its end however late it arrives.
 func (s *logStream) mute() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -351,9 +358,9 @@ func (x *Execution) settleLogs() {
 // startDelivery writes the stream's queued batches in order, as tracked
 // work, until the queue is empty.
 func (x *Execution) startDelivery(s *logStream) {
-	s.logs.begin()
+	s.logs.writing.begin()
 	x.k.Go(kernel.DeliveryAttempt, func(ctx context.Context) {
-		defer s.logs.end()
+		defer s.logs.writing.end()
 		for {
 			s.mu.Lock()
 			if len(s.queue) == 0 {
@@ -423,6 +430,11 @@ func (x *Execution) put(ctx context.Context, s *logStream, on *onBehalf, events 
 // latency fault rule holds the CloudWatch Logs calls.
 const logDrainWait = time.Second
 
+// outputDrainWait bounds how long a drain waits for the rest of the output
+// of the containers it killed. It ends with the container, in milliseconds
+// unless the Docker daemon is overloaded or stuck.
+const outputDrainWait = 10 * time.Second
+
 // logScopes holds the log delivery of each scope into its current state.
 type logScopes struct {
 	mu sync.Mutex
@@ -445,14 +457,13 @@ func (l *logScopes) of(scope aws.Scope) *scopeLogs {
 }
 
 // finish ends the delivery into the state of the scopes rs covers, before a
-// reset or snapshot load replaces it: it waits until what is queued is
-// written, while ctx lasts and logDrainWait at most, and withdraws the
-// rest, reporting whether all of it was written. The caller has ended every
+// reset or snapshot load replaces it: it waits, while ctx lasts, for the
+// containers' output to end, outputDrainWait at most, and for what is
+// queued to be written, logDrainWait at most, and withdraws the rest,
+// reporting whether all of it was written. The caller has ended every
 // environment of those scopes and lets none start until the state is
 // replaced; a stream opened then delivers into the new one.
 func (l *logScopes) finish(ctx context.Context, rs kernel.ResetScope) (written bool) {
-	ctx, cancel := context.WithTimeout(ctx, logDrainWait)
-	defer cancel()
 	l.mu.Lock()
 	ending := map[aws.Scope]*scopeLogs{}
 	for scope, s := range l.m {
@@ -462,8 +473,15 @@ func (l *logScopes) finish(ctx context.Context, rs kernel.ResetScope) (written b
 	}
 	l.mu.Unlock()
 	written = true
+	outputCtx, cancel := context.WithTimeout(ctx, outputDrainWait)
+	defer cancel()
+	for _, s := range ending {
+		written = s.output.wait(outputCtx) && written
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, logDrainWait)
+	defer cancel()
 	for scope, s := range ending {
-		written = s.wait(ctx) && written
+		written = s.writing.wait(writeCtx) && written
 		s.replaced.Store(true)
 		l.mu.Lock()
 		delete(l.m, scope)
@@ -479,15 +497,14 @@ type scopeLogs struct {
 	// makes asks it as its Target.Withdrawn, under the gate, so none
 	// writes into the state that follows.
 	replaced atomic.Bool
+	// output counts the streams whose container's output has not ended,
+	// writing those whose queue is being written.
+	output, writing tally
 
 	mu sync.Mutex
 	// groups are the log groups delivery created or found, so a cold start
 	// creates only its stream.
 	groups map[string]bool
-	// delivering counts the streams being written; idle closes when it
-	// falls to zero.
-	delivering int
-	idle       chan struct{}
 }
 
 func (l *scopeLogs) known(group string) bool {
@@ -508,36 +525,44 @@ func (l *scopeLogs) forget(group string) {
 	delete(l.groups, group)
 }
 
-// begin counts one more stream being written, until end.
-func (l *scopeLogs) begin() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.delivering == 0 {
-		l.idle = make(chan struct{})
-	}
-	l.delivering++
+// tally counts what is going on, so a drain can wait for it to end with a
+// deadline.
+type tally struct {
+	mu sync.Mutex
+	n  int
+	// zero closes when n falls to zero.
+	zero chan struct{}
 }
 
-func (l *scopeLogs) end() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.delivering--
-	if l.delivering == 0 {
-		close(l.idle)
+// begin counts one more, until end.
+func (t *tally) begin() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.n == 0 {
+		t.zero = make(chan struct{})
+	}
+	t.n++
+}
+
+func (t *tally) end() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.n--
+	if t.n == 0 {
+		close(t.zero)
 	}
 }
 
-// wait returns true once no stream is being written, false if ctx ends
-// first.
-func (l *scopeLogs) wait(ctx context.Context) bool {
-	l.mu.Lock()
-	idle, busy := l.idle, l.delivering > 0
-	l.mu.Unlock()
+// wait returns true once the count is zero, false if ctx ends first.
+func (t *tally) wait(ctx context.Context) bool {
+	t.mu.Lock()
+	zero, busy := t.zero, t.n > 0
+	t.mu.Unlock()
 	if !busy {
 		return true
 	}
 	select {
-	case <-idle:
+	case <-zero:
 		return true
 	case <-ctx.Done():
 		return false
