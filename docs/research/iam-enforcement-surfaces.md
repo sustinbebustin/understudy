@@ -446,6 +446,10 @@ The table and the API reference disagree on S3 `GetObjectAttributes`. The SAR ro
 
 The operations table is a union. The S3 permissions page states the conditions: `GetObject` needs `s3:GetObjectVersion` instead of `s3:GetObject` when `versionId` is given ("The `s3:GetObject` permission is not required in this scenario", [GetObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html)); `DeleteObject` likewise with `s3:DeleteObjectVersion`; `PutObject` needs `s3:PutObjectAcl` only with an ACL, `s3:PutObjectTagging` only with tags, `s3:PutObjectRetention`/`s3:PutObjectLegalHold` only with Object Lock settings, `kms:GenerateDataKey` only with a customer managed key; `CreateBucket` needs `s3:PutBucketAcl` only with an ACL, `s3:PutBucketObjectLockConfiguration` and `s3:PutBucketVersioning` only with Object Lock, `s3:PutBucketOwnershipControls` only with an ownership setting; `GetObject` needs `s3:GetObjectTagging` only "if you want to get the tag-set of an object" ([S3 required permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html), aws-doc). By the same reading, tag actions on Create* operations apply only when tags are sent, and `iam:PassRole` only when a role is passed (inferred; the SAR does not state conditions).
 
+Added 2026-12-28: what a caller without `iam:PassRole` is answered. That the action is required is documented for every operation of 10.2 that lists it: "To pass a role (and its permissions) to an AWS service, a user must have permissions to pass the role to the service" ([PassRole](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html), aws-doc); "iam:PassRole - EventBridge requires this permission to pass an invocation role to EventBridge to invoke the target of a rule" ([EventBridge identity-based policies](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-use-identity-based.html), aws-doc); S3 `PutBucketReplication`: "To perform this operation, the user or role performing the action must have the iam:PassRole permission" (the Smithy model's documentation, aws-doc). The refusal itself is recorded for Lambda alone: 403 `AccessDeniedException` in the grammar of 4.1 naming `iam:PassRole on resource: <role arn>`, before the role's trust is checked (IAM-ENF-26, recorded 2026-11-03). understudy's Step Functions and Scheduler ask for the pass the same way (stepfunctions-api.md 9.5, scheduler.md 9). For EventBridge `PutRule` and `PutTargets`, SNS `CreateTopic`, `SetTopicAttributes`, `Subscribe` and `SetSubscriptionAttributes`, and S3 `PutBucketReplication`, no source gives the status, the code, the text, the place of the check among validation and the not-found answer, or whether `PutTargets` refuses the call or fails the entry. understudy asks at step 8 (12.1) and answers each service's own denial identity (12.3) with IAM's text for its own action, as S3 relays KMS's (3.2, IAM-ENF-28): EventBridge 400 `AccessDeniedException` for the whole call, SNS 403 `AuthorizationError` with the action written `iam:PassRole`, S3 403 `AccessDenied` with the resource unquoted, after a missing bucket's `NoSuchBucket` (5.3). All of it is inferred, under the switches `events.passrole.denied`, `sns.passrole.denied` and `s3.passrole.denied` (12.8), until IAM-ENF-45 (13.39). Two more points are inferred with it. The key: the operations tables of 10.2 list `iam:PassedToService` on an operation's `iam:PassRole` row and on no other, so understudy supplies it to the `iam:PassRole` pairs alone and evaluates the call's own action without it: a Deny of `events:PutTargets` conditioned on the key never applies (round `keyed` of IAM-ENF-45). The resource: none of the seven calls validates its role member, so a value that is an IAM ARN but names no role, such as `arn:aws:iam::<account>:user/bob`, is asked as the pass of that ARN; whether AWS answers it a validation error first is unrecorded (step `rule-not-a-role`).
+
+Not asked: API Gateway. The REST API's `PutIntegration` (`credentials`) and the HTTP API's `CreateIntegration` and `UpdateIntegration` (`CredentialsArn`) list `iam:PassRole` too (`third_party/aws-service-reference/actions.json`); understudy neither asks nor records it there, since an integration with credentials answers 501 when it is invoked, and says so in the three coverage notes and in `docs/guide/policy.md`. The reference lists it for the REST API's `UpdateIntegration` as well, which passes no role in understudy: `/credentials` is not among its patch paths (apigateway-rest.md 3.8). `CreateApi` and `UpdateApi` list it for quick create's `CredentialsArn`, which answers NotImplemented. Every other operation the reference lists `iam:PassRole` for is unbound, or asks it: Lambda `CreateFunction` and `UpdateFunctionConfiguration`, Step Functions `CreateStateMachine` and `UpdateStateMachine`, Scheduler `CreateSchedule` and `UpdateSchedule`, and IAM `AddRoleToInstanceProfile`.
+
 ### 10.5 Resources that depend on the input: DynamoDB secondary indexes
 
 Sources retrieved 2026-12-26. The SAR's DynamoDB page defines a resource type `index`, `arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}/index/${IndexName}`, beside `table`, and lists it for six actions: `Query` ("use the primary key of a table or a secondary index to directly access items from that table or index"), `Scan` ("accessing every item in a table or a secondary index"), `DescribeContributorInsights` ("for a given table or global secondary index"), `UpdateContributorInsights`, `PartiQLSelect` and `SearchVectors` ([SAR DynamoDB](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazondynamodb.html), aws-doc). Its "Resource types (\*required)" column marks `table*` as required and lists `index` without the mark for the first five; only `SearchVectors` has `index*`. The mark does not say which ARN a call is evaluated on: `Query` carries `table*` too, and its documented policy names no table. So the page shows that the index is a resource of these actions, not that the index replaces the table. The vendored Service Reference (`third_party/aws-service-reference/actions.json`) keeps no resource types, so it shows none of this.
@@ -660,6 +664,9 @@ Leave unbound (501): EventBridge `PutPermission`/`RemovePermission`, Logs `PutRe
 | `lambda.esm.create-denied-text` | `The function execution role does not have permissions to call ReceiveMessage on SQS` | aws-recorded (IAM-ENF-24, recorded 2026-11-03) | 4.3, 8.6 | IAM-ENF-24 |
 | `lambda.esm.permission-loss` | `stay-enabled` (polls fail, nothing invoked, fields unchanged) | inferred; the fields stayed unchanged, whether polls fail is unsettled (IAM-ENF-25, recorded 2026-11-03) | 8.6 | IAM-ENF-25 |
 | `lambda.passrole.denied` | `AccessDeniedException` 403, grammar with `iam:PassRole on resource: <role arn>` | aws-recorded (IAM-ENF-26, recorded 2026-11-03) | 7.4 | IAM-ENF-26 |
+| `events.passrole.denied` | `AccessDeniedException 400 for the whole call, before the rule is looked up`: `PutRule` and `PutTargets` with a `RoleArn`, the grammar of 4.1 with `iam:PassRole on resource: <role arn>` (added 2026-12-28) | inferred; the requirement is aws-doc | 10.4 | IAM-ENF-45, not recorded |
+| `sns.passrole.denied` | `AuthorizationError 403 with iam:PassRole as IAM spells it, before the topic is looked up`: `CreateTopic`, `SetTopicAttributes`, `Subscribe` and `SetSubscriptionAttributes` passing a role (added 2026-12-28) | inferred; the requirement is aws-doc | 10.4 | IAM-ENF-45, not recorded |
+| `s3.passrole.denied` | `AccessDenied 403 with IAM's text, the resource unquoted, after NoSuchBucket`: `PutBucketReplication` (added 2026-12-28) | inferred; the requirement is aws-doc | 10.4 | IAM-ENF-45, not recorded |
 | `lambda.destination.denied-text` | `The function execution role does not have permissions to call <SendMessage\|Publish\|InvokeFunction\|PutEvents> on <arn>` | aws-recorded for Publish and SendMessage (IAM-ENF-27, recorded 2026-11-03); not implemented | 8.5 | IAM-ENF-27 |
 | `s3.sse-kms.denied` | `AccessDenied` 403 with the KMS grammar naming the key ARN | aws-recorded (IAM-ENF-28, recorded 2026-11-03) | 8.7 | IAM-ENF-28 |
 | `sqs.sse-kms.denied-text` | grammar naming the KMS action and the key ARN, then ` (Service: AWSKMS; Status Code: 400; Error Code: AccessDeniedException; Request ID: <uuid>; Proxy: null)` | aws-recorded (IAM-ENF-29, recorded 2026-11-03) | 3.2 | IAM-ENF-29 |
@@ -692,7 +699,7 @@ Leave unbound (501): EventBridge `PutPermission`/`RemovePermission`, Logs `PutRe
 
 ## 13. Recording queue
 
-Run in the recording-kit shell (`docs/recording-kit.md` sections 1-2: `$P`, `$R`, `$A`, `$Q`, `$REC`, `rec`, `recurl`, `$E`). Agents never run these. On a free-plan project, an `explicit deny in a service control policy` answer is the guardrail, not the service: note it as `n/a (free-plan SCP)`. The helpers need `jq` and GNU `date` (on macOS, `date -u -v-15M +%FT%TZ` for `date -u -d '-15 min' +%FT%TZ`). Run 13.1, the cases and the 13.2 teardown in a kit shell of its own: 13.1 sets `B`, `K` and `KA`, and 13.36 sets `G`, which other queues set to other values (recording-kit.md 2); a queue run inside this one's lifetime would have 13.2 schedule its key for deletion and leak this one's. Every case below names its expected cost and time; together they cost under USD 0.50 (one KMS key for its 7-day pending window, about USD 0.25, and fractions of a cent of requests) and take about 4 hours (IAM-ENF-22 and IAM-ENF-25 grew by an hour when amended on 2026-11-11). IAM-ENF-43, added 2026-12-26, adds a second KMS key, about USD 0.25, and 20 minutes.
+Run in the recording-kit shell (`docs/recording-kit.md` sections 1-2: `$P`, `$R`, `$A`, `$Q`, `$REC`, `rec`, `recurl`, `$E`). Agents never run these. On a free-plan project, an `explicit deny in a service control policy` answer is the guardrail, not the service: note it as `n/a (free-plan SCP)`. The helpers need `jq` and GNU `date` (on macOS, `date -u -v-15M +%FT%TZ` for `date -u -d '-15 min' +%FT%TZ`). Run 13.1, the cases and the 13.2 teardown in a kit shell of its own: 13.1 sets `B`, `K` and `KA`, and 13.36 sets `G`, which other queues set to other values (recording-kit.md 2); a queue run inside this one's lifetime would have 13.2 schedule its key for deletion and leak this one's. Every case below names its expected cost and time; together they cost under USD 0.50 (one KMS key for its 7-day pending window, about USD 0.25, and fractions of a cent of requests) and take about 4 hours (IAM-ENF-22 and IAM-ENF-25 grew by an hour when amended on 2026-11-11). IAM-ENF-43, added 2026-12-26, adds a second KMS key, about USD 0.25, and 20 minutes. IAM-ENF-45, added 2026-12-28, is free and adds 25 minutes.
 
 ### 13.1 Shared setup
 
@@ -1628,4 +1635,96 @@ for role in index table deny; do
   aws iam delete-role-policy --role-name "$P-enf-ix-$role" --policy-name ix
   aws iam delete-role --role-name "$P-enf-ix-$role"
 done
+```
+
+### 13.39 IAM-ENF-45. Passing a role to EventBridge, SNS and S3 without iam:PassRole
+
+Not recorded. Settles `events.passrole.denied`, `sns.passrole.denied` and `s3.passrole.denied` (10.4): the status, code and text each service answers a caller who may make the call but not pass the role; whether the check comes before validation and before the rule, bus, topic or bucket is looked up; whether `PutTargets` refuses the call or fails the entry; and that the pass carries the `iam:PassedToService` of 10.2. Role `$P-enf-passer` may make the seven calls on any resource. It runs them three times: with no `iam:PassRole` (`none`), with `iam:PassRole` on the passed role conditioned on `iam:PassedToService` `lambda.amazonaws.com` (`wrong`), and conditioned on the three services' own principals (`right`), which is the statement `understudy iam policy` writes. A last round, `keyed`, makes one `PutTargets` under a Deny of `events:PutTargets` conditioned on the key, to learn whether the call's own action carries it.
+
+```sh
+PR="arn:aws:iam::$A:role/$P-enf-passed"
+aws iam create-role --role-name "$P-enf-passed" --assume-role-policy-document \
+  '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":["events.amazonaws.com","sns.amazonaws.com","s3.amazonaws.com"]},"Action":"sts:AssumeRole"}]}'
+aws iam create-role --role-name "$P-enf-passer" --assume-role-policy-document "$TRUST_ACCT"
+CALLS='["events:PutRule","events:PutTargets","sns:CreateTopic","sns:SetTopicAttributes","sns:Subscribe","sns:SetSubscriptionAttributes","s3:PutReplicationConfiguration"]'
+passpol() {  # passpol [iam:PassedToService values JSON]: allow the calls, and the pass to those services
+  jq -nc --argjson a "$CALLS" --arg r "$PR" --argjson to "${1:-null}" '{Version:"2012-10-17",Statement:([{Effect:"Allow",Action:$a,Resource:"*"}] +
+    if $to == null then [] else [{Effect:"Allow",Action:"iam:PassRole",Resource:$r,Condition:{StringEquals:{"iam:PassedToService":$to}}}] end)}'
+}
+aws events create-event-bus --name "$P-enf-pb"; PB="arn:aws:events:$R:$A:event-bus/$P-enf-pb"
+RS="$P-enf-rs"; RU="$P-enf-ru"; RD="$P-enf-rd"   # replication source, an unversioned source, destination
+for b in "$RS" "$RU" "$RD"; do
+  if [ "$R" = us-east-1 ]; then aws s3api create-bucket --bucket "$b"; else aws s3api create-bucket --bucket "$b" --create-bucket-configuration "LocationConstraint=$R"; fi
+done
+for b in "$RS" "$RD"; do aws s3api put-bucket-versioning --bucket "$b" --versioning-configuration Status=Enabled; done
+PS=$(aws sns create-topic --name "$P-enf-ps" --query TopicArn --output text)   # a topic of the case's own: its teardown deletes it
+SUB=$(aws sns subscribe --topic-arn "$PS" --protocol sqs --notification-endpoint "$EQA" --query SubscriptionArn --output text)
+REPL=$(jq -nc --arg r "$PR" --arg d "arn:aws:s3:::$RD" \
+  '{Role:$r,Rules:[{ID:"r",Status:"Enabled",Priority:1,Filter:{},DeleteMarkerReplication:{Status:"Disabled"},Destination:{Bucket:$d}}]}')
+PAT="{\"source\":[\"$P.enf\"]}"
+passrole_steps() {  # passrole_steps <label>: the role-passing calls as the enf_assume session
+  local l=$1
+  rec IAM-ENF/45-$l-rule as_role events put-rule --name "$P-enf-pr" --event-pattern "$PAT" --role-arn "$PR"
+  rec IAM-ENF/45-$l-rule-missing-bus as_role events put-rule --name "$P-enf-pr" --event-bus-name "$P-enf-nope" --event-pattern "$PAT" --role-arn "$PR"
+  rec IAM-ENF/45-$l-rule-invalid as_role events put-rule --name "$P-enf-pr" --event-pattern 'not json' --role-arn "$PR"
+  rec IAM-ENF/45-$l-rule-no-role as_role events put-rule --name "$P-enf-pn" --event-pattern "$PAT"
+  rec IAM-ENF/45-$l-rule-not-a-role as_role events put-rule --name "$P-enf-pu" --event-pattern "$PAT" --role-arn "arn:aws:iam::$A:user/$P-enf-nobody"
+  rec IAM-ENF/45-$l-targets as_role events put-targets --rule "$P-enf-r" --targets "Id=pb,Arn=$PB,RoleArn=$PR"
+  rec IAM-ENF/45-$l-targets-mixed as_role events put-targets --rule "$P-enf-r" --targets "Id=pm,Arn=$PB,RoleArn=$PR" "Id=pq,Arn=$EQA"
+  rec IAM-ENF/45-$l-targets-missing-rule as_role events put-targets --rule "$P-enf-nope" --targets "Id=pb,Arn=$PB,RoleArn=$PR"
+  rec IAM-ENF/45-$l-targets-stored aws events list-targets-by-rule --rule "$P-enf-r"
+  rec IAM-ENF/45-$l-topic as_role sns create-topic --name "$P-enf-pt" --attributes "SQSSuccessFeedbackRoleArn=$PR"
+  rec IAM-ENF/45-$l-topic-no-role as_role sns create-topic --name "$P-enf-pn"
+  rec IAM-ENF/45-$l-topic-attr as_role sns set-topic-attributes --topic-arn "$PS" --attribute-name SQSFailureFeedbackRoleArn --attribute-value "$PR"
+  rec IAM-ENF/45-$l-topic-attr-missing as_role sns set-topic-attributes --topic-arn "arn:aws:sns:$R:$A:$P-enf-nope" \
+    --attribute-name SQSFailureFeedbackRoleArn --attribute-value "$PR"
+  rec IAM-ENF/45-$l-subscribe-sqs as_role sns subscribe --topic-arn "$PS" --protocol sqs --notification-endpoint "$DLQA" \
+    --attributes "SubscriptionRoleArn=$PR"
+  rec IAM-ENF/45-$l-subscribe-firehose as_role sns subscribe --topic-arn "$PS" --protocol firehose \
+    --notification-endpoint "arn:aws:firehose:$R:$A:deliverystream/$P-enf-nope" --attributes "SubscriptionRoleArn=$PR"
+  rec IAM-ENF/45-$l-subscription-attr as_role sns set-subscription-attributes --subscription-arn "$SUB" \
+    --attribute-name SubscriptionRoleArn --attribute-value "$PR"
+  rec IAM-ENF/45-$l-replication as_role s3api put-bucket-replication --bucket "$RS" --replication-configuration "$REPL"
+  rec IAM-ENF/45-$l-replication-unversioned as_role s3api put-bucket-replication --bucket "$RU" --replication-configuration "$REPL"
+  rec IAM-ENF/45-$l-replication-missing-bucket as_role s3api put-bucket-replication --bucket "$P-enf-nope" --replication-configuration "$REPL"
+}
+enf_assume "$P-enf-passer"
+aws iam put-role-policy --role-name "$P-enf-passer" --policy-name calls --policy-document "$(passpol)"
+sleep 15; passrole_steps none
+aws iam put-role-policy --role-name "$P-enf-passer" --policy-name calls --policy-document "$(passpol '"lambda.amazonaws.com"')"
+sleep 15; passrole_steps wrong
+aws iam put-role-policy --role-name "$P-enf-passer" --policy-name calls \
+  --policy-document "$(passpol '["events.amazonaws.com","sns.amazonaws.com","s3.amazonaws.com"]')"
+sleep 15; passrole_steps right
+# keyed: the calls and the pass allowed, and events:PutTargets denied when the request carries iam:PassedToService
+aws iam put-role-policy --role-name "$P-enf-passer" --policy-name calls --policy-document "$(passpol '"events.amazonaws.com"' | jq -c \
+  '.Statement += [{Effect:"Deny",Action:"events:PutTargets",Resource:"*",Condition:{StringEquals:{"iam:PassedToService":"events.amazonaws.com"}}}]')"
+sleep 15; rec IAM-ENF/45-keyed-targets as_role events put-targets --rule "$P-enf-r" --targets "Id=pk,Arn=$PB,RoleArn=$PR"
+enf_assume "$P-enf-none"
+```
+
+`notes.md` records, per round and step, `allowed` or the status, the code and the full message. understudy expects, in rounds `none` and `wrong` alike:
+
+- `rule`, `rule-missing-bus`, `targets`, `targets-mixed` and `targets-missing-rule`: 400 `AccessDeniedException`, `User: <session arn> is not authorized to perform: iam:PassRole on resource: $PR because no identity-based policy allows the iam:PassRole action`. `targets-stored` lists none of `pb`, `pm` and `pq`: a refused `PutTargets` stores nothing and reports no failed entry.
+- `rule-invalid`: `InvalidEventPatternException`, validation first. `rule-no-role` and `topic-no-role`: allowed.
+- `rule-not-a-role`: the same 400 `AccessDeniedException`, naming `iam:PassRole on resource: arn:aws:iam::$A:user/$P-enf-nobody`. A validation error there means AWS checks the member's form before the pass.
+- `topic`, `topic-attr`, `topic-attr-missing`, `subscribe-sqs`, `subscribe-firehose` and `subscription-attr`: 403 `AuthorizationError` with the same text.
+- `replication` and `replication-unversioned`: 403 `AccessDenied` with the same text, the resource unquoted. `replication-missing-bucket`: `NoSuchBucket`.
+
+In round `right` understudy allows every step whose resource exists, which settles the `iam:PassedToService` values: a step denied there carries another value, or none. Its own answers there: `rule-missing-bus` and `targets-missing-rule` `ResourceNotFoundException`, `topic-attr-missing` `NotFound`, `replication-unversioned` `InvalidRequest`, `subscribe-firehose` `NotImplemented`, since understudy delivers to no Firehose stream. understudy stores a `SubscriptionRoleArn` on any protocol; `subscribe-sqs` and `subscription-attr` record whether AWS refuses it on an `sqs` subscription before or after it asks about the pass.
+
+In round `keyed` understudy allows `keyed-targets`: `events:PutTargets` is evaluated without `iam:PassedToService`, so the Deny does not apply. An `AccessDeniedException` naming `events:PutTargets` with an explicit deny there means AWS sends the key with the call's own action too.
+
+A step that answers a validation or not-found error in round `none` where understudy expects the denial places AWS's check later than step 8; `targets-mixed` answering 200 with one `FailedEntries` element is the per-entry refusal.
+
+Cost: free, 25 minutes. Teardown:
+
+```sh
+aws events remove-targets --rule "$P-enf-r" --ids pb pm pq pk 2>/dev/null
+for r in pr pn pu; do aws events delete-rule --name "$P-enf-$r"; done; aws events delete-event-bus --name "$P-enf-pb"
+for t in ps pt pn; do aws sns delete-topic --topic-arn "arn:aws:sns:$R:$A:$P-enf-$t"; done   # a deleted topic's subscriptions go with it
+aws s3api delete-bucket-replication --bucket "$RS"
+for b in "$RS" "$RU" "$RD"; do aws s3api delete-bucket --bucket "$b"; done
+aws iam delete-role-policy --role-name "$P-enf-passer" --policy-name calls
+aws iam delete-role --role-name "$P-enf-passer"; aws iam delete-role --role-name "$P-enf-passed"
 ```

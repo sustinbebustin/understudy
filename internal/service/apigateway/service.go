@@ -102,6 +102,11 @@ const (
 		"requestParameters, cacheNamespace and cacheKeyParameters are stored without effect; " +
 		"a boolean requestParameters value answers SerializationException with understudy's decode text, not AWS's recorded one; " +
 		"the texts for a timeout out of range, an unknown passthroughBehavior and a patch value of the wrong type are inferred; " + emptyRequestTemplate
+	// integrationPassRoleNote is PutIntegration's alone: /credentials is
+	// no patch path of UpdateIntegration (apigateway-rest.md 3.8), so only
+	// PutIntegration can pass a role (iam-enforcement-surfaces.md 10.4).
+	integrationPassRoleNote = "the caller's iam:PassRole on a credentials role is not asked under any iam.enforce mode and the role is not in the access record, " +
+		"where AWS lists iam:PassRole for the call"
 	getIntegrationNote      = emptyRequestTemplate + "; " + emptyResponseTemplate
 	integrationResponseNote = "selectionPattern runs as Go RE2; a Java-only construct (lookaround, backreference, possessive quantifier) answers 501 at invoke naming the pattern; " +
 		"only static responseParameters and literal templates run, anything else answers 501; " +
@@ -201,7 +206,7 @@ func New(d kernel.ServiceDeps, o Options) *Service {
 		kernel.WithResources(resourceAt(func(in *apigatewayapi.DeleteMethodResponseInput) string {
 			return methodPath(in.RestApiId, in.ResourceId, in.HttpMethod) + "/responses/" + in.StatusCode
 		})))
-	b.PutIntegration(s.putIntegration, partial(integrationNote),
+	b.PutIntegration(s.putIntegration, partial(integrationNote+"; "+integrationPassRoleNote),
 		kernel.WithResources(resourceAt(func(in *apigatewayapi.PutIntegrationInput) string {
 			return methodPath(in.RestApiId, in.ResourceId, in.HttpMethod) + "/integration"
 		})))

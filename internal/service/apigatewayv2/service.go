@@ -69,6 +69,7 @@ const (
 	integrationNote = "Lambda AWS_PROXY with payload 1.0 and 2.0 runs; " +
 		"integration subtypes, HTTP_PROXY and VPC_LINK connections are stored and a request that reaches them answers 501; " +
 		"a Lambda integration with credentialsArn, requestParameters, responseParameters or a stage variable in its URI is stored and a request that reaches it answers 501; " +
+		"the caller's iam:PassRole on a credentialsArn role is not asked under any iam.enforce mode and the role is not in the access record, where AWS lists iam:PassRole for the call; " +
 		"tlsConfig is stored without effect; " +
 		"requestTemplates, templateSelectionExpression and contentHandlingStrategy answer NotImplemented (WebSocket API members)"
 	// subtypeUpdateNote is checkSentParameters' rule, inferred from the one
