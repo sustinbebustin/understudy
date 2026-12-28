@@ -24,37 +24,38 @@ import (
 // sendRawEmailCoverage is v1 SendRawEmail's coverage note (ses.md 11.1).
 const sendRawEmailCoverage = "journal-only as SendEmail; the raw MIME is recorded as received, without the Message-ID and Date headers " +
 	"SES would substitute; recipients come from Destinations, else the To, Cc and Bcc headers; X-SES-MESSAGE-TAGS is recorded; " +
-	"the ARN members and the X-SES-*-ARN headers answer NotImplemented"
+	"the ARN members and the X-SES-*-ARN headers answer NotImplemented; " + sendAuthorizationCoverage
 
-// bindSendRaw binds v1 SendRawEmail, whose resource is its sender's
-// identity ARN: Source, else the first From header address.
+// bindSendRaw binds v1 SendRawEmail, whose resources are rawSendResources.
 func (s *Service) bindSendRaw(b sesapi.Binder) {
 	b.SendRawEmail(s.sendRawEmail, registry.Partial{Note: sendRawEmailCoverage},
 		kernel.WithoutSecondaryActions(), v1ConditionKeys(),
 		kernel.WithResources(func(c *kernel.Call, in *sesapi.SendRawEmailInput) []aws.ARN {
-			return rawSenderARN(c.Scope(), in.Source, in.RawMessage.Data)
+			return rawSendResources(c.Scope(), in.Source, in.ConfigurationSetName, in.RawMessage.Data)
 		}))
 }
 
-// rawSenderARN is a raw send's resource: the identity ARN of source when
-// given, else of the raw message's first From address; none when the
-// address does not parse.
-func rawSenderARN(scope aws.Scope, source *string, data []byte) []aws.ARN {
-	if source != nil {
-		if a, bad := parseAddress(*source); bad == nil {
-			return []aws.ARN{identityARN(scope, a.Address)}
-		}
-		return nil
-	}
+// rawSendResources are a raw send's sendResources: its sender is source
+// when given, else the raw message's first From address, and its
+// configuration set is the one the send records, the member set or else
+// the message's X-SES-CONFIGURATION-SET header (rawMessage.configurationSet).
+// None when the sender does not parse.
+func rawSendResources(scope aws.Scope, source, set *string, data []byte) []aws.ARN {
 	m, bad := readRaw(data)
-	if bad != nil {
+	if bad == nil {
+		set = m.configurationSet(set)
+	}
+	switch {
+	case source != nil:
+		return sourceResources(scope, *source, set)
+	case bad != nil:
 		return nil
 	}
 	from, err := m.header.AddressList("From")
 	if err != nil || len(from) == 0 {
 		return nil
 	}
-	return []aws.ARN{identityARN(scope, from[0].Address)}
+	return sendResources(scope, from[0].Address, set)
 }
 
 // sendRawEmail runs v1 SendRawEmail's checks in SendChecks order, model

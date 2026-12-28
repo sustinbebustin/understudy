@@ -322,6 +322,7 @@ Recorded: tag validation precedes the sender check (4.5, SES-16). Recorded: conf
 - Per Region; names "up to 64 alphanumeric characters", plus `-` and `_`; 10,000 per Region; 10 event destinations per set ([quotas][d-quotas]). A set applies rules (event destinations, dedicated IP pools) to the mail sent with it, named in the request, in `X-SES-CONFIGURATION-SET`, or as an identity's default ([using-configuration-sets][d-cs]). A default set "will only be applied if the identity is verified", and an address's default overrides its domain's ([managing-configuration-sets][d-cs-manage]); "any configuration set defined in the email sending request takes precedence" (model, `com.amazonaws.sesv2#CreateEmailIdentityRequest$ConfigurationSetName`).
 - Recorded v1 texts, Type `Sender`, 400 (third-party-recorded 2023-08-25, [snapshot L494-L590][ls-cs]): `ConfigurationSetDoesNotExist` `Configuration set <NAME> does not exist.` (from `DeleteConfigurationSet`, `CreateConfigurationSetEventDestination` and `DeleteConfigurationSetEventDestination`); `EventDestinationDoesNotExist` `No EventDestination found for NAME`; `InvalidSNSDestination` `SNS topic <ARN> not found.`. In the first and third, the angle brackets are part of AWS's text: the snapshot shows `<<config-set>>` and `<<arn>>`, where the inner pair is LocalStack's placeholder for the replaced value, and one entry keeps the raw `<non-existent-configuration-set>`. The event-destination text has no brackets, and `NAME` there is the configuration set's name, not the event destination's (snapshot `<config-set>`; [test_ses.py L840-L854][ls-cs-test]).
 - Event publishing to SNS produced, for one `SendEmail`, a topic-validation message and then `Send` and `Delivery` events whose `mail` object carries `source`, `sourceArn`, `sendingAccountId`, `messageId`, `destination`, `headers`, `commonHeaders` and the auto-tags (third-party-recorded 2023-08-25, [snapshot L2-L186][ls-event]). Recorded for a later item; journal-only SES publishes no events (11.8).
+- Under IAM enforcement a send that names a set is authorized on the set's ARN, `configuration-set/<name>`, after its sender's identity, and a set that does not exist is asked about before it is looked for; a default set is not authorized, though AWS's guide says SES checks it ([iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 10.6, switch `ses.authorize.configuration-set`, inferred; SES-34).
 - Recorded: v1 `SendEmail` naming a missing configuration set is `ConfigurationSetDoesNotExist` `Configuration set <NAME> does not exist.`, the text above, checked before the sender (SES-17 step 02, 6.4). UNVERIFIED: the v2 text (SES-17 step 03, n/a, 12.3) and how an inheriting address (5.1) fails with a configuration set (SES-25, n/a).
 
 ## 9. Terraform
@@ -378,10 +379,10 @@ First slice (the notification path):
 
 | Operation | Level | Coverage note |
 |---|---|---|
-| v1 `SendEmail` | Partial | `journal-only: validates and applies identity and sandbox rules, returns a MessageId and records the message for GET /_understudy/v1/ses/messages; no mail is sent, and no Send, Delivery, Bounce or Complaint event or notification is produced; the sending-authorization ARNs answer NotImplemented; chosen without a recording (docs/research/ses.md 11.4): address answers other than an empty Source, recipient-count, size and daily-quota answers, refusing a 257-character tag, check order, mailbox-simulator and label matching`. Amended 2026-11-03 after SES-04 and SES-16; amended 2026-11-13: `ConfigurationSetName` names a stored set (second slice) |
-| v1 `SendRawEmail` | Partial | `journal-only as SendEmail; the raw MIME is recorded as received, without the Message-ID and Date headers SES would substitute; recipients come from Destinations, else the To, Cc and Bcc headers; X-SES-MESSAGE-TAGS is recorded; the ARN members and the X-SES-*-ARN headers answer NotImplemented`. Amended 2026-11-13: `ConfigurationSetName` and `X-SES-CONFIGURATION-SET` name a stored set (second slice) |
-| v1 `SendTemplatedEmail` | Partial | `journal-only as SendEmail; the stored template and TemplateData are recorded, and rendered subject and bodies only for {{name}} and dotted-path tags; other Handlebars constructs record a render gap, and the send is still accepted, as SES accepts before rendering; so do a value TemplateData lacks, a string holding a character Handlebars escapes and any value but a string, boolean or integer, whose rendering on SES is unrecorded; TemplateArn answers NotImplemented`. Amended 2026-10-30: 7 says neither what SES renders for a missing value nor whether it HTML-escapes values (Handlebars escapes `&`, `<`, `>`, `"`, `'`, `=` and the backtick in `{{x}}`) nor how it prints a non-integer number, so each is a gap rather than a guess (11.8); `TemplateArn` selects a template by ARN, a sending-authorization path the first slice leaves out, as it does the identity ARN members |
-| v2 `SendEmail` | Partial | `journal-only as the v1 sends, for Simple (with Headers and Attachments), Raw and Template content; Template content, stored by TemplateName or inline, renders and records as SendTemplatedEmail does; FeedbackForwardingEmailAddress must be verified, as ReturnPath (inferred); ConfigurationOverrides, EndpointId, TenantName, ListManagementOptions, Template.TemplateArn and the identity ARN members answer NotImplemented; the SDKs sign a send with EndpointId SigV4A, which understudy refuses, so it answers sesv2's unknown operation at the edge and only a SigV4-signed one reaches the NotImplemented answer`. Amended 2026-10-30, when Template content landed; amended again 2026-10-30: the AWS CLI given `--endpoint-id`, run through `scripts/sealed` against understudy built on 2026-10-30, signed `AWS4-ECDSA-P256-SHA256` with region set `*` (as 2.1 inferred), `internal/auth/parse.go` refuses SigV4A (3.4), and edge rule 8, with no readable credentials, answers the unknown operation, so the NotImplemented naming `EndpointId` is reached only by a SigV4-signed request; amended 2026-11-13: `ConfigurationSetName` names a stored set (second slice) |
+| v1 `SendEmail` | Partial | `journal-only: validates and applies identity and sandbox rules, returns a MessageId and records the message for GET /_understudy/v1/ses/messages; no mail is sent, and no Send, Delivery, Bounce or Complaint event or notification is produced; the sending-authorization ARNs answer NotImplemented; chosen without a recording (docs/research/ses.md 11.4): address answers other than an empty Source, recipient-count, size and daily-quota answers, refusing a 257-character tag, check order, mailbox-simulator and label matching; when iam.enforce is enforce or advise the send is authorized on its sender's identity and on a configuration set it names, not on an identity's default configuration set, which AWS's guide says SES checks too, nor on a template (switch ses.authorize.configuration-set, inferred)`. Amended 2026-11-03 after SES-04 and SES-16; amended 2026-11-13: `ConfigurationSetName` names a stored set (second slice); amended 2026-12-28: the authorization clause, which the three notes below end with too ([iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 10.6) |
+| v1 `SendRawEmail` | Partial | `journal-only as SendEmail; the raw MIME is recorded as received, without the Message-ID and Date headers SES would substitute; recipients come from Destinations, else the To, Cc and Bcc headers; X-SES-MESSAGE-TAGS is recorded; the ARN members and the X-SES-*-ARN headers answer NotImplemented; when iam.enforce is enforce or advise the send is authorized on its sender's identity and on a configuration set it names, not on an identity's default configuration set, which AWS's guide says SES checks too, nor on a template (switch ses.authorize.configuration-set, inferred)`. Amended 2026-11-13: `ConfigurationSetName` and `X-SES-CONFIGURATION-SET` name a stored set (second slice) |
+| v1 `SendTemplatedEmail` | Partial | `journal-only as SendEmail; the stored template and TemplateData are recorded, and rendered subject and bodies only for {{name}} and dotted-path tags; other Handlebars constructs record a render gap, and the send is still accepted, as SES accepts before rendering; so do a value TemplateData lacks, a string holding a character Handlebars escapes and any value but a string, boolean or integer, whose rendering on SES is unrecorded; TemplateArn answers NotImplemented; when iam.enforce is enforce or advise the send is authorized on its sender's identity and on a configuration set it names, not on an identity's default configuration set, which AWS's guide says SES checks too, nor on a template (switch ses.authorize.configuration-set, inferred)`. Amended 2026-10-30: 7 says neither what SES renders for a missing value nor whether it HTML-escapes values (Handlebars escapes `&`, `<`, `>`, `"`, `'`, `=` and the backtick in `{{x}}`) nor how it prints a non-integer number, so each is a gap rather than a guess (11.8); `TemplateArn` selects a template by ARN, a sending-authorization path the first slice leaves out, as it does the identity ARN members |
+| v2 `SendEmail` | Partial | `journal-only as the v1 sends, for Simple (with Headers and Attachments), Raw and Template content; Template content, stored by TemplateName or inline, renders and records as SendTemplatedEmail does; FeedbackForwardingEmailAddress must be verified, as ReturnPath (inferred); ConfigurationOverrides, EndpointId, TenantName, ListManagementOptions, Template.TemplateArn and the identity ARN members answer NotImplemented; the SDKs sign a send with EndpointId SigV4A, which understudy refuses, so it answers sesv2's unknown operation at the edge and only a SigV4-signed one reaches the NotImplemented answer; when iam.enforce is enforce or advise the send is authorized on its sender's identity and on a configuration set it names, not on an identity's default configuration set, which AWS's guide says SES checks too, nor on a template (switch ses.authorize.configuration-set, inferred)`. Amended 2026-10-30, when Template content landed; amended again 2026-10-30: the AWS CLI given `--endpoint-id`, run through `scripts/sealed` against understudy built on 2026-10-30, signed `AWS4-ECDSA-P256-SHA256` with region set `*` (as 2.1 inferred), `internal/auth/parse.go` refuses SigV4A (3.4), and edge rule 8, with no readable credentials, answers the unknown operation, so the NotImplemented naming `EndpointId` is reached only by a SigV4-signed request; amended 2026-11-13: `ConfigurationSetName` names a stored set (second slice) |
 | v1 `VerifyEmailIdentity`, `VerifyEmailAddress` | Partial | `the identity stays Pending until its verification link under /_understudy/ses/VerificationLink is opened or understudy.json lists it; the verification email is recorded, never sent; Failed after 24 hours on the emulator clock; chosen without a recording (docs/research/ses.md 11.4): which addresses are invalid, beyond one without @ (SES-04)`. Amended 2026-10-30: the admin verify endpoint was not approved (ADR 0017 amendment, 2026-10-26); amended 2026-11-03: the invalid-address text is recorded (4.6) |
 | v1 `VerifyDomainIdentity` | Partial | `the domain stays Pending until understudy.json lists it; DNS is never queried; Failed after 72 hours on the emulator clock`. Amended 2026-10-30, as for `VerifyEmailIdentity` |
 | v1 `GetIdentityVerificationAttributes`, `ListIdentities`, `DeleteIdentity`, `ListVerifiedEmailAddresses`, `DeleteVerifiedEmailAddress` | Full | |
@@ -424,7 +425,7 @@ Unbound (501): `GetSendStatistics` (it reports delivery attempts, bounces and co
 
 ### 11.4 Fidelity switches
 
-Eight switches (`fidelity.Switch`), each asserted by a test that fails when its value flips:
+Nine switches (`fidelity.Switch`), each asserted by a test that fails when its value flips:
 
 | Name | Default | Label | Ground | Record |
 |---|---|---|---|---|
@@ -435,7 +436,8 @@ Eight switches (`fidelity.Switch`), each asserted by a test that fails when its 
 | `ses.raw.envelope` | `Destinations` when non-empty, else `To`, `Cc`, `Bcc` headers | inferred (SES-20 steps 01, 02, 04 n/a, 12.3) | 4.2 | SES-20 |
 | `ses.condition.api-version-v1` | `ses:ApiVersion` `"1"` on every v1 operation | inferred (SES-31 unrecorded, 12.2) | [iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 12.5 | SES-31 |
 | `ses.condition.address-form` | `ses:FromAddress` and `ses:Recipients` of a `Name <address>` parameter are the address between the angle brackets, case, `+label` and quotes as written; `ses:Recipients` are `To`, `Cc`, `Bcc`, not `ReplyToAddresses` | inferred (SES-31 unrecorded, 12.2) | [iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 12.5 | SES-31 |
-| `ses.denial.identity` | v1 `AccessDenied`, Type `Sender`, 403; v2 `AccessDeniedException` in `x-amzn-ErrorType`, 403, body `{"Message": "<text>"}`; a send's text `User '<principal arn>' is not authorized to perform '<action>' on resource '<identity arn>'`, every other action's the IAM grammar | inferred only for what no capture covers, which follows the same text: v1 `SendRawEmail`, v1 `SendTemplatedEmail` and the explicit-deny form; SES-28 recorded v1 and v2 `SendEmail` and v2 Raw content (below), IAM-ENF-38 and IAM-ENF-39 the IAM grammar of a non-send action | IS 12.3 | SES-28 |
+| `ses.denial.identity` | v1 `AccessDenied`, Type `Sender`, 403; v2 `AccessDeniedException` in `x-amzn-ErrorType`, 403, body `{"Message": "<text>"}`; a send's text `User '<principal arn>' is not authorized to perform '<action>' on resource '<arn>'`, the ARN the sender's identity or the configuration set the send names, every other action's the IAM grammar (amended 2026-12-28: the configuration set) | inferred only for what no capture covers, which follows the same text: v1 `SendRawEmail`, v1 `SendTemplatedEmail`, the explicit-deny form and a denial on a configuration set (SES-34); SES-28 recorded v1 and v2 `SendEmail` and v2 Raw content (below), IAM-ENF-38 and IAM-ENF-39 the IAM grammar of a non-send action | IS 12.3 | SES-28 |
+| `ses.authorize.configuration-set` | a send that names a configuration set, by `ConfigurationSetName` or a raw message's `X-SES-CONFIGURATION-SET` header, is authorized on its sender's identity and then on the set; an identity's default configuration set and a template are not authorized (added 2026-12-28) | inferred (SES-34 unrecorded, 12.2): the set is a resource of the send actions (aws-doc); AWS's guide says the default set is checked too, a re:Post answer that it is not | [iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 10.6 | SES-34 |
 
 SES-28 (recorded 2026-11-03, a role session holding no permissions): v1 `SendEmail`, through the CLI and raw, is 403 `AccessDenied`, `Sender`, `Content-Type: text/xml`, the SES namespace, no `x-amzn-query-error` header, message `User 'arn:aws:sts::123456789012:assumed-role/us1103-enf-none/enf' is not authorized to perform 'ses:SendEmail' on resource 'arn:aws:ses:us-east-2:123456789012:identity/us1103-me@example.com'`: values in single quotes, no colons after `User` and `perform`, no "because" clause, and the resource is the sender's identity. v2 `SendEmail` is 403, `x-amzn-ErrorType: AccessDeniedException`, `Content-Type: application/json`, body `{"Message":"<the same text>"}`, the key `Message` with a capital M. v2 with `Content.Raw` is authorized as `ses:SendRawEmail` on the identity of the raw `From` header. understudy sends this text for the send actions, under `Message` on v2, and authorizes v2 Raw content as `ses:SendRawEmail` (`kernel.WithPrimaryAction`).
 
@@ -985,6 +987,82 @@ rec SES-33/02-create aws sesv2 create-email-identity --email-identity "$P-expire
 v2 SES-33/03-failed GET "/v2/email/identities/$P-expire@example.com"
 ```
 Cost 0, 2 min and a day's wait. Teardown: shared.
+
+**SES-34: the resources a send is authorized on.** Settles switch `ses.authorize.configuration-set` and the configuration-set half of `ses.denial.identity` ([iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 10.6): whether a send that names a configuration set needs its action on the set's ARN, by member and by the raw `X-SES-CONFIGURATION-SET` header; which of the two wins when a raw send gives both; whether the identity or the set is refused first; the denial text when the set is the refused resource, implicit and explicit; what a missing set answers a caller with and without the grant; whether a template's ARN is evaluated; and whether an identity's default configuration set is evaluated for a send that names none, which AWS's guide affirms and a re:Post answer denies. Each step makes one send as a session of the role `$P-ses-cs`, which allows `ses:*`, under a session policy that allows only what the step names, so the session policy is the step's whole permission. A denial (the SES-28 form) names the resource that refused; any other answer means authorization passed: a `MessageId` when `$M` is verified (12.4; the mail goes to the simulator), `MessageRejected` when it is not. Steps 18 to 23 need `$M` verified, since a default set applies only to a verified identity (8); mark them `n/a (unverified sender)` otherwise.
+
+```sh
+mkdir -p "$REC/_work/SES-34"
+aws iam create-role --role-name "$P-ses-cs" --assume-role-policy-document \
+  "$(jq -nc --arg a "arn:aws:iam::$A:root" '{Version:"2012-10-17",Statement:[{Effect:"Allow",Principal:{AWS:$a},Action:"sts:AssumeRole"}]}')" >/dev/null
+aws iam put-role-policy --role-name "$P-ses-cs" --policy-name send --policy-document \
+  '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:*","Resource":"*"}]}'
+sleep 15
+rec SES-34/00-set aws sesv2 create-configuration-set --configuration-set-name "$P-cs"
+rec SES-34/00-set2 aws sesv2 create-configuration-set --configuration-set-name "$P-cs2"
+rec SES-34/00-template aws sesv2 create-email-template --template-name "$P-tpl" --template-content Subject=s,Text=b
+ID="arn:aws:ses:$R:$A:identity/*" CS="arn:aws:ses:$R:$A:configuration-set" TPL="arn:aws:ses:$R:$A:template/$P-tpl"
+TO=ToAddresses=success@simulator.amazonses.com
+printf 'From: %s\r\nTo: success@simulator.amazonses.com\r\nSubject: cs\r\nX-SES-CONFIGURATION-SET: %s\r\n\r\nb\r\n' "$M" "$P-cs" >"$REC/_work/SES-34/header.eml"
+printf 'From: %s\r\nTo: success@simulator.amazonses.com\r\nSubject: cs\r\n\r\nb\r\n' "$M" >"$REC/_work/SES-34/plain.eml"
+HEADER="{\"Data\":\"$(b64 "$REC/_work/SES-34/header.eml")\"}" PLAIN="{\"Data\":\"$(b64 "$REC/_work/SES-34/plain.eml")\"}"
+V1=(ses send-email --from "$M" --destination "$TO" --message "$MSG")
+V2=(sesv2 send-email --from-email-address "$M" --destination "$TO" --content '{"Simple":{"Subject":{"Data":"s"},"Body":{"Text":{"Data":"b"}}}}')
+V2T=(sesv2 send-email --from-email-address "$M" --destination "$TO" --content "{\"Template\":{\"TemplateName\":\"$P-tpl\",\"TemplateData\":\"{}\"}}")
+V1T=(ses send-templated-email --source "$M" --destination "$TO" --template "$P-tpl" --template-data '{}')
+allow() {  # allow <resource>...: a session policy allowing the sends on those resources
+  jq -nc '{Version:"2012-10-17",Statement:[{Effect:"Allow",Action:"ses:Send*",Resource:$ARGS.positional}]}' --args "$@"
+}
+deny() {  # deny <resource>: a session policy allowing the sends everywhere and denying them on that resource
+  jq -nc --arg r "$1" '{Version:"2012-10-17",Statement:[{Effect:"Allow",Action:"ses:Send*",Resource:"*"},{Effect:"Deny",Action:"ses:Send*",Resource:$r}]}'
+}
+NONE='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:ListIdentities","Resource":"*"}]}'
+cs() {  # cs <step> <session policy> <aws args...>: one call as a session of $P-ses-cs under that session policy
+  local k s t
+  read -r k s t <<<"$(aws sts assume-role --role-arn "arn:aws:iam::$A:role/$P-ses-cs" --role-session-name cs --policy "$2" \
+    --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)"
+  [ -n "$t" ] || { echo "cs: assume-role failed for $1; nothing was sent, run the step again" >&2; return 1; }
+  rec "SES-34/$1" env -u AWS_PROFILE AWS_ACCESS_KEY_ID="$k" AWS_SECRET_ACCESS_KEY="$s" AWS_SESSION_TOKEN="$t" aws "${@:3}"
+}
+# A set the request names.
+cs 01-named-identity-only     "$(allow "$ID")"              "${V2[@]}" --configuration-set-name "$P-cs"
+cs 02-named-set-only          "$(allow "$CS/*")"            "${V2[@]}" --configuration-set-name "$P-cs"
+cs 03-named-nothing           "$NONE"                       "${V2[@]}" --configuration-set-name "$P-cs"
+cs 04-named-both              "$(allow "$ID" "$CS/$P-cs")"  "${V2[@]}" --configuration-set-name "$P-cs"
+cs 05-named-explicit-deny     "$(deny "$CS/$P-cs")"         "${V2[@]}" --configuration-set-name "$P-cs"
+cs 06-named-v1                "$(allow "$ID")"              "${V1[@]}" --configuration-set-name "$P-cs"
+cs 07-named-v1-templated      "$(allow "$ID")"              "${V1T[@]}" --configuration-set-name "$P-cs"
+cs 08-named-raw-header        "$(allow "$ID")"              ses send-raw-email --raw-message "$HEADER"
+cs 09-named-raw-member        "$(allow "$ID")"              ses send-raw-email --raw-message "$PLAIN" --configuration-set-name "$P-cs"
+cs 10-raw-member-and-header   "$(allow "$ID" "$CS/$P-cs2")" ses send-raw-email --raw-message "$HEADER" --configuration-set-name "$P-cs2"
+cs 11-named-v2-raw-header     "$(allow "$ID")"              sesv2 send-email --content "{\"Raw\":$HEADER}"
+# A set that does not exist.
+cs 12-missing-identity-only   "$(allow "$ID")"              "${V2[@]}" --configuration-set-name "$P-nope"
+cs 13-missing-every-set       "$(allow "$ID" "$CS/*")"      "${V2[@]}" --configuration-set-name "$P-nope"
+cs 14-missing-every-set-v1    "$(allow "$ID" "$CS/*")"      "${V1[@]}" --configuration-set-name "$P-nope"
+# A template, no set named and no default set yet.
+cs 15-template-identity-only  "$(allow "$ID")"              "${V2T[@]}"
+cs 16-template-v1             "$(allow "$ID")"              "${V1T[@]}"
+cs 17-template-explicit-deny  "$(deny "$TPL")"              "${V2T[@]}"
+# The identity's default set; $M verified.
+rec SES-34/18-put-default aws sesv2 put-email-identity-configuration-set-attributes --email-identity "$M" --configuration-set-name "$P-cs"
+cs 19-default-identity-only   "$(allow "$ID")"              "${V2[@]}"
+cs 20-default-explicit-deny   "$(deny "$CS/$P-cs")"         "${V2[@]}"
+cs 21-default-v1              "$(allow "$ID")"              "${V1[@]}"
+cs 22-default-raw             "$(allow "$ID")"              ses send-raw-email --raw-message "$PLAIN"
+cs 23-default-both            "$(allow "$ID" "$CS/$P-cs")"  "${V2[@]}"
+```
+
+Read: 01 denied on `configuration-set/$P-cs` with 04 passing means a named set is evaluated, as understudy has it; 01 passing means it is not. 02 must be denied on the identity. 03 names the resource refused first: the identity is understudy's order. 05 gives the explicit-deny text, and 01's the implicit one; compare both with SES-28's. 06 to 09 and 11 repeat 01 for v1, the templated send, the header and the member of a raw send, and v2 Raw content. 10 passing means the member alone is evaluated when a raw send gives both; a denial names the header's set. 12 denied on `configuration-set/$P-nope` means authorization precedes the set's existence, as understudy has it; a not-found answer means the reverse. 13 and 14 give the not-found answer for a caller with the grant, v2's being unrecorded (SES-17 step 03). 15 and 16 passing mean the template is not evaluated; a denial names its ARN, and 17 tells the same from the Deny side. 19, 21 and 22 denied on the set mean a default set is evaluated, as AWS's guide says, and understudy must then ask about it; passing, with 23 passing too, means it is not. 20 tells the same from the Deny side. Record the answers in [iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 10.6 with the fixture paths. Cost: under USD 0.01 when `$M` is verified (each authorized send goes to the simulator), else 0; 15 min. Teardown:
+
+```sh
+aws sesv2 put-email-identity-configuration-set-attributes --email-identity "$M"
+aws sesv2 delete-configuration-set --configuration-set-name "$P-cs"
+aws sesv2 delete-configuration-set --configuration-set-name "$P-cs2"
+aws sesv2 delete-email-template --template-name "$P-tpl"
+aws iam delete-role-policy --role-name "$P-ses-cs" --policy-name send
+aws iam delete-role --role-name "$P-ses-cs"
+rm -f "$REC/_work/SES-34/header.eml" "$REC/_work/SES-34/plain.eml"
+```
 
 ### 12.3 Results of 2026-11-03
 

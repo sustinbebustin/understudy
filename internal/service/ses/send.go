@@ -135,10 +135,48 @@ const sendEmailCoverage = "journal-only: validates and applies identity and sand
 	"for GET /_understudy/v1/ses/messages; no mail is sent, and no Send, Delivery, Bounce or Complaint event or notification is produced; " +
 	"the sending-authorization ARNs answer NotImplemented; " +
 	"chosen without a recording (docs/research/ses.md 11.4): address answers other than an empty Source, recipient-count, size " +
-	"and daily-quota answers, refusing a 257-character tag, check order, mailbox-simulator and label matching"
+	"and daily-quota answers, refusing a 257-character tag, check order, mailbox-simulator and label matching; " +
+	sendAuthorizationCoverage
 
-// bindSends binds the v1 send operations. A send's resource is its
-// sender's identity ARN.
+// sendAuthorizationCoverage is the part of every send's coverage note
+// that says which resources the send is authorized on
+// (iam-enforcement-surfaces.md 10.6).
+const sendAuthorizationCoverage = "when iam.enforce is enforce or advise the send is authorized on its sender's identity and on a configuration set " +
+	"it names, not on an identity's default configuration set, which AWS's guide says SES checks too, nor on a template " +
+	"(switch ses.authorize.configuration-set, inferred)"
+
+// sendResources are the resources a send from the addr-spec sender is
+// authorized on, in the order step 8 asks about them: the sender's
+// identity, then the configuration set the send names, set, when it names
+// one (iam-enforcement-surfaces.md 10.6). AWS's service reference lists
+// configuration-set among the resources of the three send actions, and
+// its guide's application policy grants the send on the set (aws-doc);
+// that the set a request names is the one evaluated, after the identity
+// and whether or not it exists, is switch ses.authorize.configuration-set
+// (inferred). The set an identity's default would apply and a template
+// are not among them: the default is read under the send's write, after
+// step 8, and nothing shows a template is evaluated.
+func sendResources(scope aws.Scope, sender string, set *string) []aws.ARN {
+	out := []aws.ARN{identityARN(scope, sender)}
+	if set != nil {
+		out = append(out, configurationSetARN(scope, *set))
+	}
+	return out
+}
+
+// sourceResources are sendResources of a send whose sender is the request
+// member source, as written; none when it does not parse, so the send is
+// asked about on any resource.
+func sourceResources(scope aws.Scope, source string, set *string) []aws.ARN {
+	a, bad := parseAddress(source)
+	if bad != nil {
+		return nil
+	}
+	return sendResources(scope, a.Address, set)
+}
+
+// bindSends binds the v1 send operations, whose resources are
+// sendResources.
 func (s *Service) bindSends(b sesapi.Binder) {
 	b.SendEmail(s.sendEmail, registry.Partial{Note: sendEmailCoverage},
 		kernel.WithoutSecondaryActions(),
@@ -147,11 +185,7 @@ func (s *Service) bindSends(b sesapi.Binder) {
 			return addressKeys(in.Source, d.ToAddresses, d.CcAddresses, d.BccAddresses)
 		})),
 		kernel.WithResources(func(c *kernel.Call, in *sesapi.SendEmailInput) []aws.ARN {
-			a, bad := parseAddress(in.Source)
-			if bad != nil {
-				return nil
-			}
-			return []aws.ARN{identityARN(c.Scope(), a.Address)}
+			return sourceResources(c.Scope(), in.Source, in.ConfigurationSetName)
 		}))
 }
 

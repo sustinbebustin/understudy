@@ -125,12 +125,44 @@ func addressFormSwitch() fidelity.Entry {
 	}.Entry()
 }
 
+// ConfigurationSetAuthorizationValue is switch
+// ses.authorize.configuration-set's value: the resources a send is
+// authorized on besides its sender's identity (sendResources).
+const ConfigurationSetAuthorizationValue = "a send that names a configuration set, by ConfigurationSetName or a raw message's X-SES-CONFIGURATION-SET header, " +
+	"is authorized on its sender's identity and then on the set; an identity's default configuration set and a template are not authorized"
+
+// configurationSetAuthorizationSwitch is switch
+// ses.authorize.configuration-set (iam-enforcement-surfaces.md 10.6). That
+// the configuration set is a resource of the send actions is AWS's
+// service reference and its guide's application policy; the rest is
+// inferred and unrecorded: that a set the request names is evaluated
+// (both guide sentences are about a default set), the identity before the
+// set, a missing set before the handler looks for it, the denial text
+// naming the set, and leaving out the identity's default set, which AWS's
+// guide says SES checks and a re:Post answer says it does not, and the
+// template, which the service reference lists as a resource too. It
+// governs v2 SendEmail as well, which, being another service's operation,
+// it does not list.
+func configurationSetAuthorizationSwitch() fidelity.Entry {
+	return fidelity.Switch[string]{
+		Name:   "ses.authorize.configuration-set",
+		Value:  ConfigurationSetAuthorizationValue,
+		Label:  evidence.Inferred,
+		Ref:    "docs/research/iam-enforcement-surfaces.md#10.6",
+		Record: "SES-34",
+		Ops:    []string{"ses.SendEmail", "ses.SendRawEmail", "ses.SendTemplatedEmail"},
+		Settles: fidelity.NoScenario{Reason: "unrecorded: SES-34 (ses.md 12.2) has not been run; AWS's guide says SES checks an identity's default " +
+			"configuration set on every send and a re:Post answer says it is not evaluated, so understudy may allow a send AWS denies"},
+	}.Entry()
+}
+
 // DenialIdentityValue is switch ses.denial.identity's value: the identity a
 // denial under iam.enforce answers with in each API, from the
 // dev.understudy#denialError and dev.understudy#messageKey overlay traits,
 // and the text, from enforce's grammar for SES actions.
 const DenialIdentityValue = `v1 AccessDenied, Type Sender, 403; v2 AccessDeniedException in x-amzn-ErrorType, 403, body {"Message": "<text>"}; ` +
-	`a send's text "User '<principal arn>' is not authorized to perform '<action>' on resource '<identity arn>'", every other action's the IAM grammar`
+	`a send's text "User '<principal arn>' is not authorized to perform '<action>' on resource '<arn>'", ` +
+	`the ARN the sender's identity or the configuration set the send names, every other action's the IAM grammar`
 
 // denialSwitch is switch ses.denial.identity, governing ops. SES-28
 // recorded v1 and v2 SendEmail's implicit denials (code, Type, status,
@@ -138,9 +170,9 @@ const DenialIdentityValue = `v1 AccessDenied, Type Sender, 403; v2 AccessDeniedE
 // v2 Raw content's as ses:SendRawEmail; IAM-ENF-38 and IAM-ENF-39 recorded
 // the IAM grammar for a non-send action (ses.md 11.4). It stays inferred
 // for what no capture covers, which follows the same text: v1
-// SendRawEmail, v1 SendTemplatedEmail and the explicit-deny form. It
-// governs v2's operations too, which, being another service's, it does
-// not list.
+// SendRawEmail, v1 SendTemplatedEmail, the explicit-deny form and a
+// denial on the configuration set a send names (SES-34). It governs v2's
+// operations too, which, being another service's, it does not list.
 func denialSwitch(ops []string) fidelity.Entry {
 	return fidelity.Switch[string]{
 		Name:   "ses.denial.identity",
@@ -149,7 +181,7 @@ func denialSwitch(ops []string) fidelity.Entry {
 		Ref:    "docs/research/iam-enforcement-surfaces.md#123-error-identities-to-emit",
 		Record: "SES-28",
 		Ops:    ops,
-		Settles: fidelity.NoScenario{Reason: "ses/SES-28 is recorded and leaves v1 SendRawEmail, v1 SendTemplatedEmail and the explicit-deny form " +
-			"unrecorded (ses.md 11.4); the replay signs as the account's root, which no denial reaches"},
+		Settles: fidelity.NoScenario{Reason: "ses/SES-28 is recorded and leaves v1 SendRawEmail, v1 SendTemplatedEmail, the explicit-deny form " +
+			"and a denial on a configuration set (SES-34) unrecorded (ses.md 11.4); the replay signs as the account's root, which no denial reaches"},
 	}.Entry()
 }

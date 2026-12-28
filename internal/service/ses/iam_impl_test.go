@@ -160,10 +160,14 @@ func TestSwitchesListTheConditionKeyDerivations(t *testing.T) {
 // with the iam-enforcement-surfaces.md 12.3 anchor and SES-28, governing
 // the authorized v1 operations (iam-enforcement-surfaces.md 12.8). The
 // value is what SES-28 and IAM-ENF-38/39 recorded: a send's own text, the
-// IAM grammar for every other action, and v2's body key "Message".
+// IAM grammar for every other action, and v2's body key "Message". The
+// send text names the resource that refused: the sender's identity
+// (SES-28), or the configuration set the send names, in the same text
+// (inferred, iam-enforcement-surfaces.md 10.6).
 func TestSwitchesListTheDenialIdentity(t *testing.T) {
 	const recorded = `v1 AccessDenied, Type Sender, 403; v2 AccessDeniedException in x-amzn-ErrorType, 403, body {"Message": "<text>"}; ` +
-		`a send's text "User '<principal arn>' is not authorized to perform '<action>' on resource '<identity arn>'", every other action's the IAM grammar`
+		`a send's text "User '<principal arn>' is not authorized to perform '<action>' on resource '<arn>'", ` +
+		`the ARN the sender's identity or the configuration set the send names, every other action's the IAM grammar`
 	if ses.DenialIdentityValue != recorded {
 		t.Errorf("DenialIdentityValue =\n%s\nwant the recorded\n%s", ses.DenialIdentityValue, recorded)
 	}
