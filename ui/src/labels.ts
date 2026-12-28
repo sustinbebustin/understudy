@@ -38,6 +38,7 @@ export const viaLabels: Readonly<Record<string, string>> = {
   "scheduler-target": "EventBridge Scheduler target",
   "ssm-parameter": "Parameter Store change event",
   "lambda-role": "Lambda execution role",
+  "sfn-execution": "Step Functions status change event",
 };
 
 export const mechanismLabels: Readonly<Record<string, string>> = {

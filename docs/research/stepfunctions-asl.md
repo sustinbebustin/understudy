@@ -571,7 +571,7 @@ From terraform-provider-aws v6.68.0 sfn/state_machine.go:
 | `sfn.map.inline-max-concurrency` | 40 | aws-doc | 9.2 | none planned | implemented as documented |
 | `sfn.validation.message-wording` | recorded texts, understudy's wording elsewhere; every error joined in `InvalidDefinition` | aws-recorded for the ASL-01 cases (2026-11-03), inferred elsewhere | 3.6 | ASL-01, ASL-18 | coverage note (ValidateStateMachineDefinition and CreateStateMachine, ASL-01) |
 
-The "Settled by" value goes into each switch's `Record` field. "Status in the Step Functions minimum" says how the Step Functions minimum carries each row: a `fidelity.Switch` (six in all; the other three are `sfn.integration.lambda-error`, `sfn.delete.running-execution` and `sfn.denial.status`, stepfunctions-api.md 13.2), an exact coverage note naming the recording id with an inferred-choice test, a value implemented with its citation and no switch, or a later slice.
+The "Settled by" value goes into each switch's `Record` field. "Status in the Step Functions minimum" says how the Step Functions minimum carries each row: a `fidelity.Switch` (the others, `sfn.integration.lambda-error`, `sfn.delete.running-execution`, `sfn.denial.status` and nine `sfn.status-event` ones, are in stepfunctions-api.md 13.2), an exact coverage note naming the recording id with an inferred-choice test, a value implemented with its citation and no switch, or a later slice.
 
 ### 15.4 Validation and limit texts to encode as golden tests
 

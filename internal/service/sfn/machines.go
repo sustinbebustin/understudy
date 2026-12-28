@@ -11,6 +11,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/ids"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/service/sfn/asl"
+	"github.com/sustinbebustin/understudy/internal/serviceevent"
 	"github.com/sustinbebustin/understudy/internal/store"
 )
 
@@ -328,7 +329,7 @@ func errDeleting(ref machineRef) *awserr.Error {
 // DELETING too, for a time no recording has measured (SFN-06, ASL-17,
 // recorded 2026-11-03): the coverage note says so. Closed executions stay
 // until their retention passes.
-func (s *Service) deleteStateMachine(_ context.Context, c *kernel.Call, in *sfnapi.DeleteStateMachineInput) (*sfnapi.DeleteStateMachineOutput, *awserr.Error) {
+func (s *Service) deleteStateMachine(ctx context.Context, c *kernel.Call, in *sfnapi.DeleteStateMachineInput) (*sfnapi.DeleteStateMachineOutput, *awserr.Error) {
 	ref, ok, err := machineOfARN(c.Scope(), in.StateMachineArn)
 	if err != nil {
 		return nil, err
@@ -336,6 +337,7 @@ func (s *Service) deleteStateMachine(_ context.Context, c *kernel.Call, in *sfna
 	if !ok {
 		return &sfnapi.DeleteStateMachineOutput{}, nil
 	}
+	var ended *serviceevent.Queued
 	_, err = kernel.Write(c, s.cells, ref.scope, func(st *State, now clock.Instant, tx *kernel.Tx) (struct{}, *awserr.Error) {
 		m, ok := st.Machines[ref.name]
 		if !ok || m.Deleting {
@@ -353,12 +355,19 @@ func (s *Service) deleteStateMachine(_ context.Context, c *kernel.Call, in *sfna
 		m.Deleting = true
 		st.Machines[ref.name] = m
 		for _, exec := range running {
-			if err := s.advance(tx, st, exec, asl.MachineDeleting{At: now.Wire()}, now); err != nil {
+			queued, err := s.advance(c, tx, st, exec, asl.MachineDeleting{At: now.Wire()}, now)
+			if err != nil {
 				return struct{}{}, err
+			}
+			// The engine ends such an execution at its next transition, not
+			// here, but an event left unflushed would hold up every later one.
+			if queued != nil {
+				ended = queued
 			}
 		}
 		return struct{}{}, nil
 	})
+	s.events.Flush(ctx, ended)
 	if err != nil {
 		return nil, err
 	}

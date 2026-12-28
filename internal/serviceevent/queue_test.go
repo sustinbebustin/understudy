@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 
 	"github.com/sustinbebustin/understudy/internal/api/eventbridgeapi"
+	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awserr"
 	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/kernel"
@@ -27,6 +28,8 @@ type rig struct {
 	*kerneltest.K
 	q     *serviceevent.Queue
 	cells *store.Partitioned[string, int]
+	// taking, when set, runs in the bus's handler before it takes an event.
+	taking func(c *kernel.Call, detailType string) *awserr.Error
 
 	mu   sync.Mutex
 	bus  []string
@@ -40,7 +43,12 @@ func run(t *testing.T, fn func(r *rig)) {
 	t.Helper()
 	kerneltest.Run(t, func(k *kerneltest.K) {
 		r := &rig{K: k}
-		k.Stub(eventbridgeapi.OpPutServiceEventInternal, func(_ context.Context, _ *kernel.Call, in *eventbridgeapi.PutServiceEventInternalInput) (*eventbridgeapi.PutServiceEventInternalOutput, *awserr.Error) {
+		k.Stub(eventbridgeapi.OpPutServiceEventInternal, func(_ context.Context, c *kernel.Call, in *eventbridgeapi.PutServiceEventInternalInput) (*eventbridgeapi.PutServiceEventInternalOutput, *awserr.Error) {
+			if r.taking != nil {
+				if err := r.taking(c, in.DetailType); err != nil {
+					return nil, err
+				}
+			}
 			switch in.DetailType {
 			case "refused":
 				return nil, eventbridgeapi.ErrInternalException("the bus is closed")
@@ -226,6 +234,52 @@ func TestFlushLaterSendsFromTrackedWork(t *testing.T) {
 		r.q.FlushLater(nil)
 		synctest.Wait()
 		r.want("timer")
+	})
+}
+
+// Withdraw drops the events of the scopes it covers, and no other: the one
+// a call has not flushed yet, the one waiting behind another and the one
+// already in EventBridge's handler, whose write the kernel then refuses
+// (kernel.Target.Withdrawn). A dropped event is not lost, its call's Flush
+// returns, and the queue goes on.
+func TestWithdrawDropsTheEventsOfItsScopes(t *testing.T) {
+	run(t, func(r *rig) {
+		elsewhere := aws.Scope{Account: r.Scope.Account}
+		// push queues an event of a call of its own.
+		push := func(detailType string, scope aws.Scope) *serviceevent.Queued {
+			e := r.event(detailType)
+			e.Scope = scope
+			return r.q.Push(r.call(), clock.Instant{}, e)
+		}
+		handling, release := make(chan struct{}), make(chan struct{})
+		r.taking = func(c *kernel.Call, detailType string) *awserr.Error {
+			if detailType == "in the handler" {
+				close(handling)
+				<-release
+			}
+			_, err := kernel.Write(c, r.cells, "bus", func(n *int, _ clock.Instant, _ *kernel.Tx) (struct{}, *awserr.Error) {
+				*n++
+				return struct{}{}, nil
+			})
+			return err
+		}
+		var calls sync.WaitGroup
+		flush := func(last *serviceevent.Queued) {
+			calls.Go(func() { r.q.Flush(r.Context(), last) })
+		}
+		flush(push("in the handler", r.Scope))
+		<-handling
+		flush(push("waiting", r.Scope))
+		flush(push("elsewhere", elsewhere))
+		unflushed := push("not flushed", r.Scope)
+		synctest.Wait()
+
+		r.q.Withdraw(func(s aws.Scope) bool { return s == r.Scope })
+		close(release)
+		r.q.Flush(r.Context(), unflushed)
+		calls.Wait()
+		r.q.Flush(r.Context(), push("pushed after", r.Scope))
+		r.want("elsewhere", "pushed after")
 	})
 }
 

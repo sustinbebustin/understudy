@@ -7,6 +7,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/registry"
 	"github.com/sustinbebustin/understudy/internal/service/sfn/asl"
+	"github.com/sustinbebustin/understudy/internal/serviceevent"
 	"github.com/sustinbebustin/understudy/internal/store"
 )
 
@@ -26,6 +27,8 @@ type Service struct {
 	running invocations
 	// definitions are the parsed definitions of running executions.
 	definitions parsedDefinitions
+	// events sends the status change events.
+	events *serviceevent.Queue
 }
 
 // New binds the Step Functions operations understudy implements and
@@ -33,6 +36,7 @@ type Service struct {
 // answers 501.
 func New(d kernel.ServiceDeps, _ Options) *Service {
 	s := &Service{k: d.Kernel, ids: d.IDs, cells: store.NewPartitioned(d.Kernel.Gate(), stateCodec(), newState)}
+	s.events = serviceevent.New(d.Kernel, s.lostEvent)
 	s.stepKind = d.Kernel.Timers().Handle(TimerStep, s.onStep)
 	s.expireKind = d.Kernel.Timers().Handle(TimerExpire, s.onExpire)
 	s.invokeKind = d.Kernel.Timers().Handle(TimerInvoke, s.onInvoke)
@@ -104,6 +108,8 @@ const (
 		"lambda:invoke results carry SdkHttpMetadata with AWS's recorded header names; the X-Amzn-Trace-Id value is understudy's. " +
 		"traceHeader, or the X-Amzn-Trace-Id request header when both are sent, " +
 		"is stored and returned by DescribeExecution; no X-Ray trace is emitted. A Lambda task in flight when a snapshot was saved is invoked again after load. " +
+		"Each execution puts a Step Functions Execution Status Change event on the default event bus at RUNNING and at its terminal status, in LocalStack's recorded form for RUNNING and " +
+		"SUCCEEDED and AWS's documented one for FAILED, TIMED_OUT and ABORTED (SFN-17); its redriveStatus for ABORTED and its error for TIMED_OUT are the documented ones, which DescribeExecution was recorded contradicting. " +
 		"States.MathRandom never reproduces AWS's sequence for a seed. " +
 		"States.ArrayUnique keeps first-seen order, where AWS returns the unique elements in a hash set's order (ASL-06)"
 	noteListExecutions    = "mapRunArn and redriveFilter are validated; no Map Run or redrive exists, so they match nothing"
