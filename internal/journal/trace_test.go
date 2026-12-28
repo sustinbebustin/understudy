@@ -1,12 +1,14 @@
 package journal
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/delivery"
+	"github.com/sustinbebustin/understudy/internal/ids"
 	"github.com/sustinbebustin/understudy/internal/ref"
 )
 
@@ -197,11 +200,11 @@ func genTreeSpecOf(details *rapid.Generator[Detail], ats *rapid.Generator[clock.
 
 // record records the spec's events in a random order that puts each event
 // after its parent and the events it links to, with random wall-clock
-// durations, and returns the root's id.
+// durations and request ids, and returns the root's id.
 func (s treeSpec) record(t *rapid.T, j *Journal, label string) ref.EventID {
 	outside := mustAppend(t, j, timerEvent())
-	ids := make([]ref.EventID, len(s.parents))
-	recorded := func(i int) bool { return i < 0 || ids[i] != 0 }
+	events := make([]ref.EventID, len(s.parents))
+	recorded := func(i int) bool { return i < 0 || events[i] != 0 }
 	for range s.parents {
 		var ready []int
 		for i := range s.parents {
@@ -210,30 +213,39 @@ func (s treeSpec) record(t *rapid.T, j *Journal, label string) ref.EventID {
 			}
 		}
 		i := rapid.SampledFrom(ready).Draw(t, label+" next")
-		e := Event{At: s.ats[i], Scope: scope(), Detail: withWallNoise(t, s.details[i], label)}
+		e := Event{At: s.ats[i], Scope: scope(), Detail: withRunNoise(t, s.details[i], label)}
 		if i > 0 {
-			e.Cause.Parent = ids[s.parents[i]]
+			e.Cause.Parent = events[s.parents[i]]
 		}
 		for _, l := range s.links[i] {
 			if l < 0 {
 				e.Links = append(e.Links, outside)
 			} else {
-				e.Links = append(e.Links, ids[l])
+				e.Links = append(e.Links, events[l])
 			}
 		}
-		ids[i] = mustRecord(t, j, e)
+		events[i] = mustRecord(t, j, e)
 	}
-	return ids[0]
+	return events[0]
 }
 
-// withWallNoise redraws the wall-clock measurements of d.
-func withWallNoise(t *rapid.T, d Detail, label string) Detail {
+// withRunNoise redraws what differs between two runs of one workload in d:
+// its wall-clock measurements and request id.
+func withRunNoise(t *rapid.T, d Detail, label string) Detail {
 	dur := func(name string) time.Duration {
 		return time.Duration(rapid.Int64Range(0, int64(time.Minute)).Draw(t, label+" "+name))
 	}
 	switch d := d.(type) {
 	case APICall:
 		d.Latency = dur("latency")
+		d.RequestID = rapid.SampledFrom(poolRequestIDs).Draw(t, label+" request id")
+		return d
+	case Delivery:
+		if d.HTTP != nil {
+			x := *d.HTTP
+			x.Duration = dur("exchange")
+			d.HTTP = &x
+		}
 		return d
 	case Invocation:
 		d.Init, d.Duration = dur("init"), dur("duration")
@@ -248,7 +260,7 @@ func withWallNoise(t *rapid.T, d Detail, label string) Detail {
 			d.To = s
 		}
 		return d
-	case Delivery, TimerFired, StateChange, FaultInjected, Advisory, Unclaimed, Gap, AdminAction, Redrive:
+	case TimerFired, StateChange, FaultInjected, Advisory, Unclaimed, Gap, AdminAction, Redrive:
 		return d
 	}
 	return d
@@ -492,6 +504,81 @@ func TestCanonicalDropsTheTraceHeader(t *testing.T) {
 	}
 	if call, ok := a.Event.Detail.(APICall); !ok || call.TraceHeader != "" {
 		t.Fatalf("canonical call = %s; want an empty TraceHeader", detailName(a.Event.Detail))
+	}
+}
+
+func TestCanonicalDropsTheExchangeDuration(t *testing.T) {
+	j := newTestJournal(t, Options{})
+	recorded := HTTPExchange{Status: 200, Class: HTTPSuccess, Duration: 876453}
+	id := mustAppend(t, j, Event{Scope: scope(), Detail: httpDelivery(&recorded, Delivered{})})
+	exchange := func(e Event) HTTPExchange {
+		d, ok := e.Detail.(Delivery)
+		if !ok || d.HTTP == nil {
+			t.Fatalf("event = %s; want an HTTP delivery", detailName(e.Detail))
+		}
+		return *d.HTTP
+	}
+	trace := func() *Tree {
+		tree, ok := j.Trace(id)
+		if !ok {
+			t.Fatal("Trace found no tree")
+		}
+		return tree
+	}
+	if got, want := exchange(trace().Canonical().Event), (HTTPExchange{Status: 200, Class: HTTPSuccess}); got != want {
+		t.Errorf("canonical exchange = %+v, want %+v", got, want)
+	}
+	if got := exchange(trace().Event); got != recorded {
+		t.Errorf("the journal holds %+v after Canonical, want %+v as recorded", got, recorded)
+	}
+}
+
+func TestCanonicalDropsRequestIDs(t *testing.T) {
+	// Timers on the clock's goroutine draw from the request id stream too,
+	// so two seeded runs of one fan-out answer the same calls with other
+	// request ids. Neither they nor an order they decide may show: the two
+	// sends tie on kind, operation and resource, and differ in outcome
+	// (docs/guide/journal.md, "request ids normalized away").
+	build := func(root, sent, failed ids.RequestID, failedFirst bool) string {
+		j := newTestJournal(t, Options{})
+		call := func(parent ref.EventID, op ref.OperationID, rid ids.RequestID, outcome Outcome, touched ...aws.ARN) ref.EventID {
+			return mustRecord(t, j, Event{Cause: ref.Cause{Parent: parent}, Scope: scope(), Detail: APICall{
+				Op: op, RequestID: rid, Origin: ref.Internal{Via: ref.EventsTarget}, Resources: touched, Outcome: outcome,
+			}})
+		}
+		put := call(0, ref.OperationID{Service: "eventbridge", Name: "PutEvents"}, root, OK{})
+		send := func(rid ids.RequestID, outcome Outcome) {
+			call(put, ref.OperationID{Service: "sqs", Name: "SendMessage"}, rid, outcome, arn("sqs", "orders"))
+		}
+		refused := Failed{Identity: ErrorIdentity{Shape: "com.amazonaws.sqs#QueueDoesNotExist"}, Status: 400}
+		if failedFirst {
+			send(failed, refused)
+			send(sent, OK{})
+		} else {
+			send(sent, OK{})
+			send(failed, refused)
+		}
+		tree, ok := j.Trace(put)
+		if !ok {
+			t.Fatal("Trace found no tree")
+		}
+		text, err := json.Marshal(tree.Canonical())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text)
+	}
+	want := build("req-0", "req-1", "req-2", false)
+	if strings.Contains(want, "requestId") {
+		t.Errorf("canonical tree holds a request id: %s", want)
+	}
+	// Were the order decided by the ids, one of these pairs would swap it.
+	for i := range 8 {
+		n := strconv.Itoa(i)
+		got := build(ids.RequestID("root-"+n), ids.RequestID("sent-"+n), ids.RequestID("failed-"+n), i%2 == 1)
+		if got != want {
+			t.Errorf("canonical trees differ by request ids\n got %s\nwant %s", got, want)
+		}
 	}
 }
 

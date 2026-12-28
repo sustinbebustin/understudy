@@ -144,8 +144,12 @@ type Trace struct {
 }
 
 // CanonicalTrace is the normalized tree two runs of one workload agree on
-// (ARCHITECTURE.md 12): ids replaced by tree positions, wall-clock values
-// dropped, children sorted by kind, operation and resource.
+// when both have the same seed and a frozen clock (ARCHITECTURE.md 12): event
+// ids replaced by tree positions, request ids and wall-clock values dropped,
+// children sorted by kind, operation and resource. Call inputs and emulator
+// times stay as recorded, so without a seed the ids inside an input differ;
+// an SNS notification delivered without raw message delivery carries a
+// signature and a certificate URL that differ even with one.
 type CanonicalTrace struct {
 	// Position is the path from the root: "0", "0.2".
 	Position string       `json:"position"`

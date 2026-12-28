@@ -95,18 +95,20 @@ func (j *Journal) trace(id ref.EventID) (*Tree, bool) {
 // OutsideTrace is the position of a linked event outside the tree.
 const OutsideTrace = "-"
 
-// CanonicalTree is the normalized view of a Tree that two runs of the same
-// workload agree on (ARCHITECTURE.md 12): event ids are replaced by tree
-// positions, wall-clock and transport values are dropped and children are
-// sorted by kind, operation and resource rather than by id.
+// CanonicalTree is the normalized view of a Tree that two seeded runs of the
+// same workload agree on (ARCHITECTURE.md 12): event ids are replaced by tree
+// positions, request ids, wall-clock and transport values are dropped and
+// children are sorted by kind, operation and resource rather than by id.
 type CanonicalTree struct {
 	// Position is the path from the root: "0" for the root, "0.2" for its
 	// third child.
 	Position string `json:"position"`
-	// Event has zero ID, Cause, Links and Wall; an APICall has zero Latency
-	// and TraceHeader (an X-Amzn-Trace-Id holds epoch seconds and random
-	// bits) and, when its origin is External, a zero RemoteAddr (the client's
-	// ephemeral port); an Invocation has zero Init and Duration, and the
+	// Event has zero ID, Cause, Links and Wall; an APICall has zero
+	// RequestID (seeded calls that run concurrently draw theirs in no fixed
+	// order), Latency and TraceHeader (an X-Amzn-Trace-Id holds epoch
+	// seconds and random bits) and, when its origin is External, a zero
+	// RemoteAddr (the client's ephemeral port); a Delivery's HTTP exchange
+	// has zero Duration, an Invocation has zero Init and Duration, and the
 	// clock modes of a ClockChanged drop Running.Offset and
 	// Scaled.AnchorWall.
 	Event Event `json:"event"`
@@ -452,17 +454,26 @@ func (n *cnode) render(positions map[ref.EventID]string) CanonicalTree {
 	return out
 }
 
-// normalize drops what differs between two runs of the same workload: ids,
-// wall-clock values, trace headers and the caller's address, whose port is
-// ephemeral.
+// normalize drops what differs between two runs of the same workload: event
+// and request ids, wall-clock values, trace headers and the caller's address,
+// whose port is ephemeral. Siblings are ordered by a hash of the result, so
+// whatever it leaves in decides their order too.
 func normalize(e Event) Event {
 	e.ID, e.Cause, e.Links, e.Wall = 0, ref.Cause{}, nil, time.Time{}
 	switch d := e.Detail.(type) {
 	case APICall:
-		d.Latency, d.TraceHeader = 0, ""
+		d.RequestID, d.Latency, d.TraceHeader = "", 0, ""
 		if ext, ok := d.Origin.(ref.External); ok {
 			ext.RemoteAddr = netip.AddrPort{}
 			d.Origin = ext
+		}
+		e.Detail = d
+	case Delivery:
+		if d.HTTP != nil {
+			// The journal holds the same exchange, so change a copy.
+			exchange := *d.HTTP
+			exchange.Duration = 0
+			d.HTTP = &exchange
 		}
 		e.Detail = d
 	case Invocation:
@@ -471,7 +482,7 @@ func normalize(e Event) Event {
 	case ClockChanged:
 		d.From, d.To = normalizeMode(d.From), normalizeMode(d.To)
 		e.Detail = d
-	case Delivery, TimerFired, StateChange, FaultInjected, Advisory, Unclaimed, Gap, AdminAction, Redrive:
+	case TimerFired, StateChange, FaultInjected, Advisory, Unclaimed, Gap, AdminAction, Redrive:
 	}
 	return e
 }
