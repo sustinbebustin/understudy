@@ -23,7 +23,9 @@ func alarmActionOps() []string {
 // alarmSwitches are the rows of cloudwatch-alarms.md 12.2 that package
 // alarm and the service implement: cadence, window, range, the
 // missing-data algorithm, warm-up, the texts, the notification and event
-// payloads, and what a refused action does (12.4).
+// payloads, and what a refused action does (12.4); and the one the
+// enforcer implements for them, the aws:SourceOwner of an SNS action's
+// publish (5.3).
 func alarmSwitches() []fidelity.Entry {
 	// The alarm recordings are evidence only: their steps wait on AWS's
 	// evaluations or read SQS queues the deliveries filled, which the
@@ -118,6 +120,16 @@ func alarmSwitches() []fidelity.Entry {
 			Name: "cloudwatch.alarm.sns.fifo-group", Value: "sha256-hex-of-alarm-arn,uuid-dedup-id",
 			Label: evidence.AWSRecorded, Ref: alarmResearch + "#53-delivery", Record: "CWA-13", Ops: alarmActionOps(),
 			Settles: unreplayed("CWA-13 recorded"),
+		},
+		{
+			// The enforcer supplies the key when it decides the publish
+			// (package enforce, sourceOwner): a topic's default policy is
+			// conditioned on it alone.
+			Name: "cloudwatch.alarm.sns.source-owner", Value: "present",
+			Label: evidence.Inferred, Ref: alarmResearch + "#53-delivery", Record: "CWA-25", Ops: alarmActionOps(),
+			Settles: fidelity.NoScenario{Reason: "unrecorded: AWS delivered through a topic that had its default policy (CWA-11, CWA-16), which admits only a call carrying " +
+				"AWS:SourceOwner, and SNS documents CloudWatch among the services that set aws:SourceOwner when publishing; no recording shows the key or its value " +
+				"(iam-enforcement-surfaces.md 7.2)"},
 		},
 		{
 			Name: "cloudwatch.alarm.events.actions-disabled", Value: "events-sent",

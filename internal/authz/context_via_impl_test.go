@@ -23,6 +23,33 @@ func TestBuildContextSuppliesTheForwardingService(t *testing.T) {
 	})
 }
 
+// A delivery carries aws:SourceOwner only when it says it sends one: a
+// CloudWatch alarm publishing to a topic does, and an EventBridge rule does
+// not, which is why a topic's default policy admits the one and refuses the
+// other (iam-enforcement-surfaces.md 7.2, inferred).
+func TestBuildContextSuppliesTheSourceOwnerADeliverySends(t *testing.T) {
+	topic := on("arn:aws:sns:us-east-1:111122223333:alerts", "111122223333")
+	alarm := contextInput(identity.ServicePrincipal{Name: "cloudwatch.amazonaws.com"}, "sns:Publish", topic)
+	alarm.Via = authz.Delivery{
+		Source:        arnOf("arn:aws:cloudwatch:us-east-1:111122223333:alarm:cpu"),
+		SourceAccount: account("111122223333"), SourceOwner: account("111122223333"),
+	}
+	checkKeys(t, "an alarm's notification", authz.BuildContext(alarm), map[string]presence{
+		"aws:SourceArn":     present("arn:aws:cloudwatch:us-east-1:111122223333:alarm:cpu"),
+		"aws:SourceAccount": present("111122223333"),
+		"aws:SourceOwner":   present("111122223333"),
+	})
+	rule := contextInput(identity.ServicePrincipal{Name: "events.amazonaws.com"}, "sns:Publish", topic)
+	rule.Via = authz.Delivery{Source: arnOf("arn:aws:events:us-east-1:111122223333:rule/r"), SourceAccount: account("111122223333")}
+	checkKeys(t, "a rule's delivery", authz.BuildContext(rule), map[string]presence{
+		"aws:SourceAccount": present("111122223333"),
+		"aws:SourceOwner":   absent,
+	})
+	direct := contextInput(userOf("111122223333", "ana", "AIDAANAEXAMPLE000001"), "sns:Publish", topic)
+	// IAM-ENF-17: a direct call carries no AWS:SourceOwner.
+	checkKeys(t, "a direct call", authz.BuildContext(direct), map[string]presence{"aws:SourceOwner": absent})
+}
+
 // The KMS call SQS makes to store what SNS delivers carries the delivery's
 // aws:SourceArn and aws:SourceAccount beside kms:ViaService, so AWS's
 // least-privilege key policy for an encrypted queue, which admits

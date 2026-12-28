@@ -121,7 +121,8 @@ func (s *Sources) resourceOf(pair kernel.Pair, account aws.AccountID) (authz.Res
 // (iam-enforcement-surfaces.md 9): a forward-access call with the endpoint of the service that
 // forwards it (kms:ViaService, iam-enforcement-surfaces.md 9.2) and the
 // source keys of the delivery it is made for (8.1), an execution role's, a
-// delivery with its source keys, else a direct call.
+// delivery with its source keys and the aws:SourceOwner it sends (7.2),
+// else a direct call.
 //
 // SQS is the one service that forwards a call for a delivery. AWS says the
 // source keys are not supported for EventBridge to an encrypted topic
@@ -142,15 +143,53 @@ func via(c *kernel.Call) authz.Via {
 	case kernel.AsExecutionRole:
 		return authz.ExecutionRole{}
 	case kernel.AsService:
-		return deliveryOf(m)
+		d := deliveryOf(m)
+		d.SourceOwner = sourceOwner(m, serviceOf(c))
+		return d
 	case kernel.AsPlatform, nil:
 	}
 	return authz.Direct{}
 }
 
-// deliveryOf is the source keys m's delivery sends.
+// deliveryOf is the aws:SourceArn and aws:SourceAccount m's delivery sends,
+// which a call forwarded for the delivery carries too.
 func deliveryOf(m kernel.AsService) authz.Delivery {
 	return authz.Delivery{Source: m.Source, SourceAccount: m.SourceAccount}
+}
+
+// cloudWatchPrincipal is the service principal an alarm's SNS action
+// publishes as (cloudwatch-alarms.md 5.3).
+const cloudWatchPrincipal = "cloudwatch.amazonaws.com"
+
+// sourceOwner is the aws:SourceOwner the delivery m sends to service: the
+// alarm's account when CloudWatch publishes to SNS, zero for every other
+// delivery (switch cloudwatch.alarm.sns.source-owner present). A call
+// forwarded for the delivery does not carry it: the page speaks of
+// publishing to SNS only.
+//
+// Inferred (iam-enforcement-surfaces.md 7.2). AWS delivered an alarm's
+// notification through a topic made by a bare create-topic (CWA-11, CWA-16),
+// whose default policy admits only a call carrying AWS:SourceOwner, the
+// owner's account (sns.md 2.2), and refused one whose policy was replaced
+// (CWA-23). SNS's access-policy page lists CloudWatch among the services
+// that "support aws:SourceOwner" "when publishing events to Amazon SNS",
+// the value "the 12-digit AWS account ID on whose behalf the service is
+// publishing data". No recording shows the key itself (CWA-25).
+//
+// The page's list also names API Gateway, SES and Lambda. understudy makes
+// no delivery to SNS as their service principal: a Lambda destination
+// publishes as the function's execution role (8.1). S3 and EventBridge are
+// on the page's aws:SourceAccount list only, so a topic's default policy
+// refuses them.
+func sourceOwner(m kernel.AsService, service ref.ServiceID) aws.AccountID {
+	if m.Name != cloudWatchPrincipal || service != "sns" {
+		return aws.AccountID{}
+	}
+	owner, err := aws.ParseAccountID(m.Source.Account)
+	if err != nil {
+		return aws.AccountID{}
+	}
+	return owner
 }
 
 // serviceOf is the service of c's operation; "" for a call that names no
