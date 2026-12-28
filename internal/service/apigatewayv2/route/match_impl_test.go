@@ -144,8 +144,9 @@ func TestGreedyVariableFollowsTheTrailingSlashParameter(t *testing.T) {
 
 // Each segment is compared and bound unescaped ("API Gateway decodes
 // URL-encoded request parameters", apigateway-http.md 4.4), split before
-// it is unescaped, so %2F stays inside one segment (how AWS matches %2F
-// is UNVERIFIED, APIGW2-05); a path that does not unescape, or does not
+// it is unescaped, so %2F stays inside one segment. AWS makes %2F a slash
+// before it matches (recorded, APIGW2-05 step 14), which the data plane
+// does before it calls Match. A path that does not unescape, or does not
 // start with /, matches nothing, $default included.
 func TestMatchUnescapesEachSegment(t *testing.T) {
 	wantMatch(t, route.Table{{ID: "x", Key: keyed(route.MethodGet, lit("a"), pvar("x"))}}, http.MethodGet, "/a/b%2Fc", "x", map[string]string{"x": "b/c"})
@@ -166,9 +167,9 @@ func TestMatchUnescapesEachSegment(t *testing.T) {
 }
 
 // Tier 1 of apigateway-http.md 4.3 holds every full match, an ANY one
-// included (that ANY's place is inferred, APIGW2-05): when any non-greedy
-// route matches, the selected route is non-greedy, and when only greedy
-// routes and $default match, a greedy one is selected.
+// included (recorded, APIGW2-05 step 22): when any non-greedy route
+// matches, the selected route is non-greedy, and when only greedy routes
+// and $default match, a greedy one is selected.
 func TestMatchPutsEveryFullMatchFirst(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		tbl, q := genTable().Draw(t, "table"), genRequest().Draw(t, "request")

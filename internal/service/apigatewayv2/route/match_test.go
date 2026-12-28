@@ -14,8 +14,9 @@ import (
 )
 
 // matching is the matcher part of the apigatewayv2.route.matching switch,
-// the value the data plane matches with. What it picks is UNVERIFIED
-// (apigateway-http.md 4.4, APIGW2-05); tests of those choices read it.
+// the value the data plane matches with. Its letter case and trailing
+// slash choices are recorded (APIGW2-05 steps 09, 21 and 12), its HEAD
+// choice is UNVERIFIED (apigateway-http.md 4.4); tests of them read it.
 func matching() route.Matching { return apigatewayv2.RouteMatchingSwitch().Value.Matching }
 
 func lit(v string) route.Segment    { return route.Literal{Value: v} }
@@ -105,8 +106,9 @@ func TestMatchDecodesPathParameters(t *testing.T) {
 
 // Literal case, trailing slashes and HEAD are matched as the Matching
 // parameter says; which of each AWS does is the route.matching switch's
-// UNVERIFIED choice (apigateway-http.md 4.4, APIGW2-05), so each side of
-// each flag is checked here and the switch's side by the data plane.
+// choice (apigateway-http.md 4.4; recorded for all but HEAD, APIGW2-05),
+// so each side of each flag is checked here and the switch's side by the
+// data plane.
 func TestMatchFollowsItsParameter(t *testing.T) {
 	pets := route.Table{{ID: "pets", Key: keyed(route.MethodGet, lit("pets"))}}
 	for _, sensitive := range []bool{true, false} {

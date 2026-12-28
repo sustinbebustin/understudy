@@ -467,10 +467,12 @@ func TestResponseV2AsRecorded(t *testing.T) {
 }
 
 // The answers API Gateway gives before any integration runs, each the
-// apigatewayv2.front.answers or route.matching switch's (apigateway-http.md
-// 4.5: Not Found for no stage and no route is documented, the rest
-// UNVERIFIED, APIGW2-05, APIGW2-06): an unknown API id, no route, no
-// stage, a stage without a deployment, a route without a target.
+// apigatewayv2.front.answers switch's (apigateway-http.md 4.5). Recorded
+// on 2026-11-03: no route (APIGW2-06 step 04), no stage (step 07), a stage
+// without a deployment (APIGW2-04 step 02), and that a route without a
+// target takes no part in routing (APIGW2-05 step 17). An unknown API id
+// has no answer on AWS, where its host does not resolve (APIGW2-06 step
+// 08); understudy's is its own.
 func TestGatewayAnswers(t *testing.T) {
 	front := apigatewayv2.FrontAnswersSwitch().Value
 	run(t, func(h *harness) {
@@ -635,9 +637,10 @@ func TestBareStageIsRootValues(t *testing.T) {
 }
 
 // disableExecuteApiEndpoint stops the default endpoint answering (the
-// model's documentation, apigateway-http.md 3.1); its answer and when it
-// takes effect are the switch's DisabledEndpoint (UNVERIFIED, APIGW2-06),
-// here at once, and re-enabling serves again.
+// model's documentation, apigateway-http.md 3.1); its answer is the
+// switch's DisabledEndpoint (recorded 60 s after the update, APIGW2-06
+// step 09). It takes effect at once here, which is UNVERIFIED, and
+// re-enabling serves again.
 func TestDisabledEndpoint(t *testing.T) {
 	run(t, func(h *harness) {
 		id, _ := h.lambdaAPI("2.0", "GET /hello")
@@ -652,8 +655,10 @@ func TestDisabledEndpoint(t *testing.T) {
 }
 
 // HEAD, letter case and a trailing slash match as the
-// apigatewayv2.route.matching switch says (UNVERIFIED, apigateway-http.md
-// 4.4, APIGW2-05); a request matching nothing is the switch's NoRoute.
+// apigatewayv2.route.matching switch says (apigateway-http.md 4.4): letter
+// case and the trailing slash are recorded (APIGW2-05 steps 09, 21 and
+// 12), HEAD is UNVERIFIED (step 07's answer does not show its route). A
+// request matching nothing is the front.answers switch's NoRoute.
 func TestRouteMatchingFollowsTheSwitch(t *testing.T) {
 	m := apigatewayv2.RouteMatchingSwitch().Value
 	noRoute := apigatewayv2.FrontAnswersSwitch().Value.NoRoute
@@ -713,8 +718,8 @@ func TestStageServesOnlyItsDeployment(t *testing.T) {
 // "If you enable automatic deployments, changes to an API are
 // automatically released for you" (the stages page, apigateway-http.md
 // finding 7): with autoDeploy a new route serves as soon as CreateRoute
-// returns, and a deleted one stops as soon as DeleteRoute returns (the
-// delay is UNVERIFIED, APIGW2-04).
+// returns, and a deleted one stops as soon as DeleteRoute returns (on AWS
+// a stage was recorded serving a second later, APIGW2-04).
 func TestAutoDeployServesChangesAtOnce(t *testing.T) {
 	run(t, func(h *harness) {
 		id, integration := h.lambdaAPI("2.0", "GET /a")
@@ -818,10 +823,11 @@ func TestSourceARN(t *testing.T) {
 }
 
 // A function error, malformed output and any other Lambda refusal answer
-// the switch's FunctionError ({"message":"Internal Server Error"} is
-// documented, its status UNVERIFIED, apigateway-http.md 5.6, APIGW2-10);
-// Lambda's payload limit answers TooLarge; Lambda without Docker answers
-// 501 naming Docker, never an AWS-shaped error.
+// the switch's FunctionError (500 {"message":"Internal Server Error"},
+// recorded for a function error, APIGW2-10 steps 01 and 02;
+// apigateway-http.md 4.5, 5.6); Lambda's payload limit answers TooLarge;
+// Lambda without Docker answers 501 naming Docker, never an AWS-shaped
+// error.
 func TestFunctionFailures(t *testing.T) {
 	fa := apigatewayv2.FailureAnswersSwitch().Value
 	run(t, func(h *harness) {
@@ -857,7 +863,8 @@ func TestMalformedV1Response(t *testing.T) {
 }
 
 // An invocation that runs past the integration's TimeoutInMillis answers
-// the switch's Timeout (UNVERIFIED, apigateway-http.md 5.6, APIGW2-10).
+// the switch's Timeout (recorded, APIGW2-10 step 03; apigateway-http.md
+// 5.6).
 func TestIntegrationTimeout(t *testing.T) {
 	run(t, func(h *harness) {
 		id, integration := h.lambdaAPI("2.0", "GET /slow")
@@ -872,7 +879,7 @@ func TestIntegrationTimeout(t *testing.T) {
 // before anything else, an unknown API id included, and an event over
 // Lambda's synchronous limit answers TooLarge without invoking
 // (apigateway-http.md 4.7; the sizes are the switch's MaxBody and
-// MaxEvent, the answers UNVERIFIED, APIGW2-10).
+// MaxEvent, the answers recorded, APIGW2-10 steps 04 and 06).
 func TestSizeLimits(t *testing.T) {
 	fa := apigatewayv2.FailureAnswersSwitch().Value
 	run(t, func(h *harness) {

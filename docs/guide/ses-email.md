@@ -341,9 +341,9 @@ understudy ses messages --output json | jq '.messages[0] | {subject, text, html,
 v1 and v2 templates are one store: `aws sesv2 create-email-template` makes a template `aws ses send-templated-email` can use, and `aws ses create-template` one that v2 `Template` content can name. v2 templates also carry tags, read and changed through the template's ARN:
 
 ```sh
-aws sesv2 create-email-template --template-name welcome \
+aws sesv2 create-email-template --template-name greeting \
   --template-content '{"Subject":"Hi {{name}}","Text":"Dear {{name}}"}' --tags Key=team,Value=mail
-aws sesv2 list-tags-for-resource --resource-arn arn:aws:ses:us-east-1:000000000000:template/welcome
+aws sesv2 list-tags-for-resource --resource-arn arn:aws:ses:us-east-1:000000000000:template/greeting
 ```
 
 ```json
@@ -359,10 +359,10 @@ aws sesv2 list-tags-for-resource --resource-arn arn:aws:ses:us-east-1:0000000000
 
 A v2 template operation on a template the account and region do not hold is `NotFoundException`, `DeleteEmailTemplate` included; v1 `DeleteTemplate` of one succeeds.
 
-Templates list in creation order, 10 to a page unless the call asks for another size. A page's `NextToken` names the template the next page starts at, so a teardown loop that deletes each page as it reads it reaches every template, and one created meanwhile is not listed twice. The pages below are those of a store that holds no other template, so `welcome` from above goes first:
+Templates list in creation order, 10 to a page unless the call asks for another size. A page's `NextToken` names the template the next page starts at, so a teardown loop that deletes each page as it reads it reaches every template, and one created meanwhile is not listed twice. The pages below are those of a store that holds no other template, so `welcome` and `greeting` from above go first:
 
 ```sh
-aws ses delete-template --template-name welcome
+for n in welcome greeting; do aws ses delete-template --template-name "$n"; done
 for n in invoice receipt reminder; do aws ses create-template --template "TemplateName=$n,TextPart=Hello"; done
 aws ses list-templates --no-paginate --max-items 2
 ```
@@ -379,7 +379,7 @@ aws ses list-templates --no-paginate --max-items 2
             "CreatedTimestamp": "2026-10-30T09:00:00+00:00"
         }
     ],
-    "NextToken": "djF8c2VzLkxpc3RUZW1wbGF0ZXN8MDAwMDAwMDAwMDAwMDAwMDAwMDQ"
+    "NextToken": "djF8c2VzLkxpc3RUZW1wbGF0ZXN8MDAwMDAwMDAwMDAwMDAwMDAwMDU"
 }
 ```
 

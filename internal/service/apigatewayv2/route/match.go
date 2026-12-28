@@ -6,9 +6,10 @@ import (
 	"strings"
 )
 
-// Matching is how Match decides what AWS leaves unrecorded
-// (apigateway-http.md 4.4, APIGW2-05): the apigatewayv2.route.matching
-// switch's value.
+// Matching is the choices Match takes from its caller, the
+// apigatewayv2.route.matching switch's value (apigateway-http.md 4.4).
+// What AWS does is recorded for letter case and trailing slashes
+// (APIGW2-05 steps 09, 21 and 12) and not for HEAD.
 type Matching struct {
 	// CaseSensitive compares literal segments byte for byte; false folds
 	// case.
