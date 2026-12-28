@@ -122,7 +122,7 @@ Evidence is the weakest claim attributed to the operation, and how many of its c
 | apigateway | 124 | 0 | 0 | 39 | 85 | 0 | 1 |
 | apigatewayv2 | 103 | 0 | 2 | 29 | 72 | 0 | 1 |
 | cloudwatch | 55 | 4 | 0 | 11 | 40 | 0 | 0 |
-| dynamodb | 58 | 5 | 2 | 20 | 31 | 0 | 0 |
+| dynamodb | 58 | 4 | 2 | 21 | 31 | 0 | 0 |
 | dynamodbstreams | 4 | 1 | 0 | 3 | 0 | 0 | 0 |
 | eventbridge | 57 | 6 | 1 | 15 | 35 | 1 | 0 |
 | iam | 180 | 10 | 1 | 59 | 110 | 1 | 0 |
@@ -454,17 +454,16 @@ Raw operations:
 
 | Operation | Status | Evidence | Note |
 |---|---|---|---|
-| DeleteTable | full | third-party-recorded, 2 of 3 claims |  |
+| DeleteTable | full | inferred, 1 of 4 claims |  |
 | DescribeLimits | full | third-party-recorded, 2 of 3 claims |  |
-| DescribeTable | full | third-party-recorded, 2 of 3 claims |  |
+| DescribeTable | full | inferred, 1 of 4 claims |  |
 | ListTables | full | third-party-recorded, 2 of 3 claims |  |
-| UpdateTable | full | third-party-recorded, 2 of 3 claims |  |
 | DescribeContinuousBackups | stored-only | third-party-recorded, 2 of 3 claims | point-in-time recovery is recorded and described; no backups are taken, and the restore operations are not implemented |
 | UpdateContinuousBackups | stored-only | third-party-recorded, 2 of 3 claims | point-in-time recovery is recorded and described; no backups are taken, and the restore operations are not implemented |
 | BatchExecuteStatement | partial | third-party-recorded, 2 of 3 claims | aws-differs: dynamodb-local: requests are never throttled; inject com.amazonaws.dynamodb#ThrottlingException with a fault rule; aws-differs: dynamodb-local: table names inside statements resolve case-insensitively, so a statement naming a case twin of a table acts on that table; dynamodb:PartiQLSelect, the first action the operation lists, is recorded and authorized for every call, and every PartiQL action on any resource, since the tables are inside the statements, where AWS authorizes each statement's own action on its table or index |
 | BatchGetItem | partial | third-party-recorded, 2 of 3 claims | aws-differs: dynamodb-local: provisioned throughput is never enforced; inject ProvisionedThroughputExceededException or com.amazonaws.dynamodb#ThrottlingException with a fault rule |
 | BatchWriteItem | partial | third-party-recorded, 2 of 3 claims | aws-differs: dynamodb-local: provisioned throughput is never enforced; inject ProvisionedThroughputExceededException or com.amazonaws.dynamodb#ThrottlingException with a fault rule |
-| CreateTable | partial | third-party-recorded, 2 of 3 claims | aws-differs: dynamodb-local: table names are case-insensitive, so a name that differs from an existing table's only in case is refused with ResourceInUseException |
+| CreateTable | partial | inferred, 1 of 4 claims | aws-differs: dynamodb-local: table names are case-insensitive, so a name that differs from an existing table's only in case is refused with ResourceInUseException; aws-differs: dynamodb-local: an OnDemandThroughput that names only one of MaxReadRequestUnits and MaxWriteRequestUnits is refused with ValidationException |
 | DeleteItem | partial | third-party-recorded, 2 of 3 claims | aws-differs: dynamodb-local: provisioned throughput is never enforced; inject ProvisionedThroughputExceededException or com.amazonaws.dynamodb#ThrottlingException with a fault rule; aws-differs: dynamodb-local: a write never conflicts with a transaction in progress; inject TransactionConflictException with a fault rule |
 | DescribeContributorInsights | partial | inferred, 1 of 4 claims | contributor insights is never enabled: UpdateContributorInsights is unbound, so a table always answers DISABLED |
 | DescribeTimeToLive | partial | third-party-recorded, 2 of 3 claims | aws-differs: understudy: an expired item is deleted on the emulator clock as soon as it expires, where AWS deletes within days; a second TTL change to a table within an hour of emulator time is refused, as on AWS |
@@ -480,6 +479,7 @@ Raw operations:
 | TransactWriteItems | partial | third-party-recorded, 2 of 3 claims | aws-differs: dynamodb-local: provisioned throughput is never enforced; inject ProvisionedThroughputExceededException or com.amazonaws.dynamodb#ThrottlingException with a fault rule; aws-differs: dynamodb-local: transactions never conflict; AWS cancels a conflicting transaction with TransactionCanceledException and the cancellation reason TransactionConflict; inject it with a fault rule whose members set CancellationReasons (smithy-protocol-tests.md 12.4); dynamodb:PutItem, the first action the operation lists, is recorded and authorized on every table of every call, where AWS authorizes each item's own action (PutItem, UpdateItem, DeleteItem or ConditionCheckItem) on its own table |
 | UntagResource | partial | third-party-recorded, 2 of 3 claims | stream ARNs are not taggable in understudy; AWS tags existing streams |
 | UpdateItem | partial | third-party-recorded, 2 of 3 claims | aws-differs: dynamodb-local: provisioned throughput is never enforced; inject ProvisionedThroughputExceededException or com.amazonaws.dynamodb#ThrottlingException with a fault rule; aws-differs: dynamodb-local: a write never conflicts with a transaction in progress; inject TransactionConflictException with a fault rule |
+| UpdateTable | partial | inferred, 1 of 4 claims | aws-differs: dynamodb-local: a change to an existing index's OnDemandThroughput is accepted and ignored; a table's that names only one of MaxReadRequestUnits and MaxWriteRequestUnits answers 500 InternalFailure |
 | UpdateTimeToLive | partial | third-party-recorded, 2 of 3 claims | aws-differs: understudy: an expired item is deleted on the emulator clock as soon as it expires, where AWS deletes within days; a second TTL change to a table within an hour of emulator time is refused, as on AWS |
 | CreateBackup | unbound | unassessed |  |
 | CreateGlobalTable | unbound | unassessed |  |
@@ -1803,7 +1803,7 @@ Internal operations:
 
 Named behavior choice points, labelled by what backs their values, with the research they rest on and the parity scenario step that settles them, or why none does. A recorded deviation, where AWS was recorded doing otherwise, keeps the label of understudy's own choice and a reason that opens "AWS contradicts it". The count and order follow the label the code states; the Label column shows the recording's verdict where a replayed step settles or contradicts the switch.
 
-275 switches: 151 aws-recorded, 2 third-party-recorded, 22 aws-doc, 100 inferred.
+276 switches: 151 aws-recorded, 2 third-party-recorded, 22 aws-doc, 101 inferred.
 
 | Switch | Value | Label | Reference | Settled by |
 |---|---|---|---|---|
@@ -1994,6 +1994,7 @@ Named behavior choice points, labelled by what backs their values, with the rese
 | `cloudwatch.get-metric-statistics.order` | `timestamp-ascending,then-unit` | inferred | docs/research/cloudwatch-alarms.md#92-response | none: AWS documents no order ("Data points are not returned in chronological order"), so no recording can pin one |
 | `cloudwatch.put-metric-data.timestamp-window` | `wall-or-emulator` | inferred | docs/research/secrets-logs-events-alarms.md#52-putmetricdata | none: AWS has one clock: which of understudy's two the windows read is understudy's choice, which no recording settles |
 | `dynamodb.authorize.index-resource` | `table-and-index-arn` | inferred | docs/research/iam-enforcement-surfaces.md#10.5 | none: unrecorded: IAM-ENF-44 waits in the recording queue (iam-enforcement-surfaces.md 13); a public report has AWS deciding a Scan of an index on the table: a policy naming the index alone was denied there; whether AWS decides it on the index too is unknown, so understudy asks on both |
+| `dynamodb.on-demand-throughput.unset` | `left-out` | inferred | docs/research/dynamodb-local.md#61-on-demand-maximum-throughput | none: unrecorded: DDB-ODT-01 waits in the recording queue (dynamodb-local.md 6.1); the Terraform provider's acceptance tests, whose passes against AWS are posted, expect an index without a maximum to read back without the member |
 | `dynamodb.streams.sequence-number` | `decimal-21` | inferred | docs/research/dynamodb-streams.md#43-sequence-numbers | none: recorded in dynamodb/DDBS-09: AWS numbers records with 23 digits above a 21-digit StartingSequenceNumber, which neither value does |
 | `events.input-path.unmatched` | `not-delivered` | inferred | docs/research/secrets-logs-events-alarms.md#45-targets | none: unrecorded: no recording delivers to a target whose InputPath selects nothing |
 | `events.passrole.denied` | `AccessDeniedException 400 for the whole call, before the rule is looked up` | inferred | docs/research/iam-enforcement-surfaces.md#10.4 | none: unrecorded: IAM-ENF-45 waits in the recording queue (iam-enforcement-surfaces.md 13) |

@@ -37,10 +37,10 @@ func (s *Service) creation(ctx context.Context, c *kernel.Call, in *dynamodbapi.
 // table Local holds that the shim never saw created (one Local kept under
 // --persist without the archive, created after the last checkpoint before
 // a crash) is adopted: its record is built from Local's description, with
-// Local's CreationDateTime and a TableId derived from the table's path, so
-// the shim operations answer for it as for any table. missing is the
-// answer when neither holds it, and when the scope holds only a case twin,
-// which Local would describe in its place.
+// Local's CreationDateTime and on-demand maximums and a TableId derived
+// from the table's path, so the shim operations answer for it as for any
+// table. missing is the answer when neither holds it, and when the scope
+// holds only a case twin, which Local would describe in its place.
 func (s *Service) recorded(ctx context.Context, c *kernel.Call, name string, missing *awserr.Error) (Table, *awserr.Error) {
 	if t, ok := s.lookup(c.Scope(), name); ok {
 		return t, nil
@@ -76,6 +76,7 @@ func (s *Service) recorded(ctx context.Context, c *kernel.Call, name string, mis
 		adopted.Created = clock.FromWire(*out.Table.CreationDateTime)
 	}
 	adopted.Billing = adoptedBilling(out.Table.BillingModeSummary, adopted.Created)
+	adopted.Maximums = capped(nil, out.Table.OnDemandThroughput)
 	return kernel.Write(c, s.cells, c.Scope(), func(st *State, _ clock.Instant, tx *kernel.Tx) (Table, *awserr.Error) {
 		if t, ok := st.Tables[name]; ok {
 			tx.Unchanged()

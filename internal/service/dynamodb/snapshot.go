@@ -128,13 +128,14 @@ func (s *Service) exportTable(ctx context.Context, k tableKey) (store.Section, b
 
 // recreate is the CreateTable request that rebuilds the table d describes:
 // its keys, indexes, billing, streams and deletion protection. What the
-// shim owns is restored from the cell sections instead.
+// shim owns is restored from the cell sections instead, with the on-demand
+// maximums of the table that Local dropped.
 func recreate(d *dynamodbapi.TableDescription) *dynamodbapi.CreateTableInput {
 	in := &dynamodbapi.CreateTableInput{
 		AttributeDefinitions:      d.AttributeDefinitions,
 		KeySchema:                 d.KeySchema,
 		DeletionProtectionEnabled: d.DeletionProtectionEnabled,
-		OnDemandThroughput:        d.OnDemandThroughput,
+		OnDemandThroughput:        replayedMaximums(d.OnDemandThroughput),
 	}
 	if d.TableName != nil {
 		in.TableName = *d.TableName
@@ -159,7 +160,7 @@ func recreate(d *dynamodbapi.TableDescription) *dynamodbapi.CreateTableInput {
 	for _, x := range d.GlobalSecondaryIndexes {
 		g := dynamodbapi.GlobalSecondaryIndex{
 			IndexName: smithy.Deref(x.IndexName), KeySchema: x.KeySchema, Projection: derefProjection(x.Projection),
-			OnDemandThroughput: x.OnDemandThroughput,
+			OnDemandThroughput: replayedMaximums(x.OnDemandThroughput),
 		}
 		if provisioned {
 			g.ProvisionedThroughput = throughput(x.ProvisionedThroughput)
@@ -167,6 +168,18 @@ func recreate(d *dynamodbapi.TableDescription) *dynamodbapi.CreateTableInput {
 		in.GlobalSecondaryIndexes = append(in.GlobalSecondaryIndexes, g)
 	}
 	return in
+}
+
+// replayedMaximums is the on-demand throughput Local describes, as a
+// CreateTable to Local sets it: nil when it sets no maximum. A noMaximum
+// beside a real maximum stays, since Local refuses a CreateTable that names
+// one of the two alone (dynamodb-local.md 6.1).
+func replayedMaximums(d *dynamodbapi.OnDemandThroughput) *dynamodbapi.OnDemandThroughput {
+	unset := func(units *int64) bool { return units == nil || *units == noMaximum }
+	if d == nil || unset(d.MaxReadRequestUnits) && unset(d.MaxWriteRequestUnits) {
+		return nil
+	}
+	return d
 }
 
 // throughput is the provisioned throughput a description reports, as a
@@ -345,8 +358,7 @@ type lateTable struct {
 // parseSection reads an item section, refusing one of another schema
 // version or layout before anything in Local changes.
 func parseSection(sec store.Section) (lateTable, error) {
-	// Version 3 wrote item sections exactly as version 4 does.
-	if sec.Version != stateVersion && sec.Version != stateVersionNoStreams {
+	if !readable(sec.Version) {
 		return lateTable{}, &store.VersionMismatchError{Path: sec.Path, Section: sec.Version, Running: stateVersion}
 	}
 	path, ok := strings.CutSuffix(sec.Path, sectionExt)
