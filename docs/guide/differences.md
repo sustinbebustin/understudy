@@ -114,6 +114,7 @@ The only Kinesis recording is of its access-denial answer (`kinesis/IAM-ENF/36-k
   - `S3ObjectStorageMode REFERENCE` copies the archive as `COPY` does, the account's code-storage quota is not enforced, and layers are never signed.
   - Two layers with a file and a directory at the same path fail the invoke, since what AWS does is unrecorded.
 - A runtime's base image is pulled on a zip function's first invoke, not at `CreateFunction`; `understudy images pull` pulls them ahead.
+- After a crash or a timeout the next invocation runs in a new execution environment, with an empty `/tmp`, a log stream of its own and an `INIT_START` line. AWS documents that it may reset the same environment instead, which keeps `/tmp` and logs no separate init.
 - `EphemeralStorage` is not enforced: `/tmp` is an unsized volume.
 - Data written to `/tmp` counts against the function's memory until the host writes it to disk. On a host with a slow disk, such as a GitHub-hosted runner, a function that writes a file close to or larger than its memory size without syncing can end in `Runtime.OutOfMemory` where Lambda succeeds. Syncing as it writes (`fsync`), or a larger `MemorySize`, avoids it.
 
