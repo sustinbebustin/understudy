@@ -8,14 +8,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sustinbebustin/understudy/internal/api/eventbridgeapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
 	"github.com/sustinbebustin/understudy/internal/api/sfnapi"
+	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awserr"
+	"github.com/sustinbebustin/understudy/internal/clock"
+	"github.com/sustinbebustin/understudy/internal/identity"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
 	"github.com/sustinbebustin/understudy/internal/protocol/jsonx"
 	"github.com/sustinbebustin/understudy/internal/protocol/smithy/document"
+	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/service/logs"
 	"github.com/sustinbebustin/understudy/internal/service/sfn"
 )
@@ -25,8 +30,9 @@ import (
 const settle = time.Minute
 
 // harness is a kernel with Step Functions, a real Logs service (log group
-// checks), and a stub Lambda Invoke that records every call and answers
-// with lambda.
+// checks), a stub Lambda Invoke that records every call and answers with
+// lambda, and a stub event bus that records every service event, or refuses
+// it with busErr when that is set.
 type harness struct {
 	*kerneltest.K
 	svc *sfn.Service
@@ -34,6 +40,17 @@ type harness struct {
 	mu      sync.Mutex
 	invokes []invocation
 	lambda  func(c *kernel.Call, in *lambdaapi.InvokeInput) (*lambdaapi.InvokeOutput, *awserr.Error)
+	bus     []busEvent
+	busErr  *awserr.Error
+}
+
+// busEvent is one PutServiceEventInternal call the stub bus took.
+type busEvent struct {
+	in        eventbridgeapi.PutServiceEventInternalInput
+	principal identity.Principal
+	scope     aws.Scope
+	origin    ref.Origin
+	at        clock.Instant
 }
 
 // invocation is one Invoke the stub received.
@@ -57,8 +74,17 @@ func run(t *testing.T, fn func(h *harness), opts ...kerneltest.Option) {
 			h.mu.Unlock()
 			return answer(c, in)
 		})
+		k.Stub(eventbridgeapi.OpPutServiceEventInternal, func(_ context.Context, c *kernel.Call, in *eventbridgeapi.PutServiceEventInternalInput) (*eventbridgeapi.PutServiceEventInternalOutput, *awserr.Error) {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if h.busErr != nil {
+				return nil, h.busErr
+			}
+			h.bus = append(h.bus, busEvent{in: *in, principal: c.Principal(), scope: c.Scope(), origin: c.Origin(), at: c.Admitted()})
+			return &eventbridgeapi.PutServiceEventInternalOutput{}, nil
+		})
 		fn(h)
-	}, append([]kerneltest.Option{kerneltest.Services(sfnapi.Service(), lambdaapi.Service(), logsapi.Service())}, opts...)...)
+	}, append([]kerneltest.Option{kerneltest.Services(sfnapi.Service(), lambdaapi.Service(), logsapi.Service(), eventbridgeapi.Service())}, opts...)...)
 }
 
 // invoked returns the Invoke calls the stub received.

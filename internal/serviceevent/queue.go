@@ -1,9 +1,9 @@
 // Package serviceevent sends the events an AWS service puts on
 // EventBridge's default bus about its own resources, such as a CloudWatch
-// alarm's state change, a Parameter Store change or an S3 object change in
-// a bucket with EventBridge enabled, through EventBridge's
-// internal PutServiceEventInternal operation after the write that made the
-// change commits (ADR 0015).
+// alarm's state change, a Parameter Store change, an S3 object change in
+// a bucket with EventBridge enabled or a Step Functions execution's status
+// change, through EventBridge's internal PutServiceEventInternal operation
+// after the write that made the change commits (ADR 0015).
 //
 // A Queue sends them in the order of the writes that made them, so they
 // reach the bus, draw their seeded ids and enqueue their rule targets'
@@ -24,6 +24,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 
 	"github.com/sustinbebustin/understudy/internal/api/eventbridgeapi"
 	"github.com/sustinbebustin/understudy/internal/aws"
@@ -61,21 +62,26 @@ type Queue struct {
 	mu sync.Mutex
 	// flushed wakes the drainer waiting for the event at the head to be
 	// flushed.
-	flushed  sync.Cond
+	flushed sync.Cond
+	// pending are the events not sent yet; the one being sent stays at its
+	// head until its send returns.
 	pending  []*Queued
 	draining bool
 }
 
 // Queued is one event, the call it is sent on behalf of and the instant
 // it is admitted at (zero: the call's admission). flushed, under the
-// queue's lock, is set once its call has flushed it; sent is closed once
-// it has been sent or its send has failed.
+// queue's lock, is set once its call has flushed it; withdrawn is set once
+// Withdraw has dropped it, and is read without the queue's lock; sent is
+// closed once it has been sent, its send has failed or it was skipped as
+// withdrawn.
 type Queued struct {
-	parent  *kernel.Call
-	at      clock.Instant
-	event   Event
-	flushed bool
-	sent    chan struct{}
+	parent    *kernel.Call
+	at        clock.Instant
+	event     Event
+	flushed   bool
+	withdrawn atomic.Bool
+	sent      chan struct{}
 }
 
 // New is an empty queue sending through k, which reports a lost event to
@@ -133,6 +139,21 @@ func (q *Queue) FlushLater(last *Queued) {
 	q.k.Go(kernel.DeliveryAttempt, func(ctx context.Context) { q.drain(ctx, nil) })
 }
 
+// Withdraw drops the events queued for the scopes covers reports true, the
+// one being sent included unless it has reached the bus, so a reset or a
+// snapshot load takes them with the resources they report. The caller runs
+// under the kernel gate's exclusive side, as Stateful.Reset and Import do,
+// so an event is either on the bus before Withdraw or never on it.
+func (q *Queue) Withdraw(covers func(aws.Scope) bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, item := range q.pending {
+		if covers(item.event.Scope) {
+			item.withdrawn.Store(true)
+		}
+	}
+}
+
 // release marks the events queued for parent as flushed, so the drainer
 // may send them, and makes the caller the drainer or reports that another
 // is.
@@ -168,19 +189,19 @@ func (q *Queue) drain(ctx context.Context, stop *Queued) {
 			return
 		}
 		item := q.pending[0]
-		q.pending = q.pending[1:]
 		q.mu.Unlock()
 		q.send(ctx, item)
+		q.mu.Lock()
+		q.pending = q.pending[1:]
+		rest := len(q.pending)
+		if item == stop && rest == 0 {
+			q.draining = false
+		}
+		q.mu.Unlock()
 		close(item.sent)
 		if item != stop {
 			continue
 		}
-		q.mu.Lock()
-		rest := len(q.pending)
-		if rest == 0 {
-			q.draining = false
-		}
-		q.mu.Unlock()
 		if rest > 0 {
 			q.k.Go(kernel.DeliveryAttempt, func(ctx context.Context) { q.drain(ctx, nil) }) //nolint:contextcheck // the rest is tracked work that outlives the request which drained up to its own event
 		}
@@ -191,16 +212,20 @@ func (q *Queue) drain(ctx context.Context, stop *Queued) {
 // send puts item's event on the default bus of its scope as its service
 // principal, on behalf of its call, which has flushed it and so holds no
 // cell lock. A kernel without EventBridge, or a failed send, loses the
-// event; it is not retried.
+// event; it is not retried. A withdrawn event is not sent, or stopped where
+// it is held (kernel.Target.Withdrawn), and is not reported as lost.
 func (q *Queue) send(ctx context.Context, item *Queued) {
+	if item.withdrawn.Load() {
+		return
+	}
 	e := &item.event
 	if _, bound := q.k.Bindings().Status(eventbridgeapi.OpPutServiceEventInternal.Descriptor()).(kernel.Bound); !bound {
 		q.lost(ctx, e, "this kernel has no EventBridge PutServiceEventInternal")
 		return
 	}
-	t := kernel.Target{Scope: e.Scope, As: kernel.AsPlatform{Name: e.Principal}, Via: e.Via, At: item.at}
+	t := kernel.Target{Scope: e.Scope, As: kernel.AsPlatform{Name: e.Principal}, Via: e.Via, At: item.at, Withdrawn: item.withdrawn.Load}
 	in := &eventbridgeapi.PutServiceEventInternalInput{Source: e.Source, DetailType: e.DetailType, Detail: e.Detail, Resources: e.Resources}
-	if _, err := kernel.Invoke(ctx, q.k, item.parent, eventbridgeapi.OpPutServiceEventInternal, t, in); err != nil {
+	if _, err := kernel.Invoke(ctx, q.k, item.parent, eventbridgeapi.OpPutServiceEventInternal, t, in); err != nil && !item.withdrawn.Load() {
 		q.lost(ctx, e, why(err.AsError()))
 	}
 }

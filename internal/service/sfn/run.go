@@ -15,6 +15,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/journal"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/service/sfn/asl"
+	"github.com/sustinbebustin/understudy/internal/serviceevent"
 )
 
 // TimerStep fires one engine timer of an execution: a state transition.
@@ -64,21 +65,21 @@ const TimerExpire kernel.TimerKind = "sfn.expire"
 // api/API_StartExecution, dg/service-quotas).
 const retention = 90 * 24 * time.Hour
 
-// advance applies ev to the running execution ref names, at at, and keeps
-// what the engine did (record). An execution that is gone or closed is
-// left alone.
-func (s *Service) advance(tx *kernel.Tx, st *State, ref executionRef, ev asl.Event, at clock.Instant) *awserr.Error {
+// advance applies ev to the running execution ref names, at at, on behalf
+// of c, and keeps what the engine did (record), whose status change event
+// it returns for the caller to flush. An execution that is gone or closed
+// is left alone.
+func (s *Service) advance(c *kernel.Call, tx *kernel.Tx, st *State, ref executionRef, ev asl.Event, at clock.Instant) (*serviceevent.Queued, *awserr.Error) {
 	rec, ok := st.Executions[ref.key()]
 	if _, done := rec.Engine.Outcome(); !ok || done {
-		return nil
+		return nil, nil
 	}
 	def, err := s.definitions.parse(rec.Run.Definition)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	x, events, effects := asl.Step(def, EngineRules(), intrinsicSource{s.ids}, rec.Engine, ev)
-	s.record(tx, st, ref, rec, x, events, effects, at)
-	return nil
+	return s.record(c, tx, st, ref, rec, x, events, effects, at), nil
 }
 
 // maxParsed bounds the definitions parsedDefinitions keeps.
@@ -120,17 +121,19 @@ func (p *parsedDefinitions) parse(definition string) (*asl.Definition, *awserr.E
 // record stores into st what one engine Step did to the execution rec at
 // at: the new engine state, the events it wrote, and its effects as timers
 // armed and disarmed in tx and the stop instant. An execution that ends is
-// journaled as a StateChange from RUNNING to its status and armed for
-// removal after its retention; the last one of a DELETING machine to end
-// removes the machine (stepfunctions-api.md 5.4).
-func (s *Service) record(tx *kernel.Tx, st *State, ref executionRef, rec Execution, x asl.Execution, events []asl.HistoryEvent, effects []asl.Effect, at clock.Instant) {
+// journaled as a StateChange from RUNNING to its status, armed for removal
+// after its retention and reported to EventBridge on behalf of c by the
+// event record returns, nil while it runs; the caller flushes it. The last
+// execution of a DELETING machine to end removes the machine
+// (stepfunctions-api.md 5.4).
+func (s *Service) record(c *kernel.Call, tx *kernel.Tx, st *State, ref executionRef, rec Execution, x asl.Execution, events []asl.HistoryEvent, effects []asl.Effect, at clock.Instant) *serviceevent.Queued {
 	rec.Engine = x
 	// Appending in place is safe: the stored slice's length does not cover
 	// what is appended until the record is stored back, and every read
 	// clones the events it returns under the cell lock. Cloning here would
 	// copy a 25,000-event history at every step.
 	rec.Events = append(rec.Events, historyRecords(events)...)
-	finished := false
+	var ended *serviceevent.Queued
 	for _, e := range effects {
 		switch e := e.(type) {
 		case asl.ArmTimer:
@@ -138,8 +141,8 @@ func (s *Service) record(tx *kernel.Tx, st *State, ref executionRef, rec Executi
 		case asl.CancelTimer:
 			tx.Disarm(s.stepKind, timerID(ref, e.Timer))
 		case asl.Finish:
-			finished = true
 			rec.Stopped = at
+			ended = s.events.Push(c, at, statusChangeEvent(ref, &rec))
 			tx.Record(ref.machine.scope, journal.StateChange{
 				Resource: ref.arn(),
 				From:     journal.ResourceState(sfnapi.ExecutionStatusRunning),
@@ -151,9 +154,10 @@ func (s *Service) record(tx *kernel.Tx, st *State, ref executionRef, rec Executi
 		}
 	}
 	st.Executions[ref.key()] = rec
-	if m, ok := st.Machines[ref.machine.name]; finished && ok && m.Deleting && !hasRunning(st, m.Name) {
+	if m, ok := st.Machines[ref.machine.name]; ended != nil && ok && m.Deleting && !hasRunning(st, m.Name) {
 		delete(st.Machines, m.Name)
 	}
+	return ended
 }
 
 // hasRunning reports whether the machine named machine has a running
@@ -180,9 +184,13 @@ func (s *Service) onStep(c *kernel.Call, key clock.TimerKey, due clock.Instant) 
 	if _, ok := s.cells.Lookup(ref.machine.scope); !ok {
 		return
 	}
+	var ended *serviceevent.Queued
 	_, err := kernel.Write(c, s.cells, ref.machine.scope, func(st *State, _ clock.Instant, tx *kernel.Tx) (struct{}, *awserr.Error) {
-		return struct{}{}, s.advance(tx, st, ref, asl.TimerFired{At: due.Wire(), Timer: timer}, due)
+		var err *awserr.Error
+		ended, err = s.advance(c, tx, st, ref, asl.TimerFired{At: due.Wire(), Timer: timer}, due)
+		return struct{}{}, err
 	})
+	s.events.FlushLater(ended)
 	if err != nil {
 		s.k.Log().LogAttrs(context.Background(), slog.LevelError, "a Step Functions execution could not take its next step and stays RUNNING; start a new execution after fixing the error",
 			slog.String("execution", ref.arn().String()), slog.String("error", err.Message))
