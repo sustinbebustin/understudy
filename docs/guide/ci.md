@@ -14,7 +14,7 @@ understudy images pull --runtime python3.13
 - `health --wait` exits 0 once every service is ready, 4 if the time runs out, and 3 if nothing ever answered.
 - `env --format github` writes `AWS_ENDPOINT_URL`, dummy credentials and a region for every later step. Its explanatory comments go to stderr, so the file stays valid. Use `--format dotenv` or `sh` elsewhere.
 - `images pull` takes the pinned Lambda base images' pull out of the first test's timing. Skip it if no test runs Lambda.
-- `--seed` makes generated identifiers repeat from run to run, [except request ids](configuration.md#common-setups).
+- `--seed` makes generated identifiers repeat from run to run, [as long as no call overlaps a delivery](configuration.md#common-setups).
 
 After the tests, collect what explains a failure:
 

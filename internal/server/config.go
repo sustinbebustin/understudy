@@ -46,7 +46,8 @@ type Config struct {
 	TLS TLS
 	// ClockStart is how the emulator clock starts; nil is ClockRunning.
 	ClockStart ClockStart
-	// Seed makes every generated id reproducible; nil draws from crypto/rand.
+	// Seed makes generated ids reproducible, as far as ADR 0018 goes; nil
+	// draws from crypto/rand.
 	Seed *uint64
 	// DefaultAccount is the account of a call whose access key understudy
 	// does not know (accounts.default), and of a hot-reload binding or an

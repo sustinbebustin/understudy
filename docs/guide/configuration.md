@@ -43,7 +43,7 @@ understudy serve --listen 127.0.0.1:0 --ready-file ready.json
 
 The CLI finds a server at `UNDERSTUDY_ENDPOINT`, else at the port `UNDERSTUDY_LISTEN` names, else at `http://127.0.0.1:4566`; every command also takes `--endpoint`.
 
-Reproducible runs: with `--seed N`, generated identifiers (message ids, receipt handles, key ids) repeat from run to run for the same sequence of calls. Request ids are the exception: deliveries in the background draw from the same sequence as your calls, so a call made while they run can be answered with a different request id. A frozen clock takes wall time out of the picture:
+Reproducible runs: with `--seed N`, generated identifiers (message ids, receipt handles, key ids) repeat from run to run for the same sequence of calls, as long as no call overlaps the work an earlier one started. Deliveries in the background draw from the same sequences as your calls, so a call made while they run can get another request id, another message id, or another secret ARN, whose suffix comes from the request id. Run `understudy settle` before the call to keep them the same. The request ids of the deliveries' own calls can differ either way. A frozen clock takes wall time out of the picture:
 
 ```sh
 understudy serve --seed 42 --clock frozen@2026-01-01T00:00:00Z

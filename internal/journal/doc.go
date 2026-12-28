@@ -78,11 +78,12 @@
 //     random bits, and APICall.RequestID: internal deliveries, the timers
 //     that start them and the client's own calls draw request ids from one
 //     stream while they run concurrently, so even a seed does not fix which
-//     call gets which (ADR 0018). Call inputs, delivery messages and
-//     emulator times stay as recorded, so generated values inside them show,
-//     and two runs agree on them only as far as ADR 0018 holds: with the
-//     same seed and a frozen clock, and never on what SNS's unseeded signing
-//     key decides, a notification's signature and certificate URL. Siblings that
+//     call gets which (ADR 0018, amendment 2026-12-28). It masks the
+//     request id a failure's text quotes, in a message, a drop reason or a
+//     dead letter's input, for the same reason. The rest of a call's input
+//     and emulator times stay as recorded, so generated values inside them
+//     show, and two runs agree on them only as far as ADR 0018 holds; that
+//     amendment lists what differs even then. Siblings that
 //     tie on kind, operation and resources sort by a hash of their normalized
 //     subtree and what their links point at (an ancestor by level, another
 //     event in the tree by the climb to the common ancestor and its content,
