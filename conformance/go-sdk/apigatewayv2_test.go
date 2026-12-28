@@ -194,10 +194,16 @@ const apigwHandler = `import json
 def handler(event, context):
     ctx = event.get("requestContext", {})
     method = event.get("httpMethod") or ctx.get("http", {}).get("method")
+    headers = event.get("headers", {})
+    trace = {
+        "names": [k for k in headers if k.lower() == "x-amzn-trace-id"],
+        "values": [v for k, v in headers.items() if k.lower() == "x-amzn-trace-id"],
+        "multi": event.get("multiValueHeaders", {}).get("X-Amzn-Trace-Id"),
+    }
     return {
         "statusCode": 200,
         "headers": {"content-type": "application/json", "x-conformance": "yes"},
-        "body": json.dumps({"version": event.get("version"), "method": method, "stage": ctx.get("stage"),
+        "body": json.dumps({"version": event.get("version"), "method": method, "stage": ctx.get("stage"), "trace": trace,
                             "routeKey": event.get("routeKey"), "pathParameters": event.get("pathParameters")}),
     }
 `
@@ -282,6 +288,14 @@ func TestAPIGatewayV2InvokesLambda(t *testing.T) {
 			ok(t, json.Unmarshal(r.body, &seen), "decoding the function's view")
 			if seen.Version != version || seen.Method != http.MethodGet || seen.Stage != "$default" {
 				t.Errorf("the function saw version %q, method %q, stage %q; want %s, GET, $default", seen.Version, seen.Method, seen.Stage, version)
+			}
+			// The header API Gateway adds: X-Amzn-Trace-Id in a 1.0 event's
+			// headers and multiValueHeaders, lower case in a 2.0 event
+			// (APIGW2-08 and APIGW2-07 01-get, recorded 2026-11-03).
+			if version == "1.0" {
+				wantAddedTrace(t, r.body, "X-Amzn-Trace-Id", true)
+			} else {
+				wantAddedTrace(t, r.body, "x-amzn-trace-id", false)
 			}
 		})
 	}

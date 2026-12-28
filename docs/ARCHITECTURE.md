@@ -72,7 +72,7 @@ internal/
   logsfilter/                   CloudWatch Logs filter pattern compiler and matcher
   schedexpr/                    EventBridge rate and cron parser, next-fire; Scheduler's at(), rate and cron (ParseScheduler) and cron in a time zone (NextIn)
   httpevent/                    Lambda payload format 2.0 request event and response inference, shared by function URLs and HTTP APIs; the 1.0 event and response of API Gateway
-  lambdaproxy/                  the Lambda proxy plumbing REST and HTTP APIs share: body read, event request, function policy check, invoke within the integration timeout
+  lambdaproxy/                  the Lambda proxy plumbing REST and HTTP APIs share: body read, event request and its trace header, function policy check, invoke within the integration timeout
   policydoc/                    IAM policy document parse and validate; least-privilege rendering
   policycatalogue/              the AWS managed policy catalogue: validated model, canonical JSON codec, lazy embedded load (gunzip, then parse)
   docker/                       Engine API client over the unix socket: typed errors, stdcopy, progress, events

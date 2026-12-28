@@ -8,6 +8,8 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -236,6 +238,7 @@ const restHandler = `import json
 
 def handler(event, context):
     ctx = event["requestContext"]
+    headers = event["headers"]
     return {
         "statusCode": 201,
         "headers": {"content-type": "application/json", "x-conformance": "yes"},
@@ -245,9 +248,42 @@ def handler(event, context):
             "method": event["httpMethod"],
             "stage": ctx["stage"],
             "id": event["pathParameters"]["id"],
+            "trace": {
+                "names": [k for k in headers if k.lower() == "x-amzn-trace-id"],
+                "values": [v for k, v in headers.items() if k.lower() == "x-amzn-trace-id"],
+                "multi": event["multiValueHeaders"].get("X-Amzn-Trace-Id"),
+            },
         }),
     }
 `
+
+// addedTrace is the X-Amzn-Trace-Id API Gateway adds to a request whose
+// client sent none, as every recorded Lambda proxy event carries it: the
+// Root= part alone, such as Root=1-6aea0fd0-46b81a3245fd19c82fed097f
+// (APIGW1 16-get, APIGW2-07 and APIGW2-08 01-get, recorded 2026-11-03;
+// apigateway-rest.md 5.1, apigateway-http.md 5.1, 5.2).
+var addedTrace = regexp.MustCompile(`^Root=1-[0-9a-f]{8}-[0-9a-f]{24}$`)
+
+// wantAddedTrace checks the trace header a function found in its event's
+// headers and reported as the "trace" member of its answer: one header,
+// called name, holding the form addedTrace, and with multi the same value
+// alone in multiValueHeaders. The suite's HTTP client sends no trace
+// header of its own.
+func wantAddedTrace(t *testing.T, body []byte, name string, multi bool) {
+	t.Helper()
+	var seen struct {
+		Trace struct{ Names, Values, Multi []string }
+	}
+	ok(t, json.Unmarshal(body, &seen), "decoding the trace header the function saw")
+	tr := seen.Trace
+	if !slices.Equal(tr.Names, []string{name}) || len(tr.Values) != 1 || !addedTrace.MatchString(tr.Values[0]) {
+		t.Errorf("the event's trace headers are %v = %v, want one %s holding Root=1-<8 hex>-<24 hex>", tr.Names, tr.Values, name)
+		return
+	}
+	if multi && !slices.Equal(tr.Multi, tr.Values) {
+		t.Errorf("multiValueHeaders.%s = %v, want %v", name, tr.Multi, tr.Values)
+	}
+}
 
 // deployRestHandler creates a python3.13 function running restHandler and
 // deletes it when the test ends.
@@ -279,7 +315,9 @@ func deployRestHandler(t *testing.T, fnName string) string {
 // An AWS_PROXY method on /items/{id} reaches a real function through the
 // path fallback, with the permission "${execution_arn}/*/*" for
 // apigateway.amazonaws.com (apigateway-rest.md 5.4); the function sees the
-// REST 1.0 event (5.1) and its proxy response is the client's (5.2).
+// REST 1.0 event (5.1), with the X-Amzn-Trace-Id API Gateway adds in
+// headers and multiValueHeaders, and its proxy response is the client's
+// (5.2).
 func TestAPIGatewayRestInvokesLambda(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -315,4 +353,5 @@ func TestAPIGatewayRestInvokesLambda(t *testing.T) {
 	if seen != want {
 		t.Errorf("the function saw %+v, want %+v", seen, want)
 	}
+	wantAddedTrace(t, got.body, "X-Amzn-Trace-Id", true)
 }

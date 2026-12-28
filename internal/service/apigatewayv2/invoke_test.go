@@ -1,9 +1,11 @@
 package apigatewayv2_test
 
 import (
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -343,6 +345,74 @@ func TestPayloadV1(t *testing.T) {
 			t.Errorf("requestContext = %v, want account %s, api %s, stage $default", rc, account, id)
 		}
 	})
+}
+
+// addedTrace is the x-amzn-trace-id API Gateway adds to a request: the
+// Root= part alone, Root=1-<8 hex>-<24 hex>, in all 59 recorded HTTP API
+// events (APIGW2-04 to -08 and -11 to -13, recorded 2026-11-03;
+// apigateway-http.md 5.1, 5.2).
+var addedTrace = regexp.MustCompile(`^Root=1-([0-9a-f]{8})-[0-9a-f]{24}$`)
+
+// API Gateway adds x-amzn-trace-id to a request whose client sent none
+// (recorded 2026-11-03: curl sent Host, User-Agent and Accept;
+// apigateway-http.md 5.1, 5.2). The event's header names are the recorded
+// ones: lower case in a 2.0 event (APIGW2-07 01-get, "x-amzn-trace-id":
+// "Root=1-6ae957ad-3b5aa80601c649de385758fa"), X-Amzn-Trace-Id in a 1.0
+// event's headers and multiValueHeaders (APIGW2-08 01-get,
+// "Root=1-6ae957b1-04e2cd734698c4f569a95d02"). Its 8 hex digits are the
+// request time in epoch seconds: 6ae957ad beside timeEpoch 1793677229885,
+// as in every recorded event. Each request gets its own.
+func TestEventCarriesTheTraceHeaderAPIGatewayAdds(t *testing.T) {
+	for _, tc := range []struct {
+		version, name, timeMember string
+		names                     []string
+	}{
+		{"2.0", "x-amzn-trace-id", "timeEpoch", []string{
+			"accept", "content-length", "host", "user-agent", "x-amzn-trace-id", "x-forwarded-for", "x-forwarded-port", "x-forwarded-proto",
+		}},
+		{"1.0", "X-Amzn-Trace-Id", "requestTimeEpoch", []string{
+			"Content-Length", "Host", "User-Agent", "X-Amzn-Trace-Id", "X-Forwarded-For", "X-Forwarded-Port", "X-Forwarded-Proto", "accept",
+		}},
+	} {
+		t.Run("payload "+tc.version, func(t *testing.T) {
+			run(t, func(h *harness) {
+				id, _ := h.lambdaAPI(tc.version, "GET /hello")
+				traces := map[string]bool{}
+				for range 2 {
+					r := h.request(http.MethodGet, pathURL(id, "/hello"), "")
+					r.Header.Set("User-Agent", "curl/8.23.0")
+					r.Header.Set("Accept", "*/*")
+					if rec := h.send(r); rec.Code != http.StatusOK {
+						t.Fatalf("GET /hello = %d %s, want the function's 200", rec.Code, rec.Body)
+					}
+					calls := h.fn.invocations()
+					ev := calls[len(calls)-1].event(h)
+					headers := strs(ev["headers"])
+					if got := slices.Sorted(maps.Keys(headers)); !slices.Equal(got, tc.names) {
+						t.Fatalf("headers names = %v, want the recorded %v", got, tc.names)
+					}
+					trace := headers[tc.name]
+					m := addedTrace.FindStringSubmatch(trace)
+					if len(m) != 2 {
+						t.Fatalf("headers.%s = %q, want Root=1-<8 hex>-<24 hex>", tc.name, trace)
+					}
+					ms, ok := obj(h, ev, "requestContext")[tc.timeMember].(float64)
+					if want := fmt.Sprintf("%08x", int64(ms)/1000); !ok || m[1] != want {
+						t.Errorf("%s %q carries time %s, want %s: %s %d in seconds", tc.name, trace, m[1], want, tc.timeMember, int64(ms))
+					}
+					if tc.version == "1.0" {
+						if mv, ok := obj(h, ev, "multiValueHeaders")[tc.name].([]any); !ok || !slices.Equal(mv, []any{trace}) {
+							t.Errorf("multiValueHeaders.%s = %v, want [%s]", tc.name, obj(h, ev, "multiValueHeaders")[tc.name], trace)
+						}
+					}
+					traces[trace] = true
+				}
+				if len(traces) != 2 {
+					t.Errorf("two requests carry %d trace ids %v, want one each", len(traces), slices.Collect(maps.Keys(traces)))
+				}
+			})
+		})
+	}
 }
 
 // How a 2.0 response is read (apigateway-http.md 5.3): output without a

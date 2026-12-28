@@ -417,7 +417,7 @@ func (s *Service) invokeFunction(ctx context.Context, c *kernel.Call, r *http.Re
 		PathParameters: t.params,
 		StageVariables: t.stageVariables,
 		At:             c.Admitted().Wire(),
-		TraceID:        c.Trace(),
+		TraceID:        lambdaproxy.TraceHeader(c),
 		Authorizer:     httpevent.NoAuthorizer{},
 	})
 	if eerr != nil {
