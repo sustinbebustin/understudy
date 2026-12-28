@@ -344,12 +344,12 @@ func tokenListings() []tokenListing {
 }
 
 // A NextToken is understudy's own and opaque, and each listing reads only
-// the tokens its own pages issued. Any other answers as a malformed token
-// always has: InvalidParameterValue on v1 and BadRequestException on v2,
-// naming the token and the operation (understudy's text; AWS's answer is
-// unrecorded). That holds for text that is no token, for a position of the
-// form the listings issued before they paged by key, and for a token of
-// another listing, v1's of the same resources included.
+// the tokens its own pages issued. Any other is refused: InvalidParameterValue
+// on v1 and BadRequestException on v2, naming the token and the operation
+// (understudy's text; AWS's answer is unrecorded, ses.md 11.4). That holds
+// for text that is no token, for a token of another listing, v1's of the
+// same resources included, and for a position, the form all six listings
+// issued and read alike before they paged by key.
 func TestListingsRefuseTokensTheyDidNotIssue(t *testing.T) {
 	run(t, func(h *harness) {
 		for _, name := range []string{"one", "two"} {

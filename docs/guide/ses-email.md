@@ -359,9 +359,10 @@ aws sesv2 list-tags-for-resource --resource-arn arn:aws:ses:us-east-1:0000000000
 
 A v2 template operation on a template the account and region do not hold is `NotFoundException`, `DeleteEmailTemplate` included; v1 `DeleteTemplate` of one succeeds.
 
-Templates list in creation order, 10 to a page unless the call asks for another size. A page's `NextToken` names the template the next page starts at, so a teardown loop that deletes each page as it reads it reaches every template, and one created meanwhile is not listed twice:
+Templates list in creation order, 10 to a page unless the call asks for another size. A page's `NextToken` names the template the next page starts at, so a teardown loop that deletes each page as it reads it reaches every template, and one created meanwhile is not listed twice. The pages below are those of a store that holds no other template, so `welcome` from above goes first:
 
 ```sh
+aws ses delete-template --template-name welcome
 for n in invoice receipt reminder; do aws ses create-template --template "TemplateName=$n,TextPart=Hello"; done
 aws ses list-templates --no-paginate --max-items 2
 ```
@@ -378,13 +379,16 @@ aws ses list-templates --no-paginate --max-items 2
             "CreatedTimestamp": "2026-10-30T09:00:00+00:00"
         }
     ],
-    "NextToken": "djF8c2VzLkxpc3RUZW1wbGF0ZXN8MDAwMDAwMDAwMDAwMDAwMDAwMDM"
+    "NextToken": "djF8c2VzLkxpc3RUZW1wbGF0ZXN8MDAwMDAwMDAwMDAwMDAwMDAwMDQ"
 }
 ```
 
+The token's text depends on the templates the store has held, deleted ones included, so take it from the page:
+
 ```sh
+token=$(aws ses list-templates --no-paginate --max-items 2 | jq -r .NextToken)
 aws ses delete-template --template-name invoice
-aws ses list-templates --no-paginate --max-items 2 --next-token djF8c2VzLkxpc3RUZW1wbGF0ZXN8MDAwMDAwMDAwMDAwMDAwMDAwMDM
+aws ses list-templates --no-paginate --max-items 2 --next-token "$token"
 ```
 
 ```json
