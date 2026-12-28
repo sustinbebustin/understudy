@@ -37,9 +37,9 @@ const (
 // store synced, to tmp/ before it is taken; under it run only the file
 // operations that must be atomic with the index: the rename that publishes a
 // blob, the rename that detaches a deleted blob from sha256/ into tmp/
-// (Release, Prune or a refused Import), and the open in Open and Range. So a
-// concurrent Put of the same bytes never renames onto a file being removed
-// and an open never races the removal of its blob. No sync and no unlink runs
+// (Release or Prune), and the open in Open and Range. So a concurrent Put or
+// Import of the same bytes never renames onto a file being removed and an
+// open never races the removal of its blob. No sync and no unlink runs
 // under it: Sync makes the renames durable without the mutex, and detached
 // blobs and duplicate temporary files are deleted after unlocking, so Pin and
 // Retain, which run under the snapshot gate and cell locks, never wait on a
@@ -158,8 +158,14 @@ func NewDisk(root *os.Root) (*Store, error) {
 // expected size, or negative when unknown; it only steers where the bytes are
 // buffered and is never trusted as the real size.
 func (s *Store) Put(ctx context.Context, r io.Reader, sizeHint int64) (Ref, int64, error) {
-	ref, n, _, err := s.put(ctx, r, sizeHint, 1)
-	return ref, n, err
+	b, err := s.stage(ctx, r, sizeHint)
+	if err != nil {
+		return Ref{}, 0, err
+	}
+	if err := s.publish(b); err != nil {
+		return Ref{}, 0, err
+	}
+	return b.ref, b.size, nil
 }
 
 // Open returns a reader over the whole blob.
@@ -234,11 +240,12 @@ func (s *Store) Release(ref Ref) error {
 	})
 }
 
-// Prune deletes every blob with no references: blobs NewDisk indexed or
-// Import added that no loaded state retained, including those an Import that
-// failed part-way left behind. The snapshot load and the --persist startup
-// call it once they have retained every blob the loaded state names; calling
-// it before that retain pass ends deletes blobs the state still needs.
+// Prune deletes every blob with no references: the blobs NewDisk indexed
+// that no loaded state retained. Nothing else leaves a blob without one: Put
+// and Import store a blob with a reference and the last Release deletes it.
+// The snapshot load and the --persist startup call it once they have
+// retained every blob the loaded state names; calling it before that retain
+// pass ends deletes blobs the state still needs.
 func (s *Store) Prune() error {
 	return s.detaching(func() ([]detached, error) {
 		var ds []detached
@@ -271,14 +278,7 @@ func (s *Store) Pin(refs []Ref) (unpin func() error, err error) {
 	for _, ref := range refs {
 		s.entries[ref].refs++
 	}
-	held := slices.Clone(refs)
-	return sync.OnceValue(func() error {
-		errs := make([]error, 0, len(held))
-		for _, ref := range held {
-			errs = append(errs, s.Release(ref))
-		}
-		return errors.Join(errs...)
-	}), nil
+	return s.unpinner(slices.Clone(refs)), nil
 }
 
 // Sync makes a disk store's sha256/ directory durable: every blob published,
@@ -308,31 +308,34 @@ func (s *Store) Refs() []Ref {
 	return slices.SortedFunc(maps.Keys(s.entries), func(a, b Ref) int { return strings.Compare(a.hex, b.hex) })
 }
 
-// Import copies every sha256/<hex> blob in src into the store with no
-// references; loading state retains the ones it uses. Each file is re-hashed
-// and refused with *CorruptBlobError when its bytes do not match its name.
-// A src with no sha256 directory (a snapshot whose state holds no blobs)
-// imports nothing. Blobs imported before a failure stay in the store,
-// unreferenced, until Prune.
-func (s *Store) Import(ctx context.Context, src fs.FS) error {
+// Import copies every sha256/<hex> blob in src into the store and holds one
+// reference to each for the caller, taken as the blob is stored or, when the
+// store already has it, found: from then on no Release by anyone else
+// deletes it. Loading state retains the blobs it uses and then calls unpin,
+// which drops the holds and with them every blob nothing else references;
+// calling unpin again does nothing. Each file is re-hashed, and one whose
+// bytes do not match its name is refused with *CorruptBlobError without
+// being stored. A src with no sha256 directory (a snapshot whose state holds
+// no blobs) imports nothing. An Import that fails has dropped the holds it
+// took, so it leaves the store's blobs and their reference counts as it
+// found them.
+func (s *Store) Import(ctx context.Context, src fs.FS) (unpin func() error, err error) {
 	des, err := fs.ReadDir(src, blobDir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return func() error { return nil }, nil
 	}
 	if err != nil {
-		return fmt.Errorf("list blobs to import: %w", err)
+		return nil, fmt.Errorf("list blobs to import: %w", err)
 	}
+	held := make([]Ref, 0, len(des))
 	for _, de := range des {
-		name := blobDir + "/" + de.Name()
-		want, err := ParseRef(de.Name())
-		if err != nil || !de.Type().IsRegular() {
-			return &UnexpectedFileError{Name: name}
+		ref, err := s.importOne(ctx, src, de)
+		if err != nil {
+			return nil, errors.Join(err, s.unpinner(held)())
 		}
-		if err := s.importOne(ctx, src, name, want); err != nil {
-			return err
-		}
+		held = append(held, ref)
 	}
-	return nil
+	return s.unpinner(held), nil
 }
 
 // Export returns a reader over the whole blob for the snapshot writer.
@@ -353,59 +356,125 @@ func (s *Store) Close() error {
 	return nil
 }
 
-func (s *Store) importOne(ctx context.Context, src fs.FS, name string, want Ref) error {
+// unpinner returns the unpin of a Pin or an Import: it releases one reference
+// to each of held, and calling it again does nothing.
+func (s *Store) unpinner(held []Ref) func() error {
+	return sync.OnceValue(func() error {
+		errs := make([]error, 0, len(held))
+		for _, ref := range held {
+			errs = append(errs, s.Release(ref))
+		}
+		return errors.Join(errs...)
+	})
+}
+
+// importOne stores the blob file de of src's sha256 directory, whose name
+// must be the Ref of its bytes, with one reference, and returns that Ref.
+func (s *Store) importOne(ctx context.Context, src fs.FS, de fs.DirEntry) (Ref, error) {
+	name := blobDir + "/" + de.Name()
+	want, err := ParseRef(de.Name())
+	if err != nil || !de.Type().IsRegular() {
+		return Ref{}, &UnexpectedFileError{Name: name}
+	}
 	f, err := src.Open(name)
 	if err != nil {
-		return fmt.Errorf("open blob %s to import: %w", name, err)
+		return Ref{}, fmt.Errorf("open blob %s to import: %w", name, err)
 	}
 	defer f.Close()
 	hint := int64(-1)
 	if info, err := f.Stat(); err == nil {
 		hint = info.Size()
 	}
-	got, _, created, err := s.put(ctx, f, hint, 0)
+	b, err := s.stage(ctx, f, hint)
 	if err != nil {
-		return fmt.Errorf("import blob %s: %w", name, err)
+		return Ref{}, fmt.Errorf("import blob %s: %w", name, err)
 	}
-	if got != want {
-		corrupt := &CorruptBlobError{Name: name, Got: got}
-		if !created {
-			// The bytes were already stored, by an earlier import or as a
-			// blob NewDisk indexed; they are valid under their own name.
-			return corrupt
-		}
-		return errors.Join(corrupt, s.dropUnreferenced(got))
+	if b.ref != want {
+		// Never published, so a stored blob that holds these bytes under
+		// their own name keeps its bytes and its reference count.
+		return Ref{}, errors.Join(&CorruptBlobError{Name: name, Got: b.ref}, s.discard(b))
 	}
-	return nil
+	if err := s.publish(b); err != nil {
+		return Ref{}, fmt.Errorf("import blob %s: %w", name, err)
+	}
+	return want, nil
 }
 
-// put stores r with refs initial references (one for Put, none for Import).
-// It reports created when the bytes were not stored before.
-func (s *Store) put(ctx context.Context, r io.Reader, sizeHint int64, refs int) (ref Ref, size int64, created bool, err error) {
+// staged is a body read and hashed but not yet in the index, so nothing can
+// open it: publish stores it and discard drops it.
+type staged struct {
+	ref  Ref
+	size int64
+	at   staging
+}
+
+// staging says where a staged body's bytes wait.
+//
+//sumtype:decl
+type staging interface{ isStaging() }
+
+type stagedInMemory struct{ b []byte }
+
+// stagedInFile names the file under tmp/ that holds the bytes.
+type stagedInFile struct{ name string }
+
+func (stagedInMemory) isStaging() {}
+func (stagedInFile) isStaging()   {}
+
+// stage reads r to the end, hashing it, into memory or a file under tmp/.
+func (s *Store) stage(ctx context.Context, r io.Reader, sizeHint int64) (staged, error) {
 	h := sha256.New()
 	src := io.TeeReader(ctxReader{ctx: ctx, r: r}, h)
 	var head [][]byte
 	if m, ok := s.mode.(memoryMode); ok && sizeHint <= m.limit {
 		chunks, n, complete, err := spool(src, m.limit, sizeHint)
 		if err != nil {
-			return Ref{}, 0, false, err
+			return staged{}, err
 		}
 		if complete {
-			ref := refOf(h)
-			return ref, n, s.publish(ref, n, inMemory{b: join(chunks)}, refs), nil
+			return staged{ref: refOf(h), size: n, at: stagedInMemory{b: join(chunks)}}, nil
 		}
 		head = chunks
 	}
 	tmp, n, err := s.writeTemp(head, src)
 	if err != nil {
-		return Ref{}, 0, false, err
+		return staged{}, err
 	}
-	ref = refOf(h)
-	created, err = s.publishFile(ref, n, tmp, refs)
-	if err != nil {
-		return Ref{}, 0, false, err
+	return staged{ref: refOf(h), size: n, at: stagedInFile{name: tmp}}, nil
+}
+
+// publish stores b with one reference, or adds one to the blob that already
+// holds its bytes. Storing or finding the blob and taking the reference are
+// one step under the mutex, so no Release comes between them.
+func (s *Store) publish(b staged) error {
+	switch at := b.at.(type) {
+	case stagedInMemory:
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if e, ok := s.entries[b.ref]; ok {
+			e.refs++
+			return nil
+		}
+		s.entries[b.ref] = &entry{refs: 1, size: b.size, place: inMemory(at)}
+		return nil
+	case stagedInFile:
+		return s.publishFile(b.ref, b.size, at.name)
 	}
-	return ref, n, created, nil
+	return nil
+}
+
+// discard drops a staged body that is not to be stored.
+func (s *Store) discard(b staged) error {
+	switch at := b.at.(type) {
+	case stagedInMemory:
+		return nil
+	case stagedInFile:
+		if err := s.root.Remove(at.name); err != nil {
+			return fmt.Errorf("discard temporary blob file of %s: %w", b.ref, err)
+		}
+		return nil
+	}
+	return nil
 }
 
 // writeTemp writes head then the rest of src to a new file under tmp/. A
@@ -432,64 +501,36 @@ func (s *Store) writeTemp(head [][]byte, src io.Reader) (name string, size int64
 	return name, size, nil
 }
 
-// publish indexes an in-memory blob, or adds refs to the stored one. It
-// reports whether it created the entry.
-func (s *Store) publish(ref Ref, size int64, place placement, refs int) (created bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if e, ok := s.entries[ref]; ok {
-		e.refs += refs
-		return false
-	}
-	s.entries[ref] = &entry{refs: refs, size: size, place: place}
-	return true
-}
-
-// publishFile renames tmp into place, or discards it when the bytes are
-// already stored. It reports whether it created the entry. The rename is
-// made durable by Sync, not here, so no sync runs under the mutex; a
+// publishFile renames tmp into place with one reference, or adds one to the
+// stored blob and discards tmp when the bytes are already stored. The rename
+// is made durable by Sync, not here, so no sync runs under the mutex; a
 // discarded duplicate, which nothing else names, is deleted after unlocking.
-func (s *Store) publishFile(ref Ref, size int64, tmp string, refs int) (created bool, err error) {
-	created, err = func() (bool, error) {
+func (s *Store) publishFile(ref Ref, size int64, tmp string) error {
+	created, err := func() (bool, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if e, ok := s.entries[ref]; ok {
-			e.refs += refs
+			e.refs++
 			return false, nil
 		}
 		if err := s.root.Rename(tmp, ref.path()); err != nil {
 			return false, fmt.Errorf("publish blob %s: %w", ref, err)
 		}
-		s.entries[ref] = &entry{refs: refs, size: size, place: onDisk{}}
+		s.entries[ref] = &entry{refs: 1, size: size, place: onDisk{}}
 		return true, nil
 	}()
 	switch {
 	case err != nil:
-		return false, errors.Join(err, s.root.Remove(tmp))
+		return errors.Join(err, s.root.Remove(tmp))
 	case created:
-		return true, nil
+		return nil
 	}
 	if err := s.root.Remove(tmp); err != nil {
-		// The Put fails, so it must not keep the references it added.
-		errs := []error{fmt.Errorf("discard duplicate temporary blob for %s: %w", ref, err)}
-		for range refs {
-			errs = append(errs, s.Release(ref))
-		}
-		return false, errors.Join(errs...)
+		// The Put or Import fails, so it must not keep the reference it
+		// added.
+		return errors.Join(fmt.Errorf("discard duplicate temporary blob for %s: %w", ref, err), s.Release(ref))
 	}
-	return false, nil
-}
-
-// dropUnreferenced deletes a blob nobody references, undoing a refused
-// import without touching a blob some state already holds.
-func (s *Store) dropUnreferenced(ref Ref) error {
-	return s.detaching(func() ([]detached, error) {
-		e, ok := s.entries[ref]
-		if !ok || e.refs > 0 {
-			return nil, nil
-		}
-		return s.detachLocked(ref, e)
-	})
+	return nil
 }
 
 // detached is a blob file moved from sha256/ to tmp/ under s.mu, to be deleted

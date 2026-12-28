@@ -359,7 +359,8 @@ func TestImportVerifiesContentAgainstNames(t *testing.T) {
 				"sha256/" + sha256Hex(small): {Data: small},
 				"sha256/" + sha256Hex(large): {Data: large},
 			}
-			if err := s.Import(t.Context(), good); err != nil {
+			unpin, err := s.Import(t.Context(), good)
+			if err != nil {
 				t.Fatal(err)
 			}
 			for _, body := range [][]byte{small, large} {
@@ -374,9 +375,12 @@ func TestImportVerifiesContentAgainstNames(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if err := unpin(); err != nil {
+				t.Fatal(err)
+			}
 
 			corrupt := fstest.MapFS{"sha256/" + sha256Hex([]byte("claimed")): {Data: []byte("actual")}}
-			err := s.Import(t.Context(), corrupt)
+			_, err = s.Import(t.Context(), corrupt)
 			if ce, ok := errors.AsType[*blob.CorruptBlobError](err); !ok || ce.Got.String() != sha256Hex([]byte("actual")) {
 				t.Fatalf("Import of a misnamed blob: error = %v, want *CorruptBlobError", err)
 			}
@@ -387,9 +391,102 @@ func TestImportVerifiesContentAgainstNames(t *testing.T) {
 			foreign := fstest.MapFS{"sha256/../../etc": {Data: []byte("x")}, "sha256/NOT-HEX": {Data: []byte("x")}}
 			// MapFS lists "sha256/../../etc" as the directory "sha256/..", which
 			// sorts first.
-			err = s.Import(t.Context(), foreign)
+			_, err = s.Import(t.Context(), foreign)
 			if ue, ok := errors.AsType[*blob.UnexpectedFileError](err); !ok || ue.Name != "sha256/.." {
 				t.Fatalf("Import of files whose names are not refs: error = %v, want *UnexpectedFileError naming sha256/..", err)
+			}
+		})
+	}
+}
+
+// The hold an Import takes on each blob, stored or found, keeps the blob
+// when the last other reference is released, and unpin drops it once.
+func TestImportHoldsEachBlobUntilUnpinned(t *testing.T) {
+	t.Parallel()
+	for _, m := range modes() {
+		t.Run(m.name, func(t *testing.T) {
+			t.Parallel()
+			s, root := m.open(t)
+			found, stored := bytes.Repeat([]byte("f"), 2*smallSpill), []byte("stored by the import")
+			foundRef := put(t, s, found, -1)
+			unpin, err := s.Import(t.Context(), fstest.MapFS{
+				"sha256/" + sha256Hex(found):  {Data: found},
+				"sha256/" + sha256Hex(stored): {Data: stored},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The reference the Put took is the last one but the import's.
+			if err := s.Release(foundRef); err != nil {
+				t.Fatal(err)
+			}
+			for _, body := range [][]byte{found, stored} {
+				ref, err := blob.ParseRef(sha256Hex(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, err := readAll(s.Open(ref)); err != nil || !bytes.Equal(got, body) {
+					t.Fatalf("a blob the import holds reads back %d bytes (err %v), want %d", len(got), err, len(body))
+				}
+			}
+			if err := unpin(); err != nil {
+				t.Fatal(err)
+			}
+			if refs := s.Refs(); len(refs) != 0 {
+				t.Fatalf("Refs = %v after unpin, want none: the import's hold was their last reference", refs)
+			}
+			if _, err := root.Stat("sha256/" + sha256Hex(found)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("blob file present after unpin: %v", err)
+			}
+			again := put(t, s, stored, -1)
+			if err := unpin(); err != nil {
+				t.Fatalf("second unpin: %v", err)
+			}
+			if err := s.Retain(again); err != nil {
+				t.Fatalf("a second unpin released a later reference: %v", err)
+			}
+		})
+	}
+}
+
+// An Import that fails part-way drops the holds it took: a blob it found
+// keeps the count it had, one it stored is gone, and the misnamed file takes
+// no reference to the blob that holds its bytes.
+func TestFailedImportReleasesTheHoldsItTook(t *testing.T) {
+	t.Parallel()
+	for _, m := range modes() {
+		t.Run(m.name, func(t *testing.T) {
+			t.Parallel()
+			s, root := m.open(t)
+			found, stored := []byte("found"), bytes.Repeat([]byte("s"), 2*smallSpill)
+			copied := bytes.Repeat([]byte("c"), 2*smallSpill)
+			foundRef, copiedRef := put(t, s, found, -1), put(t, s, copied, -1)
+			// The misnamed file sorts last, so the import reaches it holding
+			// the other two.
+			_, err := s.Import(t.Context(), fstest.MapFS{
+				"sha256/" + sha256Hex(found):        {Data: found},
+				"sha256/" + sha256Hex(stored):       {Data: stored},
+				"sha256/" + strings.Repeat("f", 64): {Data: copied},
+			})
+			if ce, ok := errors.AsType[*blob.CorruptBlobError](err); !ok || ce.Got != copiedRef {
+				t.Fatalf("Import error = %v, want *CorruptBlobError naming the real digest", err)
+			}
+			if refs := s.Refs(); len(refs) != 2 {
+				t.Fatalf("Refs = %v after the failed import, want only the two blobs stored before it", refs)
+			}
+			if _, err := root.Stat("sha256/" + sha256Hex(stored)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("the file of a blob only the failed import stored is still there: %v", err)
+			}
+			for _, ref := range []blob.Ref{foundRef, copiedRef} {
+				if err := s.Release(ref); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.Size(ref); !errors.As(err, new(*blob.NotFoundError)) {
+					t.Fatalf("blob %s outlived its one reference (%v); the failed import kept a hold on it", ref, err)
+				}
+			}
+			if des, err := fs.ReadDir(root.FS(), "tmp"); err != nil || len(des) != 0 {
+				t.Fatalf("tmp/ holds %v (err %v) after the failed import, want nothing", des, err)
 			}
 		})
 	}
@@ -403,8 +500,12 @@ func TestImportOfAnFSWithNoBlobsDoesNothing(t *testing.T) {
 			s, _ := m.open(t)
 			put(t, s, []byte("kept"), -1)
 			before := s.Refs()
-			if err := s.Import(t.Context(), fstest.MapFS{"manifest.json": {Data: []byte("{}")}}); err != nil {
+			unpin, err := s.Import(t.Context(), fstest.MapFS{"manifest.json": {Data: []byte("{}")}})
+			if err != nil {
 				t.Fatalf("Import of a snapshot with no blobs: %v", err)
+			}
+			if err := unpin(); err != nil {
+				t.Fatalf("unpin after importing nothing: %v", err)
 			}
 			if got := s.Refs(); !slices.Equal(got, before) {
 				t.Fatalf("Refs = %v after importing nothing, want %v", got, before)
@@ -482,7 +583,7 @@ func TestMemoryStoreSpillsEveryBodyAboveTheThreshold(t *testing.T) {
 }
 
 // Refusing a misnamed file never deletes a valid blob that already held the
-// same bytes under their own name, even one nothing references yet.
+// same bytes under their own name, even one only another import holds.
 func TestImportOfAMisnamedCopyKeepsTheStoredBlob(t *testing.T) {
 	t.Parallel()
 	for _, m := range modes() {
@@ -491,11 +592,12 @@ func TestImportOfAMisnamedCopyKeepsTheStoredBlob(t *testing.T) {
 			s, root := m.open(t)
 			body := bytes.Repeat([]byte("v"), 2*smallSpill)
 			valid := fstest.MapFS{"sha256/" + sha256Hex(body): {Data: body}}
-			if err := s.Import(t.Context(), valid); err != nil {
+			unpin, err := s.Import(t.Context(), valid)
+			if err != nil {
 				t.Fatal(err)
 			}
 			misnamed := fstest.MapFS{"sha256/" + sha256Hex([]byte("claimed")): {Data: body}}
-			err := s.Import(t.Context(), misnamed)
+			_, err = s.Import(t.Context(), misnamed)
 			if ce, ok := errors.AsType[*blob.CorruptBlobError](err); !ok || ce.Got.String() != sha256Hex(body) {
 				t.Fatalf("Import of a misnamed file: error = %v, want *CorruptBlobError naming the real digest", err)
 			}
@@ -509,7 +611,40 @@ func TestImportOfAMisnamedCopyKeepsTheStoredBlob(t *testing.T) {
 			if _, err := root.Stat("sha256/" + ref.String()); err != nil {
 				t.Fatalf("the valid blob's file is gone after the refused import: %v", err)
 			}
+			if err := unpin(); err != nil {
+				t.Fatal(err)
+			}
+			if refs := s.Refs(); len(refs) != 0 {
+				t.Fatalf("Refs = %v after the first import's unpin, want none: the refused import kept a reference", refs)
+			}
 		})
+	}
+}
+
+// Nor one nothing references yet: a blob NewDisk indexed, which the
+// --persist startup's load has still to retain.
+func TestImportOfAMisnamedCopyKeepsABlobNewDiskIndexed(t *testing.T) {
+	t.Parallel()
+	root := openRoot(t, t.TempDir())
+	first, err := blob.NewDisk(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("persisted")
+	ref := put(t, first, body, -1)
+	s, err := blob.NewDisk(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Import(t.Context(), fstest.MapFS{"sha256/" + sha256Hex([]byte("claimed")): {Data: body}})
+	if ce, ok := errors.AsType[*blob.CorruptBlobError](err); !ok || ce.Got != ref {
+		t.Fatalf("Import of a misnamed file: error = %v, want *CorruptBlobError naming the real digest", err)
+	}
+	if got, err := readAll(s.Open(ref)); err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("the indexed blob reads back %q (err %v) after the refused import, want %q", got, err, body)
+	}
+	if nr, ok := errors.AsType[*blob.NotRetainedError](s.Release(ref)); !ok || nr.Ref != ref {
+		t.Fatal("the refused import left a reference on the indexed blob")
 	}
 }
 
@@ -690,42 +825,10 @@ func TestRefRoundTripsThroughJSON(t *testing.T) {
 	}
 }
 
-func TestPruneDeletesEveryUnreferencedBlob(t *testing.T) {
-	t.Parallel()
-	for _, m := range modes() {
-		t.Run(m.name, func(t *testing.T) {
-			t.Parallel()
-			s, root := m.open(t)
-			kept, orphan := []byte("kept"), bytes.Repeat([]byte("o"), 2*smallSpill)
-			src := fstest.MapFS{
-				"sha256/" + sha256Hex(kept):   {Data: kept},
-				"sha256/" + sha256Hex(orphan): {Data: orphan},
-			}
-			if err := s.Import(t.Context(), src); err != nil {
-				t.Fatal(err)
-			}
-			keptRef, err := blob.ParseRef(sha256Hex(kept))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := s.Retain(keptRef); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.Prune(); err != nil {
-				t.Fatal(err)
-			}
-			if refs := s.Refs(); len(refs) != 1 || refs[0] != keptRef {
-				t.Fatalf("Refs = %v after Prune, want only %s", refs, keptRef)
-			}
-			if _, err := root.Stat("sha256/" + sha256Hex(orphan)); !errors.Is(err, fs.ErrNotExist) {
-				t.Fatalf("unreferenced blob file survived Prune: %v", err)
-			}
-		})
-	}
-}
-
-// A disk store reopened over a data directory indexes blobs no loaded state
-// names (Put after the last checkpoint before a crash); Prune reclaims them.
+// A disk store reopened over a data directory indexes its blobs with no
+// references, the only blobs ever stored without one. Prune reclaims those
+// no loaded state names (Put after the last checkpoint before a crash) and
+// keeps the ones the load retained.
 func TestPruneReclaimsOrphansNewDiskIndexed(t *testing.T) {
 	t.Parallel()
 	root := openRoot(t, t.TempDir())
@@ -733,16 +836,20 @@ func TestPruneReclaimsOrphansNewDiskIndexed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	kept := put(t, first, []byte("named by the checkpoint"), -1)
 	orphan := put(t, first, []byte("written after the last checkpoint"), -1)
 	reopened, err := blob.NewDisk(root)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := reopened.Retain(kept); err != nil {
+		t.Fatal(err)
+	}
 	if err := reopened.Prune(); err != nil {
 		t.Fatal(err)
 	}
-	if refs := reopened.Refs(); len(refs) != 0 {
-		t.Fatalf("Refs = %v after Prune, want none", refs)
+	if refs := reopened.Refs(); len(refs) != 1 || refs[0] != kept {
+		t.Fatalf("Refs = %v after Prune, want only %s", refs, kept)
 	}
 	if _, err := root.Stat("sha256/" + orphan.String()); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("orphan blob file survived Prune: %v", err)

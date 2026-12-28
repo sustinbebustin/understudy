@@ -155,7 +155,7 @@ type Head struct {
 type BlobStore interface {
 	BlobSource
 	Pin(refs []blob.Ref) (unpin func() error, err error)
-	Import(ctx context.Context, src fs.FS) error
+	Import(ctx context.Context, src fs.FS) (unpin func() error, err error)
 	Retain(ref blob.Ref) error
 	Release(ref blob.Ref) error
 	Prune() error
@@ -371,18 +371,19 @@ func (c *Coordinator) WriteAfterCut(ctx context.Context, w io.Writer, cut *Cut, 
 // running schema versions and every pinned blob: in a.Blobs when the
 // archive embeds them, in the Coordinator's BlobStore when they are
 // external (the --persist startup, where NewDisk indexed <dir>/blobs with no
-// references; a.Blobs is then ignored). It imports embedded blobs and pins
-// every pinned blob, so a concurrent delete cannot remove one the load
-// needs; runs ImportLate for each service in Manifest.LateServices, leaving
-// the other Late services' data alone; and restores the clock. Under the
-// gate it exports every Stateful service to learn the blob references the
-// state it replaces holds, restores the id streams, the journal counter and
-// the fault rules, resets every service, imports its sections and retains
-// each blob reference. With the gate released it rearms every service, then
-// releases the replaced state's references and the pin and prunes
-// unreferenced blobs. The caller drains Lambda environments, stops pollers
-// and clears the scheduler first, and lifts the drain's hold through
-// LoadWith's LoadOptions.BeforeRearm.
+// references; a.Blobs is then ignored). It holds every pinned blob, an
+// embedded one from the moment its import stores or finds it and the
+// external ones by one pin, so a concurrent delete cannot remove one the
+// load needs; runs ImportLate for each service in Manifest.LateServices,
+// leaving the other Late services' data alone; and restores the clock.
+// Under the gate it exports every Stateful service to learn the blob
+// references the state it replaces holds, restores the id streams, the
+// journal counter and the fault rules, resets every service, imports its
+// sections and retains each blob reference. With the gate released it rearms
+// every service, then releases the replaced state's references and its own
+// hold and prunes unreferenced blobs. The caller drains Lambda environments,
+// stops pollers and clears the scheduler first, and lifts the drain's hold
+// through LoadWith's LoadOptions.BeforeRearm.
 //
 // A failure after the blob import still releases what the load holds and
 // prunes. A failure from the first Late import on is a *LoadError: the
@@ -421,7 +422,7 @@ func (c *Coordinator) LoadWith(ctx context.Context, a *Archive, opts LoadOptions
 	}
 	unpin, err := c.holdBlobs(ctx, p)
 	if err != nil {
-		return errors.Join(fmt.Errorf("snapshot load failed making the archive's blobs available in the blob store; the state is unchanged: %w", err), c.settleBlobs(nil, nil))
+		return fmt.Errorf("snapshot load failed making the archive's blobs available in the blob store; the state is unchanged: %w", err)
 	}
 	replaced, le := c.replace(ctx, a.Manifest, a.Faults, p)
 	if le == nil {
@@ -457,21 +458,26 @@ func (c *Coordinator) take(ctx context.Context) error {
 
 func (c *Coordinator) give() { <-c.turn }
 
-// holdBlobs imports embedded blobs with no references, then pins every
-// pinned blob until the load has retained them. Without the pin, a
-// concurrent Release of a blob the current state also holds (an S3
-// DeleteObject) could delete it before the retain pass, and a --persist
-// startup's Prune would delete what it has not retained yet. A blob deleted
-// in the instant between the check or import and the pin fails the load
-// before anything changed.
+// holdBlobs takes the load's hold, one reference, on every pinned blob until
+// the load has retained them; unpin drops it. Without the hold, a concurrent
+// Release of the last reference to a blob the current state also holds (an
+// S3 overwrite or DeleteObject) would delete it before the retain pass.
+//
+// Embedded blobs are imported, which stores many bytes and under --persist
+// syncs a file per blob, so the import takes the hold on each blob as it
+// stores or finds it: a release during the import, however long it runs,
+// removes no blob the import has passed, and one before the import reaches a
+// blob is harmless because the import stores it again. The blobs it presents
+// are p.refs, each once, so that hold is the whole pin. External blobs are
+// already in the store and are pinned in one step; one whose last reference
+// was released between plan's check and that pin fails the load. On failure
+// holdBlobs holds nothing and has changed no blob's reference count.
 func (c *Coordinator) holdBlobs(ctx context.Context, p loadPlan) (unpin func() error, err error) {
 	if len(p.refs) == 0 {
 		return func() error { return nil }, nil
 	}
 	if p.placement == EmbedBlobs {
-		if err := c.cfg.Blobs.Import(ctx, blobFS{src: p.blobs, refs: p.refs}); err != nil {
-			return nil, err
-		}
+		return c.cfg.Blobs.Import(ctx, blobFS{src: p.blobs, refs: p.refs})
 	}
 	unpin, err = c.cfg.Blobs.Pin(p.refs)
 	if err != nil {
@@ -480,15 +486,15 @@ func (c *Coordinator) holdBlobs(ctx context.Context, p loadPlan) (unpin func() e
 	return unpin, nil
 }
 
-// settleBlobs drops the load's pin and the references the replaced state
-// held, then prunes every blob nothing references: those only the replaced
-// state used, and those a failed load imported. Either argument may be nil.
+// settleBlobs drops the load's hold and the references the replaced state
+// held, which deletes the blobs only the replaced state used and those only
+// a failed load imported, then prunes every blob nothing references: those a
+// --persist startup's NewDisk indexed that the loaded state does not name.
+// replaced may be nil.
 func (c *Coordinator) settleBlobs(unpin func() error, replaced []string) error {
 	var errs []error
-	if unpin != nil {
-		if err := unpin(); err != nil {
-			errs = append(errs, fmt.Errorf("unpinning the archive's blobs: %w", err))
-		}
+	if err := unpin(); err != nil {
+		errs = append(errs, fmt.Errorf("unpinning the archive's blobs: %w", err))
 	}
 	for _, h := range replaced {
 		r, err := blob.ParseRef(h)
