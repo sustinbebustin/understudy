@@ -89,7 +89,7 @@ curl http://localhost:4566/_understudy/execute-api/nma120xd9z/headers -H 'X-Amzn
 # {..., "x-amzn-trace-id": "Root=1-5e5fe6fe-0123456789abcdef01234567;Sampled=1", ...}
 ```
 
-A trace header the request sends reaches the event as sent, and the function's own `_X_AMZN_TRACE_ID` is another trace; AWS may differ on both ([Differences from AWS](differences.md#api-gateway-http-apis)). A 1.0 event and a REST API's event name the header `X-Amzn-Trace-Id`, in `headers` and `multiValueHeaders`.
+A trace header the request sends reaches the event as sent and none is added, which AWS documents for a REST API and no recording shows for either kind of API; the function's own `_X_AMZN_TRACE_ID` is another trace, where a REST API on AWS runs the function under the event's ([Differences from AWS](differences.md#api-gateway-http-apis)). A 1.0 event and a REST API's event name the header `X-Amzn-Trace-Id`, in `headers` and `multiValueHeaders`.
 
 Under `--payload-format-version 1.0` the function gets the 1.0 event and must answer in the 1.0 format (`statusCode`, `headers`, `multiValueHeaders`, `body`, `isBase64Encoded`); any other output, a bare string included, answers `500 {"message":"Internal Server Error"}`. With a handler that returns some of its event's members and `"multiValueHeaders": {"x-many": ["a", "b"]}`:
 

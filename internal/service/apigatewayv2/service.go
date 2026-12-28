@@ -93,7 +93,8 @@ const (
 		"AWS_IAM routes, CORS requests and integrations other than Lambda AWS_PROXY answer 501; " +
 		"parameter mapping, access logging and throttling are not applied; " +
 		"a 1.0 event reports header names as Go's HTTP server canonicalizes them, where AWS keeps the client's spelling; " +
-		"the event's x-amzn-trace-id is a client's own header as sent (unrecorded: AWS may extend or replace it), else the Root= API Gateway adds; " +
+		"the event's x-amzn-trace-id is the Root= API Gateway adds to a request without the header, else the client's own as sent " +
+		"(unrecorded for an HTTP API; documented for a REST API: AWS adds none to a request that has one); " +
 		"the function's _X_AMZN_TRACE_ID has another Root (which Root AWS's function has is unrecorded for an HTTP API; a REST API's is the event's)"
 )
 
