@@ -125,7 +125,7 @@ curl -X POST http://localhost:4566/_understudy/execute-api/pfovz1oe8r/orders/1/i
 curl http://localhost:4566/_understudy/execute-api/pfovz1oe8r/pets/
 # ANY /{proxy+} {"proxy": "pets/"}
 curl http://localhost:4566/_understudy/execute-api/pfovz1oe8r/
-# {"message":"Not Found"}
+# ANY /{proxy+} {"proxy": ""}
 ```
 
 `create-route` answers the defaults AWS fills, `ApiKeyRequired` false and `AuthorizationType` `NONE`, and `get-route`, `get-routes`, `update-route` and `delete-route` work. Every change serves on an `--auto-deploy` stage by the time the call returns. Members that act only on WebSocket APIs (`--api-key-required`, `--operation-name`, the model and request-parameter members) are stored and returned and change nothing.
@@ -148,12 +148,19 @@ A request takes the most specific route, in AWS's documented order:
 - A full match on `ANY` beats a `{name+}` match on the request's method, as on AWS.
 - Between two `{name+}` routes, understudy prefers the one with more segments before its variable.
 
-A variable never matches an empty segment, so `/pets/` is not `GET /pets/{id}`. As on AWS:
+A `{name}` variable never matches an empty segment, so `/pets/` is not `GET /pets/{id}`. As on AWS:
 
+- a `{name+}` variable matches an empty rest and is then `""`: `/` reaches `ANY /{proxy+}`, and `/pets/` reaches `GET /pets/{proxy+}` where that route exists;
 - literal segments match case-sensitively;
 - `/pets` and `/pets/` are different paths, and `//` collapses to `/`;
 - the path is percent-decoded before matching, so `%2F` separates segments;
 - a route with no target takes no part in matching.
+
+AWS's empty rest was recorded on the `$default` stage with payload format 2.0. These answers are understudy's choice, because AWS's are not recorded:
+
+- a 1.0 event carries the empty rest as `""` too;
+- `/pets`, without the slash, does not reach `GET /pets/{proxy+}`;
+- a named stage's `/prod/` is served as `/` is, by `GET /` or `ANY /{proxy+}`, and so is a bare `/prod`.
 
 A route key with a trailing slash is refused, as AWS refuses it:
 

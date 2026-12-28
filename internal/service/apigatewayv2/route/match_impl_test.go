@@ -21,10 +21,10 @@ func reversed(tbl route.Table) route.Table {
 }
 
 // Inside apigateway-http.md 4.3's tiers the order is inferred: the guide
-// leaves path specificity against method specificity, two greedy routes
-// and literal against variable segments open (APIGW2-05). These vectors
-// pin the choices Table.Match documents, in both table orders, so that
-// recording APIGW2-05 lands here.
+// leaves two greedy routes and literal against variable segments open.
+// That a full match on ANY comes before a greedy match on the method is
+// recorded (APIGW2-05 step 22). These vectors pin the choices Table.Match
+// documents, in both table orders, so that a recording lands here.
 func TestMatchOrdersInsideATierAsInferred(t *testing.T) {
 	for _, c := range []struct {
 		what   string
@@ -82,32 +82,62 @@ func TestMatchRanksGetForHeadBetweenHeadAndAny(t *testing.T) {
 	}
 }
 
-// A greedy variable binds the rest of the path only when it is non-empty,
-// so /{proxy+} does not match / and /pets/{proxy+} does not match /pets/
-// (inferred, apigateway-http.md 4.3, APIGW2-05).
-func TestGreedyVariableNeedsANonEmptyRest(t *testing.T) {
-	root := route.Table{{ID: "root", Key: keyed(route.MethodGet, greedy("proxy"))}}
-	pets := route.Table{{ID: "pets", Key: keyed(route.MethodGet, lit("pets"), greedy("proxy"))}}
-	for _, c := range []struct {
-		tbl  route.Table
-		path string
-	}{{root, "/"}, {pets, "/pets"}, {pets, "/pets/"}} {
-		if got, ok := c.tbl.Match(http.MethodGet, c.path, matching()); ok {
-			t.Errorf("GET %s matched %+v in %v, want nothing", c.path, got, c.tbl)
-		}
+// A greedy variable binds "" when the request ends at the slash before it:
+// GET / reaches ANY /{proxy+} and GET /pets/ reaches GET /pets/{proxy+},
+// each with proxy "" (recorded, APIGW2-05 steps 18 and 16;
+// apigateway-http.md 4.3). Being a greedy match, it comes after a full
+// match on / and before $default (4.3). A single variable still needs a
+// non-empty segment, so /pets/ passes GET /pets/{id} by.
+func TestGreedyVariableMatchesAnEmptyRest(t *testing.T) {
+	root := route.Route{ID: "root", Key: keyed(route.MethodAny, greedy("proxy"))}
+	pets := route.Route{ID: "pets", Key: keyed(route.MethodGet, lit("pets"), greedy("proxy"))}
+	pet := route.Route{ID: "pet", Key: keyed(route.MethodGet, lit("pets"), pvar("id"))}
+	def := route.Route{ID: "default", Key: route.Default{}}
+	empty := map[string]string{"proxy": ""}
+	for _, tbl := range []route.Table{{pets, root, def}, {def, root, pets}} {
+		wantMatch(t, tbl, http.MethodGet, "/", "root", empty)
+		wantMatch(t, tbl, http.MethodGet, "/pets/", "pets", empty)
+		wantMatch(t, tbl, http.MethodPost, "/pets/", "root", map[string]string{"proxy": "pets/"})
 	}
-	wantMatch(t, root, http.MethodGet, "/a", "root", map[string]string{"proxy": "a"})
-	wantMatch(t, append(slices.Clone(pets), root...), http.MethodGet, "/pets/", "root", map[string]string{"proxy": "pets/"})
+	slash := route.Route{ID: "slash", Key: keyed(route.MethodAny, lit(""))}
+	wantMatch(t, route.Table{root, slash}, http.MethodGet, "/", "slash", nil)
+	wantMatch(t, route.Table{pet, root}, http.MethodGet, "/pets/", "root", map[string]string{"proxy": "pets/"})
+}
+
+// Without the slash before its greedy variable a key does not match: /pets
+// is not /pets/{proxy+} (inferred, apigateway-http.md 4.3: APIGW2-05
+// recorded only the form with the slash).
+func TestGreedyVariableNeedsTheSlashBeforeIt(t *testing.T) {
+	pets := route.Table{{ID: "pets", Key: keyed(route.MethodGet, lit("pets"), greedy("proxy"))}}
+	if got, ok := pets.Match(http.MethodGet, "/pets", matching()); ok {
+		t.Errorf("GET /pets matched %+v against GET /pets/{proxy+} alone, want nothing", got)
+	}
 }
 
 // Folding trailing slashes drops one empty last segment from the request
-// before a greedy variable binds the rest too.
+// before a greedy variable binds the rest too, and with it the slash an
+// empty rest needs: / has no segment left and /pets/ is /pets, so neither
+// reaches a greedy variable after the slash. AWS keeps the slash, so this
+// is only what the parameter's other value means.
 func TestGreedyVariableFollowsTheTrailingSlashParameter(t *testing.T) {
-	pets := route.Table{{ID: "pets", Key: keyed(route.MethodGet, lit("pets"), greedy("proxy"))}}
-	for distinct, want := range map[bool]string{true: "a/", false: "a"} {
-		got, ok := pets.Match(http.MethodGet, "/pets/a/", route.Matching{CaseSensitive: true, TrailingSlashDistinct: distinct})
-		if !ok || got.PathParameters["proxy"] != want {
-			t.Errorf("TrailingSlashDistinct %v: GET /pets/a/ = %+v, %v; want proxy %q", distinct, got, ok, want)
+	tbl := route.Table{
+		{ID: "pets", Key: keyed(route.MethodGet, lit("pets"), greedy("proxy"))},
+		{ID: "root", Key: keyed(route.MethodGet, greedy("proxy"))},
+		{ID: "default", Key: route.Default{}},
+	}
+	for _, c := range []struct {
+		path             string
+		distinct, folded route.Match
+	}{
+		{"/pets/a/", route.Match{RouteID: "pets", PathParameters: map[string]string{"proxy": "a/"}}, route.Match{RouteID: "pets", PathParameters: map[string]string{"proxy": "a"}}},
+		{"/pets/", route.Match{RouteID: "pets", PathParameters: map[string]string{"proxy": ""}}, route.Match{RouteID: "root", PathParameters: map[string]string{"proxy": "pets"}}},
+		{"/", route.Match{RouteID: "root", PathParameters: map[string]string{"proxy": ""}}, route.Match{RouteID: "default"}},
+	} {
+		for distinct, want := range map[bool]route.Match{true: c.distinct, false: c.folded} {
+			got, ok := tbl.Match(http.MethodGet, c.path, route.Matching{CaseSensitive: true, TrailingSlashDistinct: distinct})
+			if !ok || got.RouteID != want.RouteID || !maps.Equal(got.PathParameters, want.PathParameters) {
+				t.Errorf("TrailingSlashDistinct %v: GET %s = %+v, %v; want %+v", distinct, c.path, got, ok, want)
+			}
 		}
 	}
 }

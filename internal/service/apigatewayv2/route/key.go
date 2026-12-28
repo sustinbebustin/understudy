@@ -76,7 +76,8 @@ type Literal struct{ Value string }
 type Var struct{ Name string }
 
 // Greedy is a greedy path variable {Name+}, only ever the last segment: it
-// matches the non-empty rest of the path.
+// matches the rest of the path after the slash before it, which may be
+// empty (recorded, APIGW2-05 steps 16 and 18).
 type Greedy struct{ Name string }
 
 func (Literal) isSegment() {}

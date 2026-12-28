@@ -14,7 +14,9 @@ type Matching struct {
 	// case.
 	CaseSensitive bool
 	// TrailingSlashDistinct keeps /a and /a/ apart; false drops one
-	// trailing empty segment from the request and from each key.
+	// trailing empty segment from the request and from each key, so a
+	// greedy variable no longer matches an empty rest: / has no segment
+	// left and /a/ is /a.
 	TrailingSlashDistinct bool
 	// HeadMatchesGet lets a HEAD request match GET routes; false matches
 	// it with HEAD and ANY routes only.
@@ -44,18 +46,21 @@ type Match struct {
 // nothing.
 //
 // A {name} variable matches one non-empty segment. A greedy {name+}
-// matches the rest of the path when it is non-empty, so /{proxy+} does
-// not match / and /pets/{proxy+} does not match /pets/ (inferred,
-// APIGW2-05).
+// matches the rest of the path after the slash before it, "" included:
+// /{proxy+} matches / and /pets/{proxy+} matches /pets/, each binding ""
+// (recorded, APIGW2-05 steps 18 and 16). Without that slash it does not
+// match, so /pets is not /pets/{proxy+} (inferred, apigateway-http.md
+// 4.3).
 //
 // The precedence is apigateway-http.md 4.3's tiers: a full match, then a
-// match with a greedy variable, then $default. The order inside a tier is
-// inferred (4.3 leaves it open, APIGW2-05): among greedy matches the key
-// with more segments before its greedy variable first; then, comparing
-// segment by segment from the left, a literal before a variable where
-// the keys first differ; then the request's own method before GET for a
-// HEAD request (when m allows it) before ANY; then the earlier route of
-// t. So a full match on ANY beats a greedy match on the request's method.
+// match with a greedy variable, then $default, so a full match on ANY
+// beats a greedy match on the request's method (recorded, APIGW2-05 step
+// 22). The rest of the order inside a tier is inferred (4.3 leaves it
+// open): among greedy matches the key with more segments before its
+// greedy variable first; then, comparing segment by segment from the
+// left, a literal before a variable where the keys first differ; then
+// the request's own method before GET for a HEAD request (when m allows
+// it) before ANY; then the earlier route of t.
 func (t Table) Match(method, escapedPath string, m Matching) (Match, bool) {
 	segs, ok := requestSegments(escapedPath)
 	if !ok {
@@ -171,8 +176,7 @@ func (k Keyed) fit(segs []string, m Matching) (prefix []Segment, greedy, ok bool
 	if n := len(k.Segments); n > 0 {
 		if _, g := k.Segments[n-1].(Greedy); g {
 			prefix = k.Segments[:n-1]
-			ok = len(segs) > len(prefix) && segmentsMatch(prefix, segs, m) && strings.Join(segs[len(prefix):], "/") != ""
-			return prefix, true, ok
+			return prefix, true, len(segs) > len(prefix) && segmentsMatch(prefix, segs, m)
 		}
 	}
 	prefix = k.Segments
