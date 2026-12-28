@@ -428,24 +428,26 @@ func TestFunctionURLReadsAStreamOnlyBehindAResponseStreamURL(t *testing.T) {
 	}
 }
 
-// The answers no recording or document settles are switches labelled
-// inferred, with the value furl.InferStream implements (lambda-events.md
-// 7.5).
-func TestStreamingFunctionURLSwitchesAreInferred(t *testing.T) {
-	want := map[string]string{
-		"lambda.url.stream-without-prelude":   "200-with-posted-content-type",
-		"lambda.url.stream-prelude-defaults":  "200,application/octet-stream",
-		"lambda.url.stream-malformed-prelude": "502",
+// The answer to a prelude is AWS's tutorial's; those no recording or
+// document settles are labelled inferred. The values are furl.InferStream's
+// (lambda-events.md 7.5).
+func TestStreamingFunctionURLSwitchesNameTheirEvidence(t *testing.T) {
+	type choice struct {
+		value string
+		label evidence.Label
+	}
+	want := map[string]choice{
+		"lambda.url.stream-prelude":           {"status-headers-cookies-then-body", evidence.AWSDoc},
+		"lambda.url.stream-without-prelude":   {"200-with-posted-content-type", evidence.Inferred},
+		"lambda.url.stream-prelude-defaults":  {"200,application/octet-stream", evidence.Inferred},
+		"lambda.url.stream-never-written":     {"200-without-metadata", evidence.Inferred},
+		"lambda.url.stream-malformed-prelude": {"502", evidence.Inferred},
 	}
 	runURLs(t, pooltest.Echo, func(h *urlHarness) {
-		got := map[string]string{}
+		got := map[string]choice{}
 		for _, e := range h.svc.Switches() {
-			if !strings.HasPrefix(e.Name, "lambda.url.") {
-				continue
-			}
-			got[e.Name] = e.Value
-			if e.Label != evidence.Inferred {
-				t.Errorf("%s is labelled %s, want inferred", e.Name, e.Label)
+			if strings.HasPrefix(e.Name, "lambda.url.") {
+				got[e.Name] = choice{e.Value, e.Label}
 			}
 		}
 		if !maps.Equal(got, want) {

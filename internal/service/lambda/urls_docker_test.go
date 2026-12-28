@@ -97,3 +97,35 @@ func TestDockerResponseStreamURLAnswersAStreamWithoutAPrelude(t *testing.T) {
 		t.Errorf("Content-Type = %q, want the text/plain the handler set", ct)
 	}
 }
+
+// The Node.js runtime sends a prelude before the first write, and ending
+// the stream is not one: a user of AWS's runtime client reports a 200
+// without the metadata for end() and a 502 for end("Not Found")
+// (lambda-events.md 7.5).
+func TestDockerResponseStreamURLLosesTheMetadataOfAStreamNeverWritten(t *testing.T) {
+	stack := newDockerStack(t)
+	for _, c := range []struct {
+		name   string
+		end    string
+		status int
+		body   string
+	}{
+		{"end", `responseStream.end();`, http.StatusOK, ""},
+		{"end-text", `responseStream.end("Not Found");`, http.StatusBadGateway, "Internal Server Error"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rec := stack.getStreamURL(t, c.name, `exports.handler = awslambda.streamifyResponse(
+    async (event, responseStream, context) => {
+        const metadata = { statusCode: 404, headers: { "Content-Type": "text/plain", "X-Foo": "Bar" } };
+        responseStream = awslambda.HttpResponseStream.from(responseStream, metadata);
+        `+c.end+`
+    }
+);
+`)
+			expect(t, rec, c.status, c.body)
+			if foo := rec.Header().Get("X-Foo"); foo != "" {
+				t.Errorf("X-Foo = %q, want none: the runtime never sent the metadata", foo)
+			}
+		})
+	}
+}

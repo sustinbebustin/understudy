@@ -35,19 +35,31 @@ func HasPrelude(contentType string) bool {
 // 7.5): the prelude's status, headers and cookies over the bytes after it,
 // or, for a stream without a prelude, 200 with its bytes and contentType,
 // which is inferred. The defaults of a prelude that leaves out statusCode
-// (200) or Content-Type (streamType) are inferred too, and so is a stream
-// whose prelude does not parse being a *MalformedError.
+// (200) or Content-Type (streamType) are inferred too, and so are an empty
+// stream posted as preludeType being an empty 200 and any other whose
+// prelude does not parse being a *MalformedError.
 func InferStream(contentType string, stream []byte) (Response, error) {
 	if !HasPrelude(contentType) {
-		if contentType == "" {
-			contentType = streamType
-		}
-		return Response{Status: http.StatusOK, Header: http.Header{"Content-Type": {contentType}}, Body: stream}, nil
+		return withoutPrelude(contentType, stream), nil
+	}
+	if len(stream) == 0 {
+		// The Node.js runtime sends the prelude before the first write, so
+		// a handler that only ends its stream loses its metadata.
+		return withoutPrelude(streamType, nil), nil
 	}
 	prelude, body, ok := bytes.Cut(stream, []byte(preludeEnd))
 	if !ok {
 		return Response{}, &MalformedError{Problem: "it was posted as " + preludeType + " but no 8 NUL bytes end its prelude; " +
-			"a handler that calls HttpResponseStream.from and never writes to the stream posts none"}
+			"a handler that calls HttpResponseStream.from and passes its text to end, without a write before it, posts no prelude"}
 	}
 	return httpevent.InferPrelude(prelude, body, streamType)
+}
+
+// withoutPrelude is the 200 that answers a stream with no prelude, of
+// streamType when contentType is empty.
+func withoutPrelude(contentType string, stream []byte) Response {
+	if contentType == "" {
+		contentType = streamType
+	}
+	return Response{Status: http.StatusOK, Header: http.Header{"Content-Type": {contentType}}, Body: stream}
 }

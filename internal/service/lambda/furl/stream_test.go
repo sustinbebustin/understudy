@@ -121,6 +121,12 @@ func TestInferStreamMatrix(t *testing.T) {
 			header: map[string]string{"Content-Type": "application/octet-stream"},
 			body:   "<html>",
 		},
+		{
+			name:        "inferred: HttpResponseStream.from, then end without a write",
+			contentType: integrationResponse,
+			status:      200,
+			header:      map[string]string{"Content-Type": "application/octet-stream"},
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r, err := furl.InferStream(c.contentType, []byte(c.stream))
@@ -142,7 +148,7 @@ func TestInferStreamMatrix(t *testing.T) {
 // parse is malformed, inferred (lambda.url.stream-malformed-prelude).
 func TestInferStreamRefusesMalformedPreludes(t *testing.T) {
 	for _, stream := range []string{
-		``, // HttpResponseStream.from, then end without a write
+		`Not Found`, // HttpResponseStream.from, then end("Not Found") without a write
 		`{"statusCode":200}`,
 		`{"statusCode":200}` + nul8[:7] + "x",
 		nul8 + "x",

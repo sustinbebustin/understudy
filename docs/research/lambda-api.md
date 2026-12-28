@@ -694,7 +694,7 @@ rm -r "$REC/_work/R13-iam"
 
 ### 13.2 R13 follow-up: a `RESPONSE_STREAM` function URL
 
-R13 recorded `BUFFERED` URLs only. This entry settles the choices `lambda-events.md` 7.5 marks INFERRED or UNVERIFIED: the switches `lambda.url.stream-without-prelude`, `lambda.url.stream-prelude-defaults` and `lambda.url.stream-malformed-prelude`, a streaming handler behind a `BUFFERED` URL, and a handler that does not stream behind a `RESPONSE_STREAM` one. One function streams what the path names; a second does not stream. Both URLs are public (`AuthType NONE`) until the teardown.
+R13 recorded `BUFFERED` URLs only. This entry settles the choices `lambda-events.md` 7.5 marks INFERRED or UNVERIFIED: the switches `lambda.url.stream-without-prelude`, `lambda.url.stream-prelude-defaults`, `lambda.url.stream-never-written` and `lambda.url.stream-malformed-prelude`, a streaming handler behind a `BUFFERED` URL, and a handler that does not stream behind a `RESPONSE_STREAM` one. One function streams what the path names; a second does not stream. Both URLs are public (`AuthType NONE`) until the teardown.
 
 ```sh
 mkdir -p "$REC/_work/R13-stream" && cd "$REC/_work/R13-stream"
@@ -709,6 +709,7 @@ exports.handler = awslambda.streamifyResponse(async (event, out) => {
     case "/no-status": out = from({ headers: { "Content-Type": "text/html" } }); out.write("body"); break;
     case "/no-type": out = from({ statusCode: 201 }); out.write("body"); break;
     case "/no-write": out = from({ statusCode: 204, headers: { "X-A": "1" } }); break;
+    case "/end-text": out = from({ statusCode: 404, headers: { "Content-Type": "text/plain", "X-A": "1" } }); out.end("Not Found"); return;
     case "/bad-status": out = from({ statusCode: 99, headers: { "Content-Type": "text/html" } }); out.write("body"); break;
     case "/number-header": out = from({ statusCode: 200, headers: { "Content-Type": "text/html", "X-N": 1 } }); out.write("body"); break;
     case "/throw-first": throw new Error("before the first byte");
@@ -744,14 +745,14 @@ geturl() {  # geturl <step> <url>: GET a public URL
 }
 sleep 10   # the permissions reach the URL
 n=0
-for p in prelude text untyped json no-status no-type no-write bad-status number-header throw-first throw-later; do
+for p in prelude text untyped json no-status no-type no-write end-text bad-status number-header throw-first throw-later; do
   n=$((n + 1)); geturl "$(printf 'stream-%02d' $n)-$p" "$FU$p"
 done
-geturl stream-12-not-streamed "$FP"
+geturl stream-13-not-streamed "$FP"
 aws lambda update-function-url-config --function-name "$P-urlstream" --invoke-mode BUFFERED >/dev/null; sleep 10
-geturl stream-13-buffered-prelude "${FU}prelude"
-geturl stream-14-buffered-text "${FU}text"
-geturl stream-15-buffered-json "${FU}json"
+geturl stream-14-buffered-prelude "${FU}prelude"
+geturl stream-15-buffered-text "${FU}text"
+geturl stream-16-buffered-json "${FU}json"
 cd - >/dev/null
 ```
 
@@ -760,12 +761,13 @@ What each step settles, all by its status, `Content-Type`, framing headers and b
 - `stream-01-prelude`: the control, the documented prelude.
 - `stream-02-text`, `stream-03-untyped`, `stream-04-json`: a stream without a prelude, and whether its JSON is read as a response (`lambda.url.stream-without-prelude`).
 - `stream-05-no-status`, `stream-06-no-type`: the prelude's defaults (`lambda.url.stream-prelude-defaults`).
-- `stream-07-no-write`, `stream-08-bad-status`, `stream-09-number-header`: preludes understudy answers 502 (`lambda.url.stream-malformed-prelude`).
-- `stream-10-throw-first`, `stream-11-throw-later`: an error before and after the first byte.
-- `stream-12-not-streamed`: a buffered handler behind a `RESPONSE_STREAM` URL.
-- `stream-13` to `stream-15`: a streaming handler behind a `BUFFERED` URL.
+- `stream-07-no-write`: metadata the runtime never sends, a common shape for a 204 or a redirect; understudy answers an empty 200 without it (`lambda.url.stream-never-written`).
+- `stream-08-end-text`, `stream-09-bad-status`, `stream-10-number-header`: preludes understudy answers 502 (`lambda.url.stream-malformed-prelude`).
+- `stream-11-throw-first`, `stream-12-throw-later`: an error before and after the first byte.
+- `stream-13-not-streamed`: a buffered handler behind a `RESPONSE_STREAM` URL.
+- `stream-14` to `stream-16`: a streaming handler behind a `BUFFERED` URL.
 
-Expected cost USD 0 (15 invocations, within the free tier), about 10 minutes. Teardown:
+Expected cost USD 0 (16 invocations, within the free tier), about 10 minutes. Teardown:
 
 ```sh
 for f in stream plain; do

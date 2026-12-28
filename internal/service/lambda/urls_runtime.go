@@ -28,7 +28,7 @@ import (
 )
 
 const urlNote = "a RESPONSE_STREAM URL answers buffered: the stream is sent whole once the function ends, is held to a buffered response's 6 MB rather than 200 MB, " +
-	"and an error in the middle of it answers 502; a streaming handler behind a BUFFERED URL is read as a buffered response, what AWS does being unrecorded; AWS_IAM requires a SigV4 signature, verified under sigv4 verify, and no identity or resource policy is evaluated for it under any iam.enforce mode"
+	"and an error in the middle of it answers 502; a handler that does not stream behind a RESPONSE_STREAM URL, and a streaming one behind a BUFFERED URL, are read as a buffered response, what AWS does being unrecorded; AWS_IAM requires a SigV4 signature, verified under sigv4 verify, and no identity or resource policy is evaluated for it under any iam.enforce mode"
 
 // functionURL is the URL a function URL configuration answers on:
 // http://<url-id>.lambda-url.<region>.localhost:<port>/, on the port the
@@ -218,20 +218,24 @@ func (s served) infer(o runtimeapi.Success) (furl.Response, error) {
 // recording of one (lambda-events.md 7.5): R13 recorded BUFFERED URLs only.
 // furl.InferStream implements each Value.
 func urlSwitches() []fidelity.Switch[string] {
-	inferred := func(name, value, reason string) fidelity.Switch[string] {
+	choice := func(name, value string, label evidence.Label, reason string) fidelity.Switch[string] {
 		return fidelity.Switch[string]{
-			Name: name, Value: value, Label: evidence.Inferred,
+			Name: name, Value: value, Label: label,
 			Ref: "docs/research/lambda-events.md#75-response-streaming", Record: "R13", Ops: []string{"lambda.InvokeFunctionUrl"},
-			Settles: fidelity.NoScenario{Reason: "unrecorded: " + reason},
+			Settles: fidelity.NoScenario{Reason: "unrecorded: no RESPONSE_STREAM URL is recorded; " + reason},
 		}
 	}
 	return []fidelity.Switch[string]{
-		inferred("lambda.url.stream-without-prelude", "200-with-posted-content-type",
-			"no RESPONSE_STREAM URL is recorded; AWS documents that the runtime's Content-Type is sent to the client, not the status"),
-		inferred("lambda.url.stream-prelude-defaults", "200,application/octet-stream",
-			"no RESPONSE_STREAM URL is recorded; every documented prelude for one has a statusCode and a Content-Type"),
-		inferred("lambda.url.stream-malformed-prelude", "502",
-			"no RESPONSE_STREAM URL is recorded; a BUFFERED one answers a malformed response 502 (lambda/R13/02-resp-sc99.json)"),
+		choice("lambda.url.stream-prelude", "status-headers-cookies-then-body", evidence.AWSDoc,
+			"the Lambda guide's response streaming tutorial shows the answer"),
+		choice("lambda.url.stream-without-prelude", "200-with-posted-content-type", evidence.Inferred,
+			"AWS documents that the runtime's Content-Type is sent to the client, not the status"),
+		choice("lambda.url.stream-prelude-defaults", "200,application/octet-stream", evidence.Inferred,
+			"every documented prelude for one has a statusCode and a Content-Type"),
+		choice("lambda.url.stream-never-written", "200-without-metadata", evidence.Inferred,
+			"a user of AWS's Node.js runtime client reports the 200 (its issue 97), without a capture"),
+		choice("lambda.url.stream-malformed-prelude", "502", evidence.Inferred,
+			"a BUFFERED one answers a malformed response 502 (lambda/R13/02-resp-sc99.json)"),
 	}
 }
 

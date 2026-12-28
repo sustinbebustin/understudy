@@ -988,7 +988,7 @@ Raw operations:
 | Operation | Status | Evidence | Note |
 |---|---|---|---|
 | DownloadFunctionCode | full | unassessed |  |
-| InvokeFunctionUrl | partial | inferred, 3 of 3 claims | a RESPONSE_STREAM URL answers buffered: the stream is sent whole once the function ends, is held to a buffered response's 6 MB rather than 200 MB, and an error in the middle of it answers 502; a streaming handler behind a BUFFERED URL is read as a buffered response, what AWS does being unrecorded; AWS_IAM requires a SigV4 signature, verified under sigv4 verify, and no identity or resource policy is evaluated for it under any iam.enforce mode |
+| InvokeFunctionUrl | partial | inferred, 4 of 5 claims | a RESPONSE_STREAM URL answers buffered: the stream is sent whole once the function ends, is held to a buffered response's 6 MB rather than 200 MB, and an error in the middle of it answers 502; a handler that does not stream behind a RESPONSE_STREAM URL, and a streaming one behind a BUFFERED URL, are read as a buffered response, what AWS does being unrecorded; AWS_IAM requires a SigV4 signature, verified under sigv4 verify, and no identity or resource policy is evaluated for it under any iam.enforce mode |
 
 ### logs
 
@@ -1803,7 +1803,7 @@ Internal operations:
 
 Named behavior choice points, labelled by what backs their values, with the research they rest on and the parity scenario step that settles them, or why none does. A recorded deviation, where AWS was recorded doing otherwise, keeps the label of understudy's own choice and a reason that opens "AWS contradicts it". The count and order follow the label the code states; the Label column shows the recording's verdict where a replayed step settles or contradicts the switch.
 
-257 switches: 151 aws-recorded, 1 third-party-recorded, 17 aws-doc, 88 inferred.
+259 switches: 151 aws-recorded, 1 third-party-recorded, 18 aws-doc, 89 inferred.
 
 | Switch | Value | Label | Reference | Settled by |
 |---|---|---|---|---|
@@ -1966,6 +1966,7 @@ Named behavior choice points, labelled by what backs their values, with the rese
 | `events.bus-target.cross-account-role` | `required` | aws-doc | docs/research/eventbridge-buses.md#63-cross-account | none: unrecorded: EBB-09 needs a second account, which the recording account lacks |
 | `iam.assumeRole` | `strict` | aws-doc | docs/ARCHITECTURE.md#7-identity-auth-accounts-and-regions | none: the switch decides AssumeRole of a role IAM does not hold, which no recording asks; sts/R15#06-assume-denied names a role that exists, refused by its trust policy |
 | `lambda.stateTransitions` | `final` | aws-doc | docs/ARCHITECTURE.md#9-the-clock | none: a deliberate default (ARCHITECTURE.md 9), which a recording of AWS's transient states does not change |
+| `lambda.url.stream-prelude` | `status-headers-cookies-then-body` | aws-doc | docs/research/lambda-events.md#75-response-streaming | none: unrecorded: no RESPONSE_STREAM URL is recorded; the Lambda guide's response streaming tutorial shows the answer |
 | `logs.delivery.retention-days` | `2` | aws-doc | https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CloudWatch_Logs_Log_Classes.html | none: unrecorded: no recording creates a DELIVERY-class log group |
 | `logs.filter.regex-omitted-minimum` | `zero` | aws-doc | docs/research/logs-filter-patterns.md#3 | none: unrecorded: no recording sends a %regex% filter pattern |
 | `logs.retention.expiry` | `at-expiry` | aws-doc | docs/research/secrets-logs-events-alarms.md#32-retention | none: AWS deletes expired events lazily, typically within 72 hours, so no recording pins the instant |
@@ -2019,6 +2020,7 @@ Named behavior choice points, labelled by what backs their values, with the rese
 | `lambda.esm-stream.retry-delay` | `poll-interval` | inferred | docs/research/lambda-stream-sources.md#51-what-blocks-a-shard-and-what-counts-as-a-retry | none: unrecorded: ESMS-06 is queued |
 | `lambda.esm.permission-loss` | `stay-enabled` | inferred | docs/research/iam-enforcement-surfaces.md#8.6 | none: unrecorded: IAM-ENF-25 waits in the recording queue (iam-enforcement-surfaces.md 13) |
 | `lambda.url.stream-malformed-prelude` | `502` | inferred | docs/research/lambda-events.md#75-response-streaming | none: unrecorded: no RESPONSE_STREAM URL is recorded; a BUFFERED one answers a malformed response 502 (lambda/R13/02-resp-sc99.json) |
+| `lambda.url.stream-never-written` | `200-without-metadata` | inferred | docs/research/lambda-events.md#75-response-streaming | none: unrecorded: no RESPONSE_STREAM URL is recorded; a user of AWS's Node.js runtime client reports the 200 (its issue 97), without a capture |
 | `lambda.url.stream-prelude-defaults` | `200,application/octet-stream` | inferred | docs/research/lambda-events.md#75-response-streaming | none: unrecorded: no RESPONSE_STREAM URL is recorded; every documented prelude for one has a statusCode and a Content-Type |
 | `lambda.url.stream-without-prelude` | `200-with-posted-content-type` | inferred | docs/research/lambda-events.md#75-response-streaming | none: unrecorded: no RESPONSE_STREAM URL is recorded; AWS documents that the runtime's Content-Type is sent to the client, not the status |
 | `logs.authz.outdated-header` | `not-sent` | inferred | docs/research/secrets-logs-events-alarms.md#310-authorization-resources | none: AWS contradicts it: IAM-ENF-42 recorded the header x-amzn-log-group-authz: outdated on these actions when only a log-group:<name>:* statement allowed them; understudy omits it until the evaluator reports the matched form, and the replay signs as the account's root, which no statement form decides |

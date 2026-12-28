@@ -43,8 +43,8 @@
 //     answered with 502; the length sent is the body's, as AWS's front end
 //     frames its own response.
 //   - A stream without a prelude, a prelude that leaves out statusCode or
-//     Content-Type, and one that does not parse are answered as InferStream
-//     says, all inferred (the lambda.url.stream switches).
+//     Content-Type, one never sent and one that does not parse are answered
+//     as InferStream says, all inferred (the lambda.url.stream switches).
 //   - A CORS preflight is answered with 200; configured CORS headers
 //     replace any the function set, and a request without Origin gets
 //     none. The preflight is answered before the auth type applies, since
