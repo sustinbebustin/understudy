@@ -424,7 +424,9 @@ aws lambda add-permission --function-name hello --statement-id url-invoke --acti
   --principal '*' --invoked-via-function-url
 ```
 
-As on AWS, a public URL needs both statements; without them it answers 403. Payloads use format 2.0, and responses are buffered, not streamed.
+As on AWS, a public URL needs both statements; without them it answers 403. Payloads use format 2.0.
+
+With `--invoke-mode RESPONSE_STREAM`, the URL answers a streaming handler (`awslambda.streamifyResponse`) with its status, headers, cookies and body, but in one piece once the function ends: responses are buffered, not streamed, and limited to 6 MB. [Function URLs](differences.md#function-urls) lists what else differs from AWS.
 
 The URL has the form `http://<url-id>.lambda-url.us-east-1.localhost:4566/`. Where `*.localhost` does not resolve, use the path form `http://127.0.0.1:4566/_understudy/lambda-url/<url-id>/`.
 

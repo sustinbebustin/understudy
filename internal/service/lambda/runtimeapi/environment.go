@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -26,6 +27,7 @@ const (
 	headerCognitoIdentity = "Lambda-Runtime-Cognito-Identity"
 	headerInvocationID    = "Lambda-Runtime-Invocation-Id"
 	headerErrorType       = "Lambda-Runtime-Function-Error-Type"
+	headerResponseMode    = "Lambda-Runtime-Function-Response-Mode"
 	trailerErrorBody      = "Lambda-Runtime-Function-Error-Body"
 )
 
@@ -521,7 +523,7 @@ func (e *Environment) response(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "InvalidRequestBody", "could not read the response body: "+err.Error())
 		return
 	}
-	var o Outcome = Success{Payload: body}
+	var o Outcome = Success{Payload: body, ContentType: r.Header.Get("Content-Type"), Mode: responseMode(r)}
 	switch {
 	case tooLarge:
 		o = FunctionError{Type: "Function.ResponseSizeTooLarge", Payload: messageFirstErrorPayload("Function.ResponseSizeTooLarge",
@@ -538,6 +540,15 @@ func (e *Environment) response(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeAccepted(w)
+}
+
+// responseMode is how r posts a response; any value of the header but
+// "streaming" is a buffered one.
+func responseMode(r *http.Request) ResponseMode {
+	if strings.EqualFold(r.Header.Get(headerResponseMode), string(ModeStreaming)) {
+		return ModeStreaming
+	}
+	return ModeBuffered
 }
 
 // invocationError completes the running invocation as a function error.

@@ -433,7 +433,7 @@ All from [runtimes-api](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-ap
 | `/runtime/init/error` | POST | Same body/header. Responses 202, 403, 500 |
 | `/runtime/restore/next`, `/runtime/restore/error` | GET,POST | SnapStart only; ignore |
 
-Streaming responses add `Lambda-Runtime-Function-Response-Mode: streaming`, chunked encoding and error trailers ([runtimes-custom](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-custom.html)); out of phase 1 scope (function URL `RESPONSE_STREAM` can be rejected or buffered).
+Streaming responses add `Lambda-Runtime-Function-Response-Mode: streaming`, chunked encoding and error trailers ([runtimes-custom](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-custom.html)). understudy reads a stream whole; what a `RESPONSE_STREAM` function URL makes of it is `lambda-events.md` 7.5.
 
 PROBE of RIE's `/next` headers (RIE v1.37 in image): `Content-Type: application/json`, `Lambda-Runtime-Aws-Request-Id`, `Lambda-Runtime-Deadline-Ms`, `Lambda-Runtime-Invoked-Function-Arn: arn:aws:lambda:us-east-1:012345678912:function:<name>`. No `Lambda-Runtime-Trace-Id` unless the caller sends `X-Amzn-Trace-Id` ([handlers.go](https://github.com/aws/aws-lambda-runtime-interface-emulator/blob/3ccddd7d980cb7d0f12e8a44adce139b0176a2a5/internal/lambda/rie/handlers.go)). `POST /response` returns `202 {"status":"OK"}` (PROBE).
 
@@ -605,7 +605,7 @@ Decisions the architecture and implementation owners should record. Each is grou
 9. **Invoke contract.** Implement RequestResponse (200 + `X-Amz-Executed-Version`), Event (202, empty body, background queue with retry schedule 60 s, 120 s on the emulator clock, 6 h age default, destinations/DLQ), DryRun (204). Always emit `X-Amzn-RequestId`. Preserve the three limits (6,291,556 B sync response, 1 MB async request, 6,291,456 B sync request). Treat a body larger than the limit as `RequestEntityTooLargeException` 413 (section 8.2). Never reject non-JSON `Content-Type`. Accept empty payload. `ClientContext` is base64 JSON passed through as `Lambda-Runtime-Client-Context` (decoded JSON string).
 10. **Event-invoke config and destinations (phase 1 stretch goal).** Store per qualifier; always return `DestinationConfig` with empty `OnSuccess`/`OnFailure` objects; implement the invocation-record format in section 7.7 for SQS/SNS/Lambda/EventBridge targets, S3 on-failure only; wire into the causal journal. Reserved concurrency 0 + async routes to on-failure with `ZeroReservedConcurrency`.
 11. **Permissions are stored policy documents.** Store as structured statements, render `GetPolicy` as the JSON string `{"Version":"2012-10-17","Id":"default","Statement":[...]}` with insertion order, bump `RevisionId` on every change, serialize Add/Remove per function, enforce statement-id uniqueness, the `$LATEST` restriction, the 20 KB cap. IAM-enforcement-free phase 1 still evaluates the **function URL public-access check** (policy must grant `lambda:InvokeFunctionUrl` plus `lambda:InvokeFunction` with `InvokedViaFunctionUrl` to `*`/with `FunctionUrlAuthType NONE`) because it changes observable behavior (403 `Forbidden. For troubleshooting Function URL authorization issues, see: ...`). Decide whether to implement the October 2025 two-statement rule or accept either statement (the REC snapshots add only the `InvokeFunctionUrl` statement and predate the change); recommend requiring both, because `aws_lambda_function_url` adds both itself (section 11) and the current docs require both. Mind the Terraform idempotence path: the provider tolerates a duplicate-statement error whose text contains `The statement id (FunctionURLAllowPublicAccess) provided already exists`.
-12. **Function URL data plane.** Route by `Host` header `<url-id>.lambda-url.<region>.<suffix>` on the main port; generate 32-char lowercase alphanumeric ids; return `FunctionUrl` as `https://...` only if TLS is served, else `http://<id>.lambda-url.<region>.localhost:<port>/` (decision; `*.localhost` resolves to loopback on glibc/systemd-resolved but not everywhere; Go's resolver follows the system). Build payload v2.0 events exactly per section 10, mark `isBase64Encoded` for non-text content types, apply response inference rules, split `cookies` into `set-cookie` headers, enforce 100..599. `AWS_IAM` auth: SigV4 validation is opt-in in understudy; decode the access key to fill `authorizer.iam` when present. Support `BUFFERED` only; reject or buffer `RESPONSE_STREAM`.
+12. **Function URL data plane.** Route by `Host` header `<url-id>.lambda-url.<region>.<suffix>` on the main port; generate 32-char lowercase alphanumeric ids; return `FunctionUrl` as `https://...` only if TLS is served, else `http://<id>.lambda-url.<region>.localhost:<port>/` (decision; `*.localhost` resolves to loopback on glibc/systemd-resolved but not everywhere; Go's resolver follows the system). Build payload v2.0 events exactly per section 10, mark `isBase64Encoded` for non-text content types, apply response inference rules, split `cookies` into `set-cookie` headers, enforce 100..599. `AWS_IAM` auth: SigV4 validation is opt-in in understudy; decode the access key to fill `authorizer.iam` when present. Answer a `RESPONSE_STREAM` URL buffered: the whole stream, its prelude decoded (`lambda-events.md` 7.5).
 13. **Versions and aliases.** Immutable snapshots of config+code (keep the extracted code directory content-addressed), numbering monotonic per function and never reused after deletion (deleting the latest version 2 and publishing gave 3; recorded 2026-10-14, `testdata/parity/lambda/R13/06-delete-version-2.json`, `06-publish-after-delete.json`), `PublishVersion` no-op when unchanged, `CodeSha256`/`RevisionId` preconditions, `ListVersionsByFunction` oldest-first with `$LATEST` first, ARN formats per section 3, `ExecutedVersion` resolution for aliases and weighted routing seeded by the fault/clock seed.
 14. **Round-trip fidelity for Terraform.** Return every defaulted field exactly as in section 4.5 (including `LoggingConfig`, `EphemeralStorage`, `SnapStart`, `TracingConfig`, `RuntimeVersionConfig` for runtime-based zip functions, `Architectures`), keep `CodeSha256` = base64 SHA-256 of the zip, implement `ListVersionsByFunction`, `GetFunctionCodeSigningConfig` (both fields are `required` in the model, yet with no config AWS answers both as null, recorded: `testdata/parity/lambda/R07/01-get-code-signing-config.json`; understudy leaves both out), `GetFunctionConcurrency` (empty object when unset), `GetRuntimeManagementConfig` (`{UpdateRuntimeOn: "Auto", FunctionArn}`), `GetFunctionRecursionConfig` (`{RecursiveLoop: "Terminate"}`), `GetAccountSettings`. Tags in `GetFunction.Tags`.
 15. **Image handling.** Docker Engine API only: pull `ImageUri` if absent (it can be a plain local reference such as `my-fn:latest`; a real ECR URI would fail offline), store `ResolvedImageUri` as the image ID/digest, `Code.RepositoryType = "ECR"`, `Code.ImageUri`. Apply `ImageConfig.EntryPoint`/`Command`/`WorkingDirectory` as container overrides. Reject non-Linux images and multi-arch selection mismatches (architecture must match host or run under emulation; document).
@@ -692,4 +692,93 @@ aws iam detach-role-policy --role-name "$P-urliam-role" \
   --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
 aws iam delete-role --role-name "$P-urliam-role"
 rm -r "$REC/_work/R13-iam"
+```
+
+### 13.2 R13 follow-up: a `RESPONSE_STREAM` function URL
+
+R13 recorded `BUFFERED` URLs only. This entry settles the choices `lambda-events.md` 7.5 marks INFERRED or UNVERIFIED: the switches `lambda.url.stream-without-prelude`, `lambda.url.stream-prelude-defaults`, `lambda.url.stream-never-written` and `lambda.url.stream-malformed-prelude`, a streaming handler behind a `BUFFERED` URL, and a handler that does not stream behind a `RESPONSE_STREAM` one. One function streams what the path names; a second does not stream. Both URLs are public (`AuthType NONE`) until the teardown.
+
+```sh
+mkdir -p "$REC/_work/R13-stream" && cd "$REC/_work/R13-stream"
+cat >stream.js <<'JS'
+exports.handler = awslambda.streamifyResponse(async (event, out) => {
+  const from = (meta) => awslambda.HttpResponseStream.from(out, meta);
+  switch (event.rawPath) {
+    case "/prelude": out = from({ statusCode: 201, headers: { "Content-Type": "text/html", "X-A": "1" }, cookies: ["a=1", "b=2"] }); out.write("body"); break;
+    case "/text": out.setContentType("text/plain"); out.write("plain text"); break;
+    case "/untyped": out.write("untyped"); break;
+    case "/json": out.setContentType("application/json"); out.write('{"statusCode":418,"body":"tea"}'); break;
+    case "/no-status": out = from({ headers: { "Content-Type": "text/html" } }); out.write("body"); break;
+    case "/no-type": out = from({ statusCode: 201 }); out.write("body"); break;
+    case "/no-write": out = from({ statusCode: 204, headers: { "X-A": "1" } }); break;
+    case "/end-text": out = from({ statusCode: 404, headers: { "Content-Type": "text/plain", "X-A": "1" } }); out.end("Not Found"); return;
+    case "/bad-status": out = from({ statusCode: 99, headers: { "Content-Type": "text/html" } }); out.write("body"); break;
+    case "/number-header": out = from({ statusCode: 200, headers: { "Content-Type": "text/html", "X-N": 1 } }); out.write("body"); break;
+    case "/throw-first": throw new Error("before the first byte");
+    case "/throw-later": out.setContentType("text/plain"); out.write("partial "); await new Promise((r) => setTimeout(r, 1000)); throw new Error("mid-stream");
+  }
+  out.end();
+});
+JS
+printf 'exports.handler = async () => ({ statusCode: 418, headers: { "X-A": "1" }, body: "tea" });\n' >plain.js
+zip -q stream.zip stream.js; zip -q plain.zip plain.js
+aws iam create-role --role-name "$P-urlstream-role" --assume-role-policy-document \
+  '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}' >/dev/null
+aws iam attach-role-policy --role-name "$P-urlstream-role" \
+  --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+for f in stream plain; do
+  until aws lambda create-function --function-name "$P-url$f" --runtime nodejs22.x --handler "$f.handler" --timeout 10 \
+      --role "arn:aws:iam::$A:role/$P-urlstream-role" --zip-file "fileb://$f.zip" >/dev/null; do sleep 10; done   # IAM propagation
+  aws lambda wait function-active-v2 --function-name "$P-url$f"
+  aws lambda add-permission --function-name "$P-url$f" --statement-id url --action lambda:InvokeFunctionUrl \
+    --principal '*' --function-url-auth-type NONE >/dev/null
+  aws lambda add-permission --function-name "$P-url$f" --statement-id url-invoke --action lambda:InvokeFunction \
+    --principal '*' --invoked-via-function-url >/dev/null
+done
+FU=$(aws lambda create-function-url-config --function-name "$P-urlstream" --auth-type NONE \
+  --invoke-mode RESPONSE_STREAM --query FunctionUrl --output text)
+FP=$(aws lambda create-function-url-config --function-name "$P-urlplain" --auth-type NONE \
+  --invoke-mode RESPONSE_STREAM --query FunctionUrl --output text)
+
+geturl() {  # geturl <step> <url>: GET a public URL
+  local out="$REC/R13/$1"
+  mkdir -p "$(dirname "$out")"
+  curl -sS -i -v --http1.1 --raw "$2" >"$out.http" 2>"$out.trace"
+}
+sleep 10   # the permissions reach the URL
+n=0
+for p in prelude text untyped json no-status no-type no-write end-text bad-status number-header throw-first throw-later; do
+  n=$((n + 1)); geturl "$(printf 'stream-%02d' $n)-$p" "$FU$p"
+done
+geturl stream-13-not-streamed "$FP"
+aws lambda update-function-url-config --function-name "$P-urlstream" --invoke-mode BUFFERED >/dev/null; sleep 10
+geturl stream-14-buffered-prelude "${FU}prelude"
+geturl stream-15-buffered-text "${FU}text"
+geturl stream-16-buffered-json "${FU}json"
+cd - >/dev/null
+```
+
+What each step settles, all by its status, `Content-Type`, framing headers and body:
+
+- `stream-01-prelude`: the control, the documented prelude.
+- `stream-02-text`, `stream-03-untyped`, `stream-04-json`: a stream without a prelude, and whether its JSON is read as a response (`lambda.url.stream-without-prelude`).
+- `stream-05-no-status`, `stream-06-no-type`: the prelude's defaults (`lambda.url.stream-prelude-defaults`).
+- `stream-07-no-write`: metadata the runtime never sends, a common shape for a 204 or a redirect; understudy answers an empty 200 without it (`lambda.url.stream-never-written`).
+- `stream-08-end-text`, `stream-09-bad-status`, `stream-10-number-header`: preludes understudy answers 502 (`lambda.url.stream-malformed-prelude`).
+- `stream-11-throw-first`, `stream-12-throw-later`: an error before and after the first byte.
+- `stream-13-not-streamed`: a buffered handler behind a `RESPONSE_STREAM` URL.
+- `stream-14` to `stream-16`: a streaming handler behind a `BUFFERED` URL.
+
+Expected cost USD 0 (16 invocations, within the free tier), about 10 minutes. Teardown:
+
+```sh
+for f in stream plain; do
+  aws lambda delete-function-url-config --function-name "$P-url$f"
+  aws lambda delete-function --function-name "$P-url$f"
+  aws logs delete-log-group --log-group-name "/aws/lambda/$P-url$f"
+done
+aws iam detach-role-policy --role-name "$P-urlstream-role" \
+  --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+aws iam delete-role --role-name "$P-urlstream-role"
+rm -r "$REC/_work/R13-stream"
 ```

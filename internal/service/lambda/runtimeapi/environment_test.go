@@ -296,6 +296,43 @@ func TestChunkedResponseWithoutAnErrorTrailerSucceeds(t *testing.T) {
 	}
 }
 
+// The Node.js runtime posts a stream with the response mode header and the
+// content type its handler set; other runtimes send no such header
+// (lambda-events.md 7.5).
+func TestSuccessKeepsHowTheRuntimePostedIt(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		header http.Header
+		want   runtimeapi.Success
+	}{
+		{"buffered", http.Header{"Content-Type": {"application/json"}}, runtimeapi.Success{ContentType: "application/json"}},
+		{"no headers", nil, runtimeapi.Success{}},
+		{
+			"streaming",
+			http.Header{"Content-Type": {"text/html"}, "Lambda-Runtime-Function-Response-Mode": {"streaming"}},
+			runtimeapi.Success{ContentType: "text/html", Mode: runtimeapi.ModeStreaming},
+		},
+		{"another mode", http.Header{"Lambda-Runtime-Function-Response-Mode": {"buffered"}}, runtimeapi.Success{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, sim := openEnv(t)
+			done := invokeAsync(t.Context(), env, invocation(time.Minute, "{}"))
+			ev, err := sim.next(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r := sim.post(t.Context(), "/invocation/"+ev.requestID()+"/response", strings.NewReader("ok"), tc.header, nil); r.status != http.StatusAccepted {
+				t.Fatalf("POST /response = %d %s", r.status, r.body)
+			}
+			r := await(t, done)
+			s, ok := r.outcome.(runtimeapi.Success)
+			if r.err != nil || !ok || string(s.Payload) != "ok" || s.ContentType != tc.want.ContentType || s.Mode != tc.want.Mode {
+				t.Errorf("Invoke = %#v, %v; want Success of ok with content type %q, mode %q", r.outcome, r.err, tc.want.ContentType, tc.want.Mode)
+			}
+		})
+	}
+}
+
 func TestOversizedResponseIsResponseSizeTooLarge(t *testing.T) {
 	env, sim := openEnv(t)
 	done := invokeAsync(t.Context(), env, invocation(time.Minute, "{}"))
