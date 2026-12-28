@@ -42,27 +42,46 @@ func TestSourceARNOfAnyMethodAndRoot(t *testing.T) {
 }
 
 // A request that sends its own X-Amzn-Trace-Id sees that value in the
-// event, as sent, in headers and multiValueHeaders. This is understudy's
-// choice, not AWS's recorded behavior: no recording sent the header
-// (APIGW1-16), so whether API Gateway keeps, extends or replaces it is
-// unknown (InvokeRestApi's coverage note says so).
+// event, as sent, in headers and multiValueHeaders. AWS documents that
+// such a request gets no header added and its trace passed through
+// (apigateway-rest.md 5.1); the value is understudy's choice, not AWS's
+// recorded behavior: no recording sent the header (APIGW1-16), so whether
+// API Gateway appends a part of its own is unknown (InvokeRestApi's
+// coverage note says so).
+//
+// API Gateway adds its own only to a request without the header, so one
+// sent empty counts as sent: the event reports the client's lines, an
+// empty one included, and no added Root takes the place of a value that
+// follows it.
 func TestClientTraceHeaderReachesTheEventAsSent(t *testing.T) {
 	const sent = "Root=1-5e5fe6fe-0123456789abcdef01234567;Sampled=1"
-	run(t, func(h *harness) {
-		id, _ := h.proxyAPI()
-		r := h.request(http.MethodGet, pathURL(id, "/s/"), "")
-		r.Header.Set("X-Amzn-Trace-Id", sent)
-		if rec := h.send(r); rec.Code != http.StatusOK {
-			t.Fatalf("GET /s/ = %d %s, want the function's 200", rec.Code, rec.Body)
-		}
-		ev := h.only().event(h)
-		if got := obj(h, ev, "headers")["X-Amzn-Trace-Id"]; got != sent {
-			t.Errorf("headers.X-Amzn-Trace-Id = %v, want the client's %s", got, sent)
-		}
-		if got := anyStrings(obj(h, ev, "multiValueHeaders")["X-Amzn-Trace-Id"]); !slices.Equal(got, []string{sent}) {
-			t.Errorf("multiValueHeaders.X-Amzn-Trace-Id = %v, want [%s]", got, sent)
-		}
-	})
+	for _, tc := range []struct {
+		name   string
+		lines  []string
+		single string
+	}{
+		{"one value", []string{sent}, sent},
+		{"an empty value", []string{""}, ""},
+		{"an empty line, then a value", []string{"", sent}, sent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run(t, func(h *harness) {
+				id, _ := h.proxyAPI()
+				r := h.request(http.MethodGet, pathURL(id, "/s/"), "")
+				r.Header["X-Amzn-Trace-Id"] = tc.lines
+				if rec := h.send(r); rec.Code != http.StatusOK {
+					t.Fatalf("GET /s/ = %d %s, want the function's 200", rec.Code, rec.Body)
+				}
+				ev := h.only().event(h)
+				if got, ok := obj(h, ev, "headers")["X-Amzn-Trace-Id"]; !ok || got != tc.single {
+					t.Errorf("headers.X-Amzn-Trace-Id = %#v, want the client's %q", got, tc.single)
+				}
+				if got := anyStrings(obj(h, ev, "multiValueHeaders")["X-Amzn-Trace-Id"]); !slices.Equal(got, tc.lines) {
+					t.Errorf("multiValueHeaders.X-Amzn-Trace-Id = %q, want the client's %q", got, tc.lines)
+				}
+			})
+		})
+	}
 }
 
 // With several unserved integration settings, credentials answer first:

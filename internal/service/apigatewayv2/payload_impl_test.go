@@ -95,31 +95,56 @@ func TestPayloadV1Responses(t *testing.T) {
 // A request that sends its own X-Amzn-Trace-Id sees that value in the
 // event, as sent, under the format's name. This is understudy's choice,
 // not AWS's recorded behavior: no recording sent the header (APIGW2-07,
-// APIGW2-08), so whether API Gateway keeps, extends or replaces it is
-// unknown (InvokeApi's coverage note says so).
+// APIGW2-08), and AWS documents only for a REST API that such a request
+// gets no header added and its trace passed through (apigateway-http.md
+// 5.1; InvokeApi's coverage note says so).
+//
+// API Gateway adds its own only to a request without the header, so one
+// sent empty counts as sent: the event reports the client's lines, an
+// empty one included, and no added Root takes the place of a value that
+// follows it. A 2.0 event joins the lines with a comma; a 1.0 event's
+// headers keep the last and its multiValueHeaders all of them.
 func TestClientTraceHeaderReachesTheEventAsSent(t *testing.T) {
 	const sent = "Root=1-5e5fe6fe-0123456789abcdef01234567;Sampled=1"
-	for version, name := range map[string]string{"2.0": "x-amzn-trace-id", "1.0": "X-Amzn-Trace-Id"} {
-		t.Run("payload "+version, func(t *testing.T) {
-			run(t, func(h *harness) {
-				id, _ := h.lambdaAPI(version, "GET /hello")
-				r := h.request(http.MethodGet, pathURL(id, "/hello"), "")
-				r.Header.Set("X-Amzn-Trace-Id", sent)
-				if rec := h.send(r); rec.Code != http.StatusOK {
-					t.Fatalf("GET /hello = %d %s, want the function's 200", rec.Code, rec.Body)
-				}
-				ev := h.only().event(h)
-				if got := strs(ev["headers"])[name]; got != sent {
-					t.Errorf("headers.%s = %q, want the client's %s", name, got, sent)
-				}
-				if version != "1.0" {
-					return
-				}
-				if mv, ok := obj(h, ev, "multiValueHeaders")[name].([]any); !ok || !slices.Equal(mv, []any{sent}) {
-					t.Errorf("multiValueHeaders.%s = %v, want [%s]", name, obj(h, ev, "multiValueHeaders")[name], sent)
-				}
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		// v2 is the 2.0 event's header, v1 the 1.0 event's.
+		v2, v1 string
+	}{
+		{"one value", []string{sent}, sent, sent},
+		{"an empty value", []string{""}, "", ""},
+		{"an empty line, then a value", []string{"", sent}, "," + sent, sent},
+	} {
+		for _, format := range []struct{ version, header, want string }{
+			{"2.0", "x-amzn-trace-id", tc.v2},
+			{"1.0", "X-Amzn-Trace-Id", tc.v1},
+		} {
+			t.Run(tc.name+", payload "+format.version, func(t *testing.T) {
+				run(t, func(h *harness) {
+					id, _ := h.lambdaAPI(format.version, "GET /hello")
+					r := h.request(http.MethodGet, pathURL(id, "/hello"), "")
+					r.Header["X-Amzn-Trace-Id"] = tc.lines
+					if rec := h.send(r); rec.Code != http.StatusOK {
+						t.Fatalf("GET /hello = %d %s, want the function's 200", rec.Code, rec.Body)
+					}
+					ev := h.only().event(h)
+					if got, ok := strs(ev["headers"])[format.header]; !ok || got != format.want {
+						t.Errorf("headers.%s = %q (present %v), want the client's %q", format.header, got, ok, format.want)
+					}
+					if format.version != "1.0" {
+						return
+					}
+					want := make([]any, len(tc.lines))
+					for i, line := range tc.lines {
+						want[i] = line
+					}
+					if mv, ok := obj(h, ev, "multiValueHeaders")[format.header].([]any); !ok || !slices.Equal(mv, want) {
+						t.Errorf("multiValueHeaders.%s = %q, want the client's %q", format.header, obj(h, ev, "multiValueHeaders")[format.header], tc.lines)
+					}
+				})
 			})
-		})
+		}
 	}
 }
 

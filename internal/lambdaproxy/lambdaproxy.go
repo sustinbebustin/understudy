@@ -84,9 +84,17 @@ func EventRequest(c *kernel.Call, r *http.Request, rawPath string, body []byte) 
 // though no client sent one, as the Root= part alone with the request's
 // time (APIGW1-16, APIGW2-07, APIGW2-08, recorded 2026-11-03;
 // apigateway-rest.md 5.1, apigateway-http.md 5.1). understudy derives it
-// from the call (ids.APIGatewayTraceIDFor). What AWS does with a header
-// the client sent, keep, extend or replace it, is unrecorded, so that one
-// is reported as sent.
+// from the call (ids.APIGatewayTraceIDFor).
+//
+// A request that has the header gets none added, and the result is its
+// first line as the client sent it: "" for an empty one, for which the
+// event builders add nothing and report the client's lines themselves.
+// AWS documents that much for a REST API: it adds the header to "requests
+// that don't already have one" and "passes the trace through"
+// (apigateway-rest.md 5.1). Unrecorded: the value the event then carries,
+// which may be the client's with a part of API Gateway's own, whether an
+// empty header counts as one, and what an HTTP API does (apigateway-http.md
+// 5.1).
 //
 // The function does not run under this trace: Lambda derives the
 // _X_AMZN_TRACE_ID of the invocation on its own, with another Root, where
@@ -94,7 +102,7 @@ func EventRequest(c *kernel.Call, r *http.Request, rawPath string, body []byte) 
 // event's Root (apigateway-rest.md 5.1; the data planes' coverage notes
 // declare it).
 func TraceHeader(c *kernel.Call) string {
-	if sent := c.Trace(); sent != "" {
+	if sent, ok := c.Header("X-Amzn-Trace-Id"); ok {
 		return sent
 	}
 	return ids.APIGatewayTraceIDFor(c.ID(), c.Admitted().Wire().Unix())
