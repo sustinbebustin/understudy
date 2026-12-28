@@ -53,7 +53,10 @@ func TestCoverageMarks(t *testing.T) {
 		"CreateRestApi": partial(restAPINote), "UpdateRestApi": partial(restAPINote), "GetRestApis": partial(creationOrder),
 		"PutMethod": partial(methodNote), "UpdateMethod": partial(methodNote), "GetMethod": partial(emptyTemplates),
 		"PutMethodResponse": partial(methodResponseNote), "UpdateMethodResponse": partial(methodResponseNote),
-		"PutIntegration": partial(integrationNote), "UpdateIntegration": partial(integrationNote), "GetIntegration": partial(emptyTemplates),
+		// PutIntegration alone can pass a role: /credentials is no patch
+		// path of UpdateIntegration (apigateway-rest.md 3.8).
+		"PutIntegration":    partial(integrationNote + "; the caller's iam:PassRole on a credentials role is not asked under any iam.enforce mode and the role is not in the access record, where AWS lists iam:PassRole for the call"),
+		"UpdateIntegration": partial(integrationNote), "GetIntegration": partial(emptyTemplates),
 		"PutIntegrationResponse": partial(responseNote), "UpdateIntegrationResponse": partial(responseNote), "GetIntegrationResponse": partial(emptyResponse),
 		"GetResources":     partial(resourcesNote + "; " + emptyTemplates),
 		"CreateDeployment": partial(deploymentNote), "GetDeployments": partial(creationOrder),

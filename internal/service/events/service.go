@@ -95,8 +95,12 @@ func passRoleDenied() fidelity.Entry {
 		evidence.Inferred, "10.4", "IAM-ENF-45", []string{"eventbridge.PutRule", "eventbridge.PutTargets"})
 }
 
-// passedRoles are the IAM roles among roles; a value that is not an IAM
-// ARN passes none, and the handler answers it.
+// passedRoles are the IAM ARNs among roles, each asked about as a passed
+// role. Neither call checks a RoleArn's form, so an IAM ARN that names no
+// role is asked as the pass of that ARN, where AWS may answer a validation
+// error first, and a value that is not an IAM ARN passes none and is
+// stored as sent; both are unrecorded (iam-enforcement-surfaces.md 10.4,
+// IAM-ENF-45).
 func passedRoles(roles ...*string) []aws.ARN {
 	var out []aws.ARN
 	for _, r := range roles {

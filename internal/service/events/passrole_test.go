@@ -84,6 +84,20 @@ func TestPutRuleAndPutTargetsAskPassRoleOnThePassedRole(t *testing.T) {
 			t.Errorf("PutRule with a RoleArn asked for %v, want %v", got, want)
 		}
 
+		// PutRule checks no RoleArn's form, so an IAM ARN that names no
+		// role is asked as the pass of that ARN, and a value that is no
+		// IAM ARN passes nothing. What AWS answers either is unrecorded
+		// (iam-enforcement-surfaces.md 10.4, IAM-ENF-45).
+		const user = "arn:aws:iam::000000000000:user/bob"
+		put("user", new(user))
+		if got, want := g.take(), []string{user + " to events.amazonaws.com"}; !slices.Equal(got, want) {
+			t.Errorf("PutRule with a user's ARN as RoleArn asked for %v, want %v", got, want)
+		}
+		put("queue", new(queue))
+		if got := g.take(); len(got) != 0 {
+			t.Errorf("PutRule with a queue's ARN as RoleArn asked for %v, want no iam:PassRole", got)
+		}
+
 		targets(
 			eventbridgeapi.Target{Id: "a", Arn: queue, RoleArn: new(invokerRole)},
 			eventbridgeapi.Target{Id: "b", Arn: queue},
