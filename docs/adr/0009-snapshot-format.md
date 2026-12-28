@@ -110,3 +110,10 @@ understudy needs a versioned, deterministic file for the whole emulator state an
 - On macOS a blob is flushed with fsync(2), and the directory sync's `F_FULLFSYNC`, which "acts as a barrier" for data fsync'd on the same device before (fcntl(2)), empties the drive's cache once for all of them.
 - Rejected: flushing everything at the checkpoint, whose time then grows with what was written since the last one (3 to 4 s at shutdown after 3,400 blobs); one `syncfs(2)` of the file system, which also waits for what other processes wrote and does not exist on macOS; parallel flushes inside the request, which keep every request waiting for the disk.
 - A write-ahead log would make blobs reachable between checkpoints. It has to wait for the blobs a record names before the record is durable.
+
+## Amendment 2026-12-28: SES state version 6 numbers templates and configuration sets
+
+- SES's state version 6 adds a creation sequence to each template and configuration set, and to the scope the last one handed out. The listings of both page by it, so a page's token names an item and not a position (`ses.md` 11.4, `ses.list.paging`). The creation instant cannot be that key: resources created at one instant of a frozen clock share it, and the listings keep creation order.
+- A version 4 or 5 section holds its templates and configuration sets in creation order without a sequence. SES's `Import` rewrites such a section before loading it: templates, then configuration sets, are numbered in the order the section holds them, so each listing keeps its order and resources created after the load number past the loaded ones. SES's oldest readable version stays 4.
+- A version 6 section is refused, naming the template or configuration set, when one is not numbered above the one before it or is numbered past the scope's last sequence: the listings would page such a section wrongly, and `Export` never writes one.
+- Unlike the amendments above, the older sections do not read as the new version unchanged: an absent sequence means nothing a listing could page by. So the version is bumped, and a binary before version 6 refuses a version 6 section by its version.
