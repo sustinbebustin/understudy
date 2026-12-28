@@ -823,8 +823,9 @@ func TestWorkKindNames(t *testing.T) {
 		kernel.InvocationRunning: "invocation-running",
 		kernel.TimerDue:          "timer-due",
 		kernel.ImagePull:         "image-pull",
+		kernel.WakePending:       "wake-pending",
 		kernel.WorkKind(0):       "WorkKind(0)",
-		kernel.ImagePull + 1:     "WorkKind(7)",
+		kernel.WakePending + 1:   "WorkKind(8)",
 	} {
 		if got := kind.String(); got != want {
 			t.Errorf("WorkKind(%d).String() = %q, want %q", uint8(kind), got, want)

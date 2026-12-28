@@ -24,10 +24,13 @@ import (
 // Every transition wakes the pollers' supervisor, which keeps one SQS
 // poller per Enabled mapping (ARCHITECTURE.md 14.8).
 //
-// A poller's idle wait on its queue is a goroutine of the Execution that
-// the tracker does not count, so a quiet mapping never holds a settle.
-// When the queue's key is woken it arms the mapping's TimerPoll at once;
-// the timer's call runs one step as tracked work (InvocationRunning):
+// A poller's idle wait on its queue is a kernel.Subscription, as the
+// supervisor's wait on the mappings is: nothing is counted while it waits,
+// so a quiet mapping never holds a settle, and a wake of the queue's key is
+// tracked work (WakePending) from the wake until the poller has armed the
+// mapping's TimerPoll, at once, so settling sees no gap there either
+// (ARCHITECTURE.md 16). The timer's call runs one step as tracked work
+// (InvocationRunning):
 // receive until the batch is full, then either wait for the batching
 // window, by arming TimerPoll at its end, or invoke the function and
 // delete what succeeded. A step that leaves more to do arms the next one
@@ -170,11 +173,18 @@ func (m Mapping) polled() bool {
 // StartPollers registers TimerPoll and starts the supervisor that keeps
 // one SQS poller per enabled event source mapping until Close. Call it
 // once, after NewExecution.
+//
+// The supervisor reconciles the pollers with the mappings at each wake of
+// mappingsChanged, as counted work (kernel.Subscription): a settle waits
+// until the pollers a change asked for are started and their first steps
+// armed. The first pass, for the mappings the state holds already, is a
+// wake like the others.
 func (x *Execution) StartPollers() {
 	p := &pollers{x: x, byID: map[string]*poller{}}
 	p.kind = x.k.Timers().Handle(TimerPoll, p.onPoll)
-	woke := x.k.Waiters().Wait(x.ctx, mappingsChanged)
-	x.wg.Go(func() { p.supervise(woke) })
+	changed := x.k.Subscribe(x.ctx, mappingsChanged)
+	x.wg.Go(func() { changed.Run(func() { p.reconcile(x.ctx) }) })
+	x.k.Waiters().Wake(mappingsChanged)
 }
 
 // RearmPollers follows a reset or snapshot load that replaced the
@@ -307,24 +317,10 @@ type compiledFilters struct {
 	err      *ruler.CompileError
 }
 
-// supervise reconciles the pollers with the mappings now, and whenever
-// the mappings change, until the Execution closes.
-func (p *pollers) supervise(woke <-chan struct{}) {
-	ctx := p.x.ctx
-	for {
-		p.reconcile(ctx)
-		select {
-		case <-woke:
-			woke = p.x.k.Waiters().Wait(ctx, mappingsChanged)
-		case <-ctx.Done():
-			return
-		}
-	}
-}
-
 // reconcile starts a poller for every polled mapping that has none and
 // asks every poller for a step, so each picks up its mapping's change or
-// stops when its mapping no longer wants it.
+// stops when its mapping no longer wants it. Only the supervisor calls it,
+// one pass at a time.
 func (p *pollers) reconcile(ctx context.Context) {
 	wanted := p.polledMappings()
 	p.mu.Lock()
@@ -397,8 +393,10 @@ func newQueuePoller(scope aws.Scope, uuid string, m Mapping) (*poller, bool) {
 	return &poller{arn: arn, id: arn.String(), scope: scope, uuid: uuid, queue: queue, queueScope: queueScope}, true
 }
 
-// start begins pl's wait on its queue. The first wait is registered before
-// start returns, so no wake after the first step's receive is lost.
+// start begins pl's wait on its queue or stream: a subscription, so each
+// wake of the source is counted work until pl has asked for its step
+// (kernel.Subscription). It stands before start returns, so no wake after
+// the first step's receive is lost.
 func (p *pollers) start(ctx context.Context, pl *poller) *poller {
 	ctx, pl.stop = context.WithCancel(ctx)
 	pl.wait = func(k store.WaitKey) <-chan struct{} { return p.x.k.Waiters().Wait(ctx, k) }
@@ -406,18 +404,8 @@ func (p *pollers) start(ctx context.Context, pl *poller) *poller {
 	if pl.stream != nil {
 		key = shardlog.WaitKey(pl.stream.stream)
 	}
-	woke := pl.wait(key)
-	p.x.wg.Go(func() {
-		for {
-			select {
-			case <-woke:
-				woke = pl.wait(key)
-				p.request(pl, wokenBySource)
-			case <-ctx.Done():
-				return
-			}
-		}
-	})
+	source := p.x.k.Subscribe(ctx, key)
+	p.x.wg.Go(func() { source.Run(func() { p.request(pl, wokenBySource) }) })
 	return pl
 }
 
