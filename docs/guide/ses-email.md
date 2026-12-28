@@ -359,6 +359,47 @@ aws sesv2 list-tags-for-resource --resource-arn arn:aws:ses:us-east-1:0000000000
 
 A v2 template operation on a template the account and region do not hold is `NotFoundException`, `DeleteEmailTemplate` included; v1 `DeleteTemplate` of one succeeds.
 
+Templates list in creation order, 10 to a page unless the call asks for another size. A page's `NextToken` names the template the next page starts at, so a teardown loop that deletes each page as it reads it reaches every template, and one created meanwhile is not listed twice:
+
+```sh
+for n in invoice receipt reminder; do aws ses create-template --template "TemplateName=$n,TextPart=Hello"; done
+aws ses list-templates --no-paginate --max-items 2
+```
+
+```json
+{
+    "TemplatesMetadata": [
+        {
+            "Name": "invoice",
+            "CreatedTimestamp": "2026-10-30T09:00:00+00:00"
+        },
+        {
+            "Name": "receipt",
+            "CreatedTimestamp": "2026-10-30T09:00:00+00:00"
+        }
+    ],
+    "NextToken": "djF8c2VzLkxpc3RUZW1wbGF0ZXN8MDAwMDAwMDAwMDAwMDAwMDAwMDM"
+}
+```
+
+```sh
+aws ses delete-template --template-name invoice
+aws ses list-templates --no-paginate --max-items 2 --next-token djF8c2VzLkxpc3RUZW1wbGF0ZXN8MDAwMDAwMDAwMDAwMDAwMDAwMDM
+```
+
+```json
+{
+    "TemplatesMetadata": [
+        {
+            "Name": "reminder",
+            "CreatedTimestamp": "2026-10-30T09:00:00+00:00"
+        }
+    ]
+}
+```
+
+The identity and configuration set listings page the same way, and each API's listing reads only the tokens its own pages issued. The token is understudy's own and opaque: treat it as AWS's, a value to pass back unread. What AWS lists when templates change between pages is unrecorded ([differences](differences.md#ses)).
+
 ## Configuration sets
 
 An identity can carry a default set: `CreateEmailIdentity` takes `ConfigurationSetName` (the set must exist), `PutEmailIdentityConfigurationSetAttributes` sets or clears it, and `GetEmailIdentity` returns it. A send that names no set records the default of its sender, but only when that identity is verified; an address's default overrides its domain's, and a set named in the request or in `X-SES-CONFIGURATION-SET` always wins. A default naming a set that was deleted since applies nothing (inferred).
