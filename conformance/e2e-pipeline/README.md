@@ -33,7 +33,7 @@ Emulator time moves only when a test advances the clock, so visibility timeouts,
 
 ## Tests
 
-One file per service, so a fix can own one service; the journal, faults and snapshots have a file each.
+One file per service, so a fix can own one service; the journal, faults, snapshots and settle have a file each.
 
 | File | Covers |
 |---|---|
@@ -50,5 +50,6 @@ One file per service, so a fix can own one service; the journal, faults and snap
 | `journal_test.go` | causal links from Publish to the function's downstream calls, and for every message of a batch |
 | `faults_test.go` | throttling the function URL and the mapping's invoke |
 | `snapshot_test.go` | snapshot, reset, restore, and the pipeline running again |
+| `settle_test.go` | settle answering only once the worker behind a publish has processed it, read without polling |
 
 `harness_test.go` holds the connection, clients, wait helpers and `requireDynamoDB`; `pipeline_test.go` builds the artifacts and provisions the pipeline. A test that needs the pipeline fails with the provisioning error when it could not be built. If the snapshot test fails, it resets and provisions the pipeline again so the tests after it still run.
