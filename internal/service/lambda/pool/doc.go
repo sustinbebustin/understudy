@@ -18,7 +18,7 @@
 // listener before deleting the container (ARCHITECTURE.md 14.2), so a
 // runtime never outlives its listener, which it would report in the
 // function's log. Run consumes the launcher's exit stream, so a crashed
-// container fails its invocation and leaves the pool.
+// container fails the invocation its runtime took and leaves the pool.
 //
 // Decisions the architecture leaves open:
 //

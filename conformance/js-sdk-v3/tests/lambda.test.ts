@@ -1,7 +1,7 @@
 // Lambda over restJson1, through @aws-sdk/client-lambda: the control plane the
 // SDKs and Terraform use, Invoke in its three modes, real execution in the
-// official Python base image, logs delivered to CloudWatch Logs, SQS event
-// source mappings and function URLs.
+// official Python and Node.js base images, logs delivered to CloudWatch Logs,
+// SQS event source mappings and function URLs.
 // Expected behavior: docs/research/lambda-api.md, lambda-events.md,
 // lambda-runtime-contract.md and error-matrix.md section 5.6.
 //
@@ -139,6 +139,16 @@ def handler(event, context):
     raise Exception("always fails")
 `;
 
+const UNCAUGHT = `
+export const handler = async (event) => {
+  if (event.crash) {
+    setTimeout(() => { throw new Error("uncaught in a timer"); }, 5);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  return event;
+};
+`;
+
 const URL_HANDLER = `
 import json
 
@@ -182,7 +192,7 @@ async function makeRole(): Promise<string> {
 let sharedRole: Promise<string> | undefined;
 const roleArn = () => (sharedRole ??= makeRole());
 
-interface MakeOptions extends Partial<Omit<CreateFunctionCommandInput, "Code" | "FunctionName">> {
+interface MakeOptions extends Partial<Omit<CreateFunctionCommandInput, "FunctionName">> {
   wait?: boolean;
 }
 
@@ -540,6 +550,28 @@ describe.skipIf(!lambdaExecutionEnabled)("Lambda Invoke", () => {
     expect(body?.errorType).toBe("Runtime.ImportModuleError");
     expect(body?.errorMessage).toContain("module_that_does_not_exist_anywhere");
   });
+
+  // The Node.js runtime posts an uncaught exception and then exits. "If this
+  // environment is used for a new invocation, Lambda re-initializes the
+  // extension and runtime together with the next invocation" (lambda-api.md
+  // 9.6), so the exit fails no other invocation, however soon it follows. No
+  // other test uses this base image, so the first invoke may pull it.
+  test("the invocation after an uncaught exception that ends the Node.js runtime succeeds", async () => {
+    const { FunctionName: name } = await makeFunction(ECHO, {
+      Runtime: "nodejs22.x",
+      Handler: "index.handler",
+      Timeout: 10,
+      Code: { ZipFile: zip({ "index.mjs": UNCAUGHT }) },
+    });
+    for (let n = 0; n < 4; n += 1) {
+      const crashed = await invokeJson(name, { crash: true });
+      expect(crashed.out.FunctionError).toBe("Unhandled");
+      expect(crashed.body?.errorMessage).toContain("uncaught in a timer");
+      const next = await invokeJson(name, { n });
+      expect(next.body).toEqual({ n });
+      expect(next.out.FunctionError).toBeUndefined();
+    }
+  }, 180_000);
 
   test("a timeout is reported as a Sandbox.Timedout function error", async () => {
     const { FunctionName: name } = await makeFunction(SLEEPS, { Timeout: 1 });

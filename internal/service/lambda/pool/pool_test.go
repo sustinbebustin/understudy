@@ -3,6 +3,9 @@ package pool_test
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,6 +24,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/service/lambda/pool"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/pool/pooltest"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/runtimeapi"
+	"github.com/sustinbebustin/understudy/internal/topology"
 )
 
 // fakeWall is a wall clock the test moves by hand, so idle stopwatches are
@@ -76,7 +80,8 @@ type testingT interface {
 	Cleanup(func())
 }
 
-// newStoppedHarness builds a pool on fakes without running it.
+// newStoppedHarness builds a pool on fakes, or on opts.Runtime when that is
+// set, without running it.
 func newStoppedHarness(t testingT, opts pool.Options, handler pooltest.Handler) *harness {
 	t.Helper()
 	w := newFakeWall()
@@ -85,7 +90,10 @@ func newStoppedHarness(t testingT, opts pool.Options, handler pooltest.Handler) 
 		t.Fatal(err)
 	}
 	h := &harness{launcher: pooltest.NewFakeLauncher(), runtime: pooltest.NewFakeRuntime(handler), wall: w}
-	opts.Launcher, opts.Runtime, opts.Clock = h.launcher, h.runtime, c
+	opts.Launcher, opts.Clock = h.launcher, c
+	if opts.Runtime == nil {
+		opts.Runtime = h.runtime
+	}
 	if h.pool, err = pool.New(opts); err != nil {
 		t.Fatal(err)
 	}
@@ -373,6 +381,89 @@ func TestCrashDuringAnInvocationFailsIt(t *testing.T) {
 			t.Errorf("state after release = %#v, want Gone", e.State())
 		}
 	})
+}
+
+// The exit can land between a lease and its Invoke. The environment served
+// before, so the invocation it never took is left unrun rather than failed
+// with the exit (lambda-api.md 9.6). The rule is the Runtime API's, so this
+// runs on the real one, with the test as the runtime: only the container is
+// a fake.
+func TestExitBetweenLeaseAndInvokeLeavesTheInvocationUnrun(t *testing.T) {
+	c, err := clock.New(clock.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := runtimeapi.NewServer(runtimeapi.Options{Clock: c, Topology: topology.LinuxBridge{Gateway: netip.MustParseAddr("127.0.0.1")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := srv.Close(); err != nil {
+			t.Errorf("Server.Close: %v", err)
+		}
+	})
+	h := newHarness(t, pool.Options{Runtime: pooltest.ServerRuntime(srv)}, nil)
+	e := acquire(t, h.pool, fnSpec("f", 1))
+	api := "http://" + h.launcher.Started()[0].Slot.RuntimeAPI.String() + "/2018-06-01/runtime/invocation/"
+
+	failed := make(chan struct{})
+	go func() {
+		defer close(failed)
+		_, id := runtimeCall(t, http.MethodGet, api+"next", "")
+		runtimeCall(t, http.MethodPost, api+id+"/error", `{"errorMessage":"boom"}`)
+	}()
+	inv := invocationOf(`{}`)
+	inv.Timeout = time.Minute
+	o, err := e.Invoke(t.Context(), inv)
+	if err != nil || runtimeapi.FunctionErrorHeader(o) == "" {
+		t.Fatalf("Invoke = %#v, %v; want the posted error", o, err)
+	}
+	<-failed
+	if err := h.pool.Release(t.Context(), e, o); err != nil {
+		t.Fatal(err)
+	}
+	if !e.Reserve() {
+		t.Fatalf("the environment is not warm after a function error: %#v", e.State())
+	}
+
+	h.launcher.Crash(e.Container().ID, launcher.Exited{Code: 1})
+	// /next answers 410 once the pool has told the environment of the exit.
+	if status, _ := runtimeCall(t, http.MethodGet, api+"next", ""); status != http.StatusGone {
+		t.Fatalf("GET /next after the exit = %d, want %d", status, http.StatusGone)
+	}
+	o, err = e.Invoke(t.Context(), inv)
+	if exited, ok := errors.AsType[*runtimeapi.ExitedError](err); o != nil || !ok || exited.Exit != (runtimeapi.ExitError{Code: 1}) {
+		t.Fatalf("Invoke = %#v, %v; want *ExitedError", o, err)
+	}
+	if err := h.pool.Release(t.Context(), e, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !isGone(e.State()) {
+		t.Errorf("state after release = %#v, want Gone", e.State())
+	}
+}
+
+// runtimeCall is one Runtime API call of a function's runtime. It returns
+// the status and the request id of the invocation /next handed over, and
+// may run outside the test's goroutine.
+func runtimeCall(t *testing.T, method, url, body string) (status int, requestID string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
+	if err != nil {
+		t.Error(err)
+		return 0, ""
+	}
+	req.Close = true
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Errorf("%s %s: %v", method, url, err)
+		return 0, ""
+	}
+	defer resp.Body.Close()
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		t.Errorf("%s %s: read the answer: %v", method, url, err)
+	}
+	return resp.StatusCode, resp.Header.Get("Lambda-Runtime-Aws-Request-Id")
 }
 
 // Removing environments drained on the way to a lease can fail; the lease
