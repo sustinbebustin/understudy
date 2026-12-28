@@ -468,7 +468,18 @@ What is inferred here, not recorded from AWS (the `ses.authorize.configuration-s
 
 - The identity is asked about first, so a caller allowed neither is refused on the identity. The text of a refusal on the set is the identity's text with the set's ARN.
 - A set that does not exist is asked about before it is looked up: without the grant the send is refused on its ARN, and with it the send gets the not-found answer.
-- **An identity's default configuration set is not authorized.** AWS's guide says SES checks permission for the default set "on every send from your domain, even though your code doesn't name it"; an answer on AWS re:Post says it is not evaluated. understudy asks about the identity alone when the send names no set, so under `enforce` it can let through a send AWS refuses, and the policy `understudy iam policy` builds for such a workload lacks the set. If your identity has a default set, grant the send on that set as well.
+- An empty `ConfigurationSetName` or header names no set: the send is asked about on the identity alone and gets the not-found answer, `Configuration set <> does not exist.`
+- **An identity's default configuration set is not authorized.** AWS's guide says SES checks permission for the default set "on every send from your domain, even though your code doesn't name it"; an answer on AWS re:Post says it is not evaluated. understudy asks about the identity alone when the send names no set, so under `enforce` it can let through a send AWS refuses, and the policy `understudy iam policy` builds for such a workload lacks the set. If your identity has a default set, grant the send on that set as well. Each such send journals a `check-not-run` advisory naming the set, under every `--iam-enforce` mode:
+
+  ```sh
+  understudy journal --kind advisory --resource '*configuration-set/orders'
+  ```
+
+  ```text
+  25     2026-10-30T09:00:00.000000000Z  advisory       000000000000/us-east-1 check-not-run: understudy did not authorize this send on the default configuration set of its sender's identity: AWS's guide says SES checks permission for that set on every send, an AWS re:Post answer says it is not evaluated, and no recording settles it (iam-enforcement-surfaces.md 10.6, SES-34); the send was accepted, and understudy iam policy leaves the set out
+  ```
+
+- **A recipient's identity is not authorized.** AWS's guide says "In the sandbox, SES also checks permissions for recipient identities". understudy asks about the sender's identity alone, so in the sandbox a user allowed the send on `identity/sender@example.com` only, or denied it on the recipient's identity, still sends to a verified recipient where AWS, by that sentence, refuses. Nothing is journaled for it. Grant the send on the recipients' identities as well, or on `identity/*` as AWS's guide does.
 - A template is not authorized: a send with a stored template needs nothing on the template's ARN, which AWS lists as a resource of `ses:SendEmail` and `ses:SendTemplatedEmail`.
 
 These condition keys are evaluated:
