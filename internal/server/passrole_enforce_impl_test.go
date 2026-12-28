@@ -142,6 +142,33 @@ func TestEventBridgeRefusesARoleTheCallerMayNotPass(t *testing.T) {
 	}
 }
 
+// iam:PassedToService is a key of the iam:PassRole evaluation alone: the
+// Service Authorization Reference lists it on the iam:PassRole row of
+// PutTargets and not on events:PutTargets
+// (iam-enforcement-surfaces.md 10.2). So a Deny of events:PutTargets
+// conditioned on it never matches, the key being absent there, and the
+// same condition on a Deny of iam:PassRole refuses the pass.
+func TestPassedToServiceIsAKeyOfThePassAlone(t *testing.T) {
+	_, endpoint, u := enforced(t, server.IAMEnforceEnforce)
+	eventsCall(t, endpoint, "PutRule", `{"Name":"base","EventPattern":"{\"source\":[\"app\"]}"}`)
+	put := eventsPasses(t, endpoint)["PutTargets"]
+	policy := func(denied string) string {
+		return `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["events:*","iam:PassRole"],"Resource":"*"},` +
+			`{"Effect":"Deny","Action":"` + denied + `","Resource":"*","Condition":{"StringEquals":{"iam:PassedToService":"events.amazonaws.com"}}}]}`
+	}
+
+	putUserPolicy(t, endpoint, policy("events:PutTargets"))
+	if w := put(u); w.status != http.StatusOK {
+		t.Errorf("PutTargets under a Deny of events:PutTargets on iam:PassedToService = %d %s, want 200: events:PutTargets carries no such key", w.status, w.body)
+	}
+	putUserPolicy(t, endpoint, policy("iam:PassRole"))
+	const explicit = "User: " + userU + " is not authorized to perform: iam:PassRole on resource: " + roleHanded + " with an explicit deny in an identity-based policy"
+	var body struct{ Message string }
+	if w := put(u); json.Unmarshal([]byte(w.body), &body) != nil || w.status != http.StatusBadRequest || jsonType(w) != "AccessDeniedException" || body.Message != explicit {
+		t.Errorf("PutTargets under a Deny of iam:PassRole on iam:PassedToService = %d %s, want 400 AccessDeniedException %q", w.status, w.body, explicit)
+	}
+}
+
 // snsPasses are the SNS calls that pass roleHanded, in order: a topic
 // created with a delivery-status role, one set on the topic base, and a
 // SubscriptionRoleArn at Subscribe and on the subscription sub.

@@ -45,6 +45,9 @@ func TestWithPassedRolesAsksAndRecordsThePass(t *testing.T) {
 		if !reflect.DeepEqual(passing.Pairs, wantPairs) || !slices.Equal(passing.KeysFor(passRole)["iam:PassedToService"], []string{"deploy.amazonaws.com"}) {
 			t.Errorf("a call with a role asked %+v, want %+v with iam:PassedToService deploy.amazonaws.com", passing, wantPairs)
 		}
+		if got := passing.KeysFor(primary.Action); len(got) != 0 {
+			t.Errorf("the primary action's pair carries %v, want no key: iam:PassedToService is a key of iam:PassRole alone", got)
+		}
 		if got, want := usedActions(k), []string{"deploy:Deploy on *", "iam:PassRole on " + deployRole}; !slices.Equal(got, want) {
 			t.Errorf("recorded %v, want %v", got, want)
 		}

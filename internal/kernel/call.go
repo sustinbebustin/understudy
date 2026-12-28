@@ -80,10 +80,12 @@ type Call struct {
 	// once at step 7 before the handler runs; nil without the option.
 	scoped scoping
 	// keys are the binding's WithConditionKeys for the input, set once at
-	// step 8; the access record keeps iam:PassedToService from them.
+	// step 8.
 	keys ConditionKeys
 	// actionKeys are the binding's WithConditionKeysFor for the input, set
-	// once at step 8 beside keys; nil without the option.
+	// once at step 8 beside keys; nil without the option. The access
+	// record keeps the iam:PassedToService an iam:PassRole pair carries
+	// from the two.
 	actionKeys ActionKeys
 	// denialResource is the binding's WithDenialResource for the input,
 	// set once at step 7; "" without the option.
