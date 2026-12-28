@@ -230,7 +230,7 @@ func (s treeSpec) record(t *rapid.T, j *Journal, label string) ref.EventID {
 }
 
 // withRunNoise redraws what differs between two runs of one workload in d:
-// its wall-clock measurements and request id.
+// its wall-clock measurements and request ids.
 func withRunNoise(t *rapid.T, d Detail, label string) Detail {
 	dur := func(name string) time.Duration {
 		return time.Duration(rapid.Int64Range(0, int64(time.Minute)).Draw(t, label+" "+name))
@@ -239,6 +239,12 @@ func withRunNoise(t *rapid.T, d Detail, label string) Detail {
 	case APICall:
 		d.Latency = dur("latency")
 		d.RequestID = rapid.SampledFrom(poolRequestIDs).Draw(t, label+" request id")
+		if failed, ok := d.Outcome.(Failed); ok {
+			// The suffix of a refusal quoted from another service.
+			quoted := rapid.SampledFrom([]string{"req-a", "req-b", "req-c"}).Draw(t, label+" quoted request id")
+			failed.Message += " (Service: Kms, Status Code: 400, Request ID: " + quoted + ") (SDK Attempt Count: 1)"
+			d.Outcome = failed
+		}
 		return d
 	case Delivery:
 		if d.HTTP != nil {
@@ -538,7 +544,7 @@ func TestCanonicalDropsRequestIDs(t *testing.T) {
 	// so two seeded runs of one fan-out answer the same calls with other
 	// request ids. Neither they nor an order they decide may show: the two
 	// sends tie on kind, operation and resource, and differ in outcome
-	// (docs/guide/journal.md, "request ids normalized away").
+	// (docs/guide/journal.md, "Comparing two runs").
 	build := func(root, sent, failed ids.RequestID, failedFirst bool) string {
 		j := newTestJournal(t, Options{})
 		call := func(parent ref.EventID, op ref.OperationID, rid ids.RequestID, outcome Outcome, touched ...aws.ARN) ref.EventID {
@@ -579,6 +585,80 @@ func TestCanonicalDropsRequestIDs(t *testing.T) {
 		if got != want {
 			t.Errorf("canonical trees differ by request ids\n got %s\nwant %s", got, want)
 		}
+	}
+}
+
+func TestCanonicalMasksRequestIDsInFailures(t *testing.T) {
+	// A service reports another service's refusal with the suffix of the
+	// AWS SDK client it calls through, which names the refused call's
+	// request id (internal/awserr/sdkclient.go). Each send below ties with
+	// the other on kind, operation and resource and differs in its message.
+	build := func(first, second string) CanonicalTree {
+		j := newTestJournal(t, Options{})
+		root := mustAppend(t, j, timerEvent())
+		refuse := func(rid, body string) {
+			v1 := "key/k is disabled. (Service: AWSKMS; Status Code: 400; Error Code: DisabledException; Request ID: " + rid + "; Proxy: null)"
+			v2 := "key/k is disabled. (Service: Kms, Status Code: 400, Request ID: " + rid + ") (SDK Attempt Count: 1)"
+			mustRecord(t, j, Event{Cause: ref.Cause{Parent: root}, Scope: scope(), Detail: APICall{
+				Op: ref.OperationID{Service: "sqs", Name: "SendMessage"}, Origin: ref.Internal{Via: ref.SNSDelivery},
+				Resources: []aws.ARN{arn("sqs", "orders")},
+				Outcome:   Failed{Identity: ErrorIdentity{Shape: "com.amazonaws.sqs#KmsDisabled"}, Status: 400, Message: body + v1},
+			}})
+			mustAppend(t, j, Event{Cause: ref.Cause{Parent: root}, Scope: scope(), Detail: Delivery{
+				From: arn("sns", "events"), To: arn("sqs", "orders"), Mechanism: delivery.SNSToSQS, Attempt: 1,
+				Outcome: Dropped{Reason: body + v2},
+			}})
+			letter, err := NewRedacted([]byte(`{"MessageAttributes":{"ERROR_MESSAGE":{"StringValue":"` + body + v1 + `"}}}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustRecord(t, j, Event{Cause: ref.Cause{Parent: root}, Scope: scope(), Detail: APICall{
+				Op: ref.OperationID{Service: "sqs", Name: "SendMessage"}, Origin: ref.Internal{Via: ref.EventsTarget},
+				Resources: []aws.ARN{arn("sqs", "orders-dlq")}, Outcome: OK{}, Input: letter,
+			}})
+		}
+		refuse(first, "a: ")
+		refuse(second, "b: ")
+		tree, ok := j.Trace(root)
+		if !ok {
+			t.Fatal("Trace found no tree")
+		}
+		return tree.Canonical()
+	}
+	want := build("5954b074-d4db-4a36-abbc-279198cc76ed", "541770de-c10b-4ad1-9bb3-fcf410d1f3fd")
+	for i := range 8 {
+		n := strconv.Itoa(i)
+		if got := build("first-"+n, "second-"+n); !reflect.DeepEqual(got, want) {
+			t.Errorf("canonical trees differ by the request ids in failures\n got %+v\nwant %+v", got, want)
+		}
+	}
+	var texts []string
+	for _, c := range want.Children {
+		if call, ok := c.Event.Detail.(APICall); ok {
+			if failed, ok := call.Outcome.(Failed); ok {
+				texts = append(texts, failed.Message)
+			}
+			if input := call.Input.JSON(); input != nil {
+				texts = append(texts, string(input))
+			}
+		}
+		if d, ok := c.Event.Detail.(Delivery); ok {
+			if dropped, ok := d.Outcome.(Dropped); ok {
+				texts = append(texts, dropped.Reason)
+			}
+		}
+	}
+	slices.Sort(texts)
+	if wantTexts := []string{
+		"a: key/k is disabled. (Service: AWSKMS; Status Code: 400; Error Code: DisabledException; Request ID: <request-id>; Proxy: null)",
+		"a: key/k is disabled. (Service: Kms, Status Code: 400, Request ID: <request-id>) (SDK Attempt Count: 1)",
+		"b: key/k is disabled. (Service: AWSKMS; Status Code: 400; Error Code: DisabledException; Request ID: <request-id>; Proxy: null)",
+		"b: key/k is disabled. (Service: Kms, Status Code: 400, Request ID: <request-id>) (SDK Attempt Count: 1)",
+		// An input escapes < and > (NewRedacted).
+		`{"MessageAttributes":{"ERROR_MESSAGE":{"StringValue":"a: key/k is disabled. (Service: AWSKMS; Status Code: 400; Error Code: DisabledException; Request ID: \u003crequest-id\u003e; Proxy: null)"}}}`,
+		`{"MessageAttributes":{"ERROR_MESSAGE":{"StringValue":"b: key/k is disabled. (Service: AWSKMS; Status Code: 400; Error Code: DisabledException; Request ID: \u003crequest-id\u003e; Proxy: null)"}}}`,
+	}; !slices.Equal(texts, wantTexts) {
+		t.Errorf("canonical failures = %q, want %q", texts, wantTexts)
 	}
 }
 

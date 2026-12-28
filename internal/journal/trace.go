@@ -14,6 +14,7 @@ import (
 
 	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/ids"
+	"github.com/sustinbebustin/understudy/internal/normalize"
 	"github.com/sustinbebustin/understudy/internal/ref"
 )
 
@@ -110,7 +111,9 @@ type CanonicalTree struct {
 	// RemoteAddr (the client's ephemeral port); a Delivery's HTTP exchange
 	// has zero Duration, an Invocation has zero Init and Duration, and the
 	// clock modes of a ClockChanged drop Running.Offset and
-	// Scaled.AnchorWall.
+	// Scaled.AnchorWall. A request id that a failure's text quotes, in a
+	// Failed message, a Dropped reason or an input, is masked
+	// (normalize.Canonical).
 	Event Event `json:"event"`
 	// Links are the positions of the linked events, OutsideTrace for one
 	// outside this tree.
@@ -166,7 +169,7 @@ type inLink struct {
 }
 
 func canonicalNode(t *Tree, parent *cnode, byID map[ref.EventID]*cnode) *cnode {
-	n := &cnode{id: t.Event.ID, links: t.Event.Links, event: normalize(t.Event), parent: parent}
+	n := &cnode{id: t.Event.ID, links: t.Event.Links, event: canonicalEvent(t.Event), parent: parent}
 	if parent != nil {
 		n.depth = parent.depth + 1
 	}
@@ -454,11 +457,13 @@ func (n *cnode) render(positions map[ref.EventID]string) CanonicalTree {
 	return out
 }
 
-// normalize drops what differs between two runs of the same workload: event
-// and request ids, wall-clock values, trace headers and the caller's address,
-// whose port is ephemeral. Siblings are ordered by a hash of the result, so
-// whatever it leaves in decides their order too.
-func normalize(e Event) Event {
+// canonicalEvent drops what differs between two runs of the same workload:
+// event and request ids, wall-clock values, trace headers and the caller's
+// address, whose port is ephemeral. The request id inside a failure's text,
+// where a service quotes the refusal of another it called, is masked.
+// Siblings are ordered by a hash of the result, so whatever it leaves in
+// decides their order too.
+func canonicalEvent(e Event) Event {
 	e.ID, e.Cause, e.Links, e.Wall = 0, ref.Cause{}, nil, time.Time{}
 	switch d := e.Detail.(type) {
 	case APICall:
@@ -467,8 +472,17 @@ func normalize(e Event) Event {
 			ext.RemoteAddr = netip.AddrPort{}
 			d.Origin = ext
 		}
+		if failed, ok := d.Outcome.(Failed); ok {
+			failed.Message = normalize.Canonical().Text(failed.Message)
+			d.Outcome = failed
+		}
+		d.Input = d.Input.canonical()
 		e.Detail = d
 	case Delivery:
+		if dropped, ok := d.Outcome.(Dropped); ok {
+			dropped.Reason = normalize.Canonical().Text(dropped.Reason)
+			d.Outcome = dropped
+		}
 		if d.HTTP != nil {
 			// The journal holds the same exchange, so change a copy.
 			exchange := *d.HTTP

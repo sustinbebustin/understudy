@@ -8,6 +8,7 @@ import (
 
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/clock"
+	"github.com/sustinbebustin/understudy/internal/normalize"
 	"github.com/sustinbebustin/understudy/internal/ref"
 )
 
@@ -395,6 +396,19 @@ func (r Redacted) capped(limit int) Redacted {
 		return r
 	}
 	return Redacted{doc: fmt.Sprintf(`{"$truncated":%d}`, len(r.doc))}
+}
+
+// canonical returns r with the request ids its failure texts quote masked,
+// such as the one in a dead letter's ERROR_MESSAGE. The mask's '<' and '>'
+// are escaped as NewRedacted escapes them.
+func (r Redacted) canonical() Redacted {
+	masked := normalize.Canonical().Text(r.doc)
+	if masked == r.doc {
+		return r
+	}
+	var escaped bytes.Buffer
+	json.HTMLEscape(&escaped, []byte(masked))
+	return Redacted{doc: escaped.String()}
 }
 
 // Result classifies outcomes across event kinds for the Outcome filter.
