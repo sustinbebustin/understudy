@@ -1000,7 +1000,7 @@ func (s *Service) receiveMessage(ctx context.Context, c *kernel.Call, in *sqsapi
 }
 ```
 
-Blob store: object bodies and Lambda code live in `blob` under content-addressed names inside an `os.Root`; an S3 key never becomes a path component (`go-toolchain.md 8.2`). Objects above 8 MiB spill to disk even in ephemeral mode (temp dir, removed at exit); refcounts span versions and snapshots. Snapshot load and `--persist` startup import blobs with zero references, retain each `Section.Blobs` entry, then call `Prune` to delete what no state retained. Under `--persist` a put does not wait for the disk: blobs are flushed in the background, at most 1,024 waiting at a time, and a checkpoint waits for those before its archive names them (section 13; ADR 0009, amendment 2026-12-28).
+Blob store: object bodies and Lambda code live in `blob` under content-addressed names inside an `os.Root`; an S3 key never becomes a path component (`go-toolchain.md 8.2`). Objects above 8 MiB spill to disk even in ephemeral mode (temp dir, removed at exit); refcounts span versions and snapshots. Snapshot load and `--persist` startup import blobs with zero references, retain each `Section.Blobs` entry, then call `Prune` to delete what no state retained. Under `--persist` a put does not wait for the disk: blobs are flushed in the background, at most 512 waiting at a time and a put past that flushing its own, and a checkpoint waits for those before its archive names them (section 13; ADR 0009, amendment 2026-12-28).
 
 ## 9. The clock
 
