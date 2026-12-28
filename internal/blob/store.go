@@ -317,8 +317,10 @@ func (s *Store) Refs() []Ref {
 // bytes do not match its name is refused with *CorruptBlobError without
 // being stored. A src with no sha256 directory (a snapshot whose state holds
 // no blobs) imports nothing. An Import that fails has dropped the holds it
-// took, so it leaves the store's blobs and their reference counts as it
-// found them.
+// took, so it leaves every blob that had a reference with the count it had
+// and none of the blobs it stored. A hold is a reference, so dropping it,
+// here as in unpin, deletes a blob the import found with none: one NewDisk
+// indexed that no load has retained yet, which Prune would delete too.
 func (s *Store) Import(ctx context.Context, src fs.FS) (unpin func() error, err error) {
 	des, err := fs.ReadDir(src, blobDir)
 	if errors.Is(err, fs.ErrNotExist) {

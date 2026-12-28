@@ -648,6 +648,40 @@ func TestImportOfAMisnamedCopyKeepsABlobNewDiskIndexed(t *testing.T) {
 	}
 }
 
+// A hold is a reference, so the hold a failed import drops deletes a blob
+// NewDisk indexed that nothing had retained, as Prune would. The misnamed
+// file sorts last, so the import reaches it holding the indexed blob.
+func TestFailedImportDeletesAnIndexedBlobNothingRetained(t *testing.T) {
+	t.Parallel()
+	root := openRoot(t, t.TempDir())
+	first, err := blob.NewDisk(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("persisted")
+	ref := put(t, first, body, -1)
+	s, err := blob.NewDisk(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Import(t.Context(), fstest.MapFS{
+		"sha256/" + ref.String():            {Data: body},
+		"sha256/" + strings.Repeat("f", 64): {Data: []byte("misnamed")},
+	})
+	if !errors.As(err, new(*blob.CorruptBlobError)) {
+		t.Fatalf("Import error = %v, want *CorruptBlobError", err)
+	}
+	if _, err := s.Size(ref); !errors.As(err, new(*blob.NotFoundError)) {
+		t.Fatalf("Size of the indexed blob after the failed import: %v, want *NotFoundError: dropping the import's hold released its only reference", err)
+	}
+	if _, err := root.Stat("sha256/" + ref.String()); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the indexed blob's file is still there after the failed import: %v", err)
+	}
+	if des, err := fs.ReadDir(root.FS(), "tmp"); err != nil || len(des) != 0 {
+		t.Fatalf("tmp/ holds %v (err %v) after the failed import, want nothing", des, err)
+	}
+}
+
 func TestNewMemoryRefusesASpillThresholdAboveTheCap(t *testing.T) {
 	t.Parallel()
 	_, err := blob.NewMemory(t.TempDir(), math.MaxInt64)

@@ -471,7 +471,9 @@ func (c *Coordinator) give() { <-c.turn }
 // are p.refs, each once, so that hold is the whole pin. External blobs are
 // already in the store and are pinned in one step; one whose last reference
 // was released between plan's check and that pin fails the load. On failure
-// holdBlobs holds nothing and has changed no blob's reference count.
+// holdBlobs holds nothing and has changed the reference count of no blob
+// that had one; a failed import has deleted the blobs it found with none,
+// which a --persist startup has pruned before any embedded load runs.
 func (c *Coordinator) holdBlobs(ctx context.Context, p loadPlan) (unpin func() error, err error) {
 	if len(p.refs) == 0 {
 		return func() error { return nil }, nil
