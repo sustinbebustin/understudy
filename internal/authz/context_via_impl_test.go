@@ -4,7 +4,10 @@ import (
 	"testing"
 
 	"github.com/sustinbebustin/understudy/internal/authz"
+	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/identity"
+	"github.com/sustinbebustin/understudy/internal/ref"
+	"github.com/sustinbebustin/understudy/internal/registry"
 )
 
 // A forward-access call that names the service forwarding it carries
@@ -48,6 +51,35 @@ func TestBuildContextSuppliesTheSourceOwnerADeliverySends(t *testing.T) {
 	direct := contextInput(userOf("111122223333", "ana", "AIDAANAEXAMPLE000001"), "sns:Publish", topic)
 	// IAM-ENF-17: a direct call carries no AWS:SourceOwner.
 	checkKeys(t, "a direct call", authz.BuildContext(direct), map[string]presence{"aws:SourceOwner": absent})
+}
+
+// Only CloudWatch publishing to SNS sends aws:SourceOwner, and its value is
+// the account of the alarm, the delivery's source, whatever account owns
+// the topic (switch cloudwatch.alarm.sns.source-owner, inferred;
+// iam-enforcement-surfaces.md 7.2).
+func TestSourceOwnerIsTheAlarmsAccountForAPublishToSNSAlone(t *testing.T) {
+	op := func(service string) *registry.Operation {
+		return &registry.Operation{Service: &registry.Service{ID: ref.ServiceID(service)}}
+	}
+	alarm := arnOf("arn:aws:cloudwatch:us-east-1:111122223333:alarm:cpu")
+	for _, c := range []struct {
+		name      string
+		principal string
+		op        *registry.Operation
+		source    string
+		want      aws.AccountID
+	}{
+		{"an alarm publishing to a topic", "cloudwatch.amazonaws.com", op("sns"), alarm.String(), account("111122223333")},
+		{"an alarm invoking a function", "lambda.alarms.cloudwatch.amazonaws.com", op("lambda"), alarm.String(), aws.AccountID{}},
+		{"CloudWatch sending to a queue", "cloudwatch.amazonaws.com", op("sqs"), alarm.String(), aws.AccountID{}},
+		{"a rule publishing to a topic", "events.amazonaws.com", op("sns"), "arn:aws:events:us-east-1:111122223333:rule/r", aws.AccountID{}},
+		{"a bucket publishing to a topic", "s3.amazonaws.com", op("sns"), "arn:aws:s3:::uploads", aws.AccountID{}},
+		{"a call that names no operation", "cloudwatch.amazonaws.com", nil, alarm.String(), aws.AccountID{}},
+	} {
+		if got := authz.SourceOwner(c.principal, c.op, arnOf(c.source)); got != c.want {
+			t.Errorf("%s: SourceOwner = %q, want %q", c.name, got, c.want)
+		}
+	}
 }
 
 // The KMS call SQS makes to store what SNS delivers carries the delivery's

@@ -122,9 +122,9 @@ func alarmSwitches() []fidelity.Entry {
 			Settles: unreplayed("CWA-13 recorded"),
 		},
 		{
-			// The enforcer supplies the key when it decides the publish
-			// (package enforce, sourceOwner): a topic's default policy is
-			// conditioned on it alone.
+			// authz.SourceOwner supplies the key, to the enforcer when it
+			// decides the publish and to the advice of iam.enforce off: a
+			// topic's default policy is conditioned on it alone.
 			Name: "cloudwatch.alarm.sns.source-owner", Value: "present",
 			Label: evidence.Inferred, Ref: alarmResearch + "#53-delivery", Record: "CWA-25", Ops: alarmActionOps(),
 			Settles: fidelity.NoScenario{Reason: "unrecorded: AWS delivered through a topic that had its default policy (CWA-11, CWA-16), which admits only a call carrying " +

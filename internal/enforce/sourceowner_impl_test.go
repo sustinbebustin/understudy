@@ -75,6 +75,9 @@ func TestOnlyAnAlarmsPublishCarriesItsSourceOwner(t *testing.T) {
 			return callAs(k, relay, root, aws.ARN{}, nil)
 		}
 		wantServed(k, "an alarm publishing to the topic", deliver("cloudwatch.amazonaws.com", alarm, snsPublish, topic))
+		// The owner is the alarm's account, not the topic's: the default
+		// policy admits its own account's alarms only.
+		wantDenied(k, "another account's alarm publishing to the topic", deliver("cloudwatch.amazonaws.com", mustARN("arn:aws:cloudwatch:us-east-1:111122223333:alarm:cpu"), snsPublish, topic), "")
 		wantDenied(k, "a rule publishing to the topic", deliver("events.amazonaws.com", mustARN("arn:aws:events:us-east-1:000000000000:rule/nightly"), snsPublish, topic), "")
 		wantDenied(k, "a bucket publishing to the topic", deliver("s3.amazonaws.com", mustARN("arn:aws:s3:::uploads"), snsPublish, topic), "")
 		wantDenied(k, "CloudWatch sending to a queue", deliver("cloudwatch.amazonaws.com", alarm, sqsSend, queue), "")

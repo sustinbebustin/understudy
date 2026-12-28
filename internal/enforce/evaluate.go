@@ -144,7 +144,7 @@ func via(c *kernel.Call) authz.Via {
 		return authz.ExecutionRole{}
 	case kernel.AsService:
 		d := deliveryOf(m)
-		d.SourceOwner = sourceOwner(m, serviceOf(c))
+		d.SourceOwner = authz.SourceOwner(m.Name, c.Op(), m.Source)
 		return d
 	case kernel.AsPlatform, nil:
 	}
@@ -152,44 +152,10 @@ func via(c *kernel.Call) authz.Via {
 }
 
 // deliveryOf is the aws:SourceArn and aws:SourceAccount m's delivery sends,
-// which a call forwarded for the delivery carries too.
+// which a call forwarded for the delivery carries too. The aws:SourceOwner
+// of the delivery itself is authz.SourceOwner.
 func deliveryOf(m kernel.AsService) authz.Delivery {
 	return authz.Delivery{Source: m.Source, SourceAccount: m.SourceAccount}
-}
-
-// cloudWatchPrincipal is the service principal an alarm's SNS action
-// publishes as (cloudwatch-alarms.md 5.3).
-const cloudWatchPrincipal = "cloudwatch.amazonaws.com"
-
-// sourceOwner is the aws:SourceOwner the delivery m sends to service: the
-// alarm's account when CloudWatch publishes to SNS, zero for every other
-// delivery (switch cloudwatch.alarm.sns.source-owner present). A call
-// forwarded for the delivery does not carry it: the page speaks of
-// publishing to SNS only.
-//
-// Inferred (iam-enforcement-surfaces.md 7.2). AWS delivered an alarm's
-// notification through a topic made by a bare create-topic (CWA-11, CWA-16),
-// whose default policy admits only a call carrying AWS:SourceOwner, the
-// owner's account (sns.md 2.2), and refused one whose policy was replaced
-// (CWA-23). SNS's access-policy page lists CloudWatch among the services
-// that "support aws:SourceOwner" "when publishing events to Amazon SNS",
-// the value "the 12-digit AWS account ID on whose behalf the service is
-// publishing data". No recording shows the key itself (CWA-25).
-//
-// The page's list also names API Gateway, SES and Lambda. understudy makes
-// no delivery to SNS as their service principal: a Lambda destination
-// publishes as the function's execution role (8.1). S3 and EventBridge are
-// on the page's aws:SourceAccount list only, so a topic's default policy
-// refuses them.
-func sourceOwner(m kernel.AsService, service ref.ServiceID) aws.AccountID {
-	if m.Name != cloudWatchPrincipal || service != "sns" {
-		return aws.AccountID{}
-	}
-	owner, err := aws.ParseAccountID(m.Source.Account)
-	if err != nil {
-		return aws.AccountID{}
-	}
-	return owner
 }
 
 // serviceOf is the service of c's operation; "" for a call that names no

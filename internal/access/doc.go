@@ -71,6 +71,10 @@
 //   - Advise is a function of its arguments, not a Recorder method: it reads
 //     no recorded state, and a nil stored policy is a target without one.
 //     It supplies aws:SourceArn and, when the source ARN has one,
-//     aws:SourceAccount; other conditions are assumed to hold, so an
-//     unevaluable policy yields Allowed rather than a false alarm.
+//     aws:SourceAccount; AdviseWith supplies the account keys its caller
+//     says the delivery sends (SourceKeys) instead. Other conditions are
+//     assumed to hold, so an unevaluable policy yields Allowed rather than
+//     a false alarm; a condition on a key the delivery does not send is
+//     among them, so a rule's event to a topic with its default policy,
+//     which enforce refuses, gets no advisory.
 package access

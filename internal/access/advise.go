@@ -36,25 +36,42 @@ func (WouldDeny) isAdvice() {}
 // journal Advisory (ARCHITECTURE.md 16). Under advise and enforce, pipeline
 // step 8 decides each delivery call instead.
 func Advise(stored *policydoc.Document, servicePrincipal ServicePrincipal, action registry.IAMAction, source, target aws.ARN) Advice {
-	return advise(stored, servicePrincipal, action, source, source.Account, target)
+	return advise(stored, servicePrincipal, action, source, source.Account, "", target)
 }
 
-// AdviseWith is Advise with the aws:SourceAccount the delivery sends, zero
-// for none, instead of the source ARN's account: EventBridge sends none to
-// Lambda, and S3 sends the bucket owner's account, which a bucket ARN does
-// not name (iam-enforcement-surfaces.md 8.1, 12.4).
-func AdviseWith(stored *policydoc.Document, servicePrincipal ServicePrincipal, action registry.IAMAction, source aws.ARN, sourceAccount aws.AccountID, target aws.ARN) Advice {
-	return advise(stored, servicePrincipal, action, source, sourceAccount.String(), target)
+// SourceKeys are the account keys a delivery sends beside aws:SourceArn. A
+// zero field is a key the delivering service does not send, which the
+// advice then cannot decide on.
+type SourceKeys struct {
+	// Account is aws:SourceAccount.
+	Account aws.AccountID
+	// Owner is aws:SourceOwner, which only a CloudWatch alarm's publish to
+	// SNS sends (iam-enforcement-surfaces.md 7.2, inferred).
+	Owner aws.AccountID
 }
 
-// advise is Advise with aws:SourceAccount sourceAccount, absent when empty.
-func advise(stored *policydoc.Document, servicePrincipal ServicePrincipal, action registry.IAMAction, source aws.ARN, sourceAccount string, target aws.ARN) Advice {
+// AdviseWith is Advise with the account keys the delivery sends instead of
+// the source ARN's account as aws:SourceAccount: EventBridge sends none to
+// Lambda, S3 sends the bucket owner's account, which a bucket ARN does not
+// name (iam-enforcement-surfaces.md 8.1, 12.4), and a CloudWatch alarm
+// sends SNS aws:SourceOwner too, which a topic's default policy is
+// conditioned on (7.2).
+func AdviseWith(stored *policydoc.Document, servicePrincipal ServicePrincipal, action registry.IAMAction, source aws.ARN, sent SourceKeys, target aws.ARN) Advice {
+	return advise(stored, servicePrincipal, action, source, sent.Account.String(), sent.Owner.String(), target)
+}
+
+// advise is Advise with aws:SourceAccount sourceAccount and aws:SourceOwner
+// sourceOwner, each absent when empty.
+func advise(stored *policydoc.Document, servicePrincipal ServicePrincipal, action registry.IAMAction, source aws.ARN, sourceAccount, sourceOwner string, target aws.ARN) Advice {
 	if stored == nil {
 		return implicitDeny(target.String()+" has no resource policy, which does not allow", servicePrincipal, action, source, target)
 	}
 	context := map[string]string{"aws:SourceArn": source.String()}
 	if sourceAccount != "" {
 		context["aws:SourceAccount"] = sourceAccount
+	}
+	if sourceOwner != "" {
+		context["aws:SourceOwner"] = sourceOwner
 	}
 	decision := policydoc.Allows(*stored, policydoc.Query{
 		Principal: policydoc.ServiceCaller{Name: servicePrincipal.Name},

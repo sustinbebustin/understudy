@@ -16,11 +16,15 @@ import (
 // alarmTopic is the topic every alarm test here notifies.
 const alarmTopic = "arn:aws:sns:us-east-1:000000000000:alerts"
 
+// otherAccount is the root of an account that does not own the topic.
+var otherAccount = signer{key: "111122223333", secret: "test"}
+
 // notifyTopic runs the flow of the alarm recordings under mode
 // (cloudwatch-alarms.md 13.1, 13.17): the topic alerts, with its policy
 // replaced by policy unless that is "", a queue subscribed to it, an alarm
-// with the topic as its alarm action, and SetAlarmState ALARM.
-func notifyTopic(t *testing.T, mode server.IAMEnforce, policy string) (client *admin.Client, endpoint string) {
+// of owner's account with the topic as its alarm action, and SetAlarmState
+// ALARM. The topic and the queue are the default account's.
+func notifyTopic(t *testing.T, mode server.IAMEnforce, owner signer, policy string) (client *admin.Client, endpoint string) {
 	t.Helper()
 	client, endpoint, _ = enforced(t, mode)
 	if topic := element(t, mustSNS(t, endpoint, url.Values{"Action": {"CreateTopic"}, "Name": {"alerts"}}), "TopicArn"); topic != alarmTopic {
@@ -38,7 +42,7 @@ func notifyTopic(t *testing.T, mode server.IAMEnforce, policy string) (client *a
 	cloudwatch := func(form url.Values) {
 		t.Helper()
 		form.Set("Version", "2010-08-01")
-		if w := queryCall(t, dummy, endpoint, "monitoring", form); w.status != http.StatusOK {
+		if w := queryCall(t, owner, endpoint, "monitoring", form); w.status != http.StatusOK {
 			t.Fatalf("%s = %d %s", form.Get("Action"), w.status, w.body)
 		}
 	}
@@ -51,15 +55,15 @@ func notifyTopic(t *testing.T, mode server.IAMEnforce, policy string) (client *a
 	return client, endpoint
 }
 
-// checkAlarmAction checks what the alarm's SNS action left behind: the
-// notification in the subscribed queue and the Action item AWS recorded
+// checkAlarmAction checks what the SNS action of owner's alarm left behind:
+// the notification in the subscribed queue and the Action item AWS recorded
 // for a delivered publish ("Successfully executed action", CWA-16,
 // cloudwatch-alarms.md 8.3) when delivered; else one dropped attempt
 // (cloudwatch.alarm.actions.denied dropped, cloudwatch-alarms.md 12.4 item
 // 4) and the item AWS recorded for a refused one, "Failed to execute
 // action" with CloudWatch's authorization text (CWA-23,
 // cloudwatch-alarms.md 5.3).
-func checkAlarmAction(t *testing.T, client *admin.Client, endpoint string, delivered bool) {
+func checkAlarmAction(t *testing.T, client *admin.Client, endpoint string, owner signer, delivered bool) {
 	t.Helper()
 	bodies := queueBodies(t, client, endpoint, "inbox")
 	if got := len(bodies) == 1 && strings.Contains(bodies[0], `"NewStateValue":"ALARM"`); got != delivered {
@@ -75,7 +79,7 @@ func checkAlarmAction(t *testing.T, client *admin.Client, endpoint string, deliv
 	if got := outcomesTo(t, client, alarmTopic); len(got) != 1 || got[0] != want {
 		t.Errorf("delivery outcomes to the topic = %q, want one %s attempt", got, want)
 	}
-	actions := alarmHistory(t, endpoint, "cpu", "Action")
+	actions := alarmHistory(t, owner, endpoint, "cpu", "Action")
 	if len(actions) != 1 || actions[0].Summary != summary || !strings.Contains(actions[0].Data, actionState) || !strings.Contains(actions[0].Data, failure) {
 		t.Errorf("Action items = %+v; want one %q with %s and %s", actions, summary, actionState, failure)
 	}
@@ -109,12 +113,12 @@ func TestAlarmNotificationToATopicWithItsDefaultPolicy(t *testing.T) {
 		{"enforce", server.IAMEnforceEnforce},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			client, endpoint := notifyTopic(t, c.mode, "")
+			client, endpoint := notifyTopic(t, c.mode, dummy, "")
 			attrs := html.UnescapeString(mustSNS(t, endpoint, url.Values{"Action": {"GetTopicAttributes"}, "TopicArn": {alarmTopic}}))
 			if !strings.Contains(attrs, `"Principal":{"AWS":"*"}`) || !strings.Contains(attrs, `"Condition":{"StringEquals":{"AWS:SourceOwner":"000000000000"}}`) {
 				t.Fatalf("GetTopicAttributes = %s, want the default policy: AWS \"*\" under AWS:SourceOwner alone", attrs)
 			}
-			checkAlarmAction(t, client, endpoint, true)
+			checkAlarmAction(t, client, endpoint, dummy, true)
 			for _, kind := range []string{"access-would-deny", "access-denied", "policy-would-deny"} {
 				if got := publishRefusals(t, client, kind); len(got) != 0 {
 					t.Errorf("%s advisories = %q, want none: AWS delivers", kind, got)
@@ -130,30 +134,43 @@ func TestAlarmNotificationToATopicWithItsDefaultPolicy(t *testing.T) {
 // The aws:SourceOwner an alarm notification carries is the alarm's account,
 // "the 12-digit AWS account ID on whose behalf the service is publishing
 // data" (iam-enforcement-surfaces.md 7.2, aws-doc): the default statement
-// written for another owner refuses it under enforce. Inferred, as the
-// switch is; no recording has such a topic.
+// written for another owner does not admit it, in any mode. Inferred, as
+// the switch is; no recording has such a topic.
 func TestAlarmNotificationToATopicOwnedForAnotherAccount(t *testing.T) {
 	policy := `{"Version":"2008-10-17","Id":"__default_policy_ID","Statement":[{"Sid":"__default_statement_ID","Effect":"Allow","Principal":{"AWS":"*"},` +
 		`"Action":"SNS:Publish","Resource":"` + alarmTopic + `","Condition":{"StringEquals":{"AWS:SourceOwner":"111122223333"}}}]}`
-	client, endpoint := notifyTopic(t, server.IAMEnforceEnforce, policy)
-	checkAlarmAction(t, client, endpoint, false)
-	if got := publishRefusals(t, client, "access-denied"); len(got) != 1 {
-		t.Errorf("access-denied advisories = %q, want the one refusal", got)
-	}
+	refusedInEveryMode(t, dummy, policy)
+}
+
+// It is the alarm's account and not the topic's: a topic that still has its
+// default policy, which admits its own account's alarms, does not admit an
+// alarm of another account, in any mode. Inferred, as the switch is
+// (iam-enforcement-surfaces.md 7.2); no recording has an alarm and its
+// topic in two accounts.
+func TestAnotherAccountsAlarmNotificationToATopicWithItsDefaultPolicy(t *testing.T) {
+	refusedInEveryMode(t, otherAccount, "")
 }
 
 // An alarm notification to a topic whose policy grants only the account
 // root, so cloudwatch.amazonaws.com has no SNS:Publish (CWA-23's topic,
-// cloudwatch-alarms.md 13.24), is delivered under off; delivered under
-// advise with an access-would-deny advisory naming the principal; and
-// dropped after its one attempt under enforce
+// cloudwatch-alarms.md 13.24), is refused as refusedInEveryMode says.
+func TestAlarmNotificationToATopicThatRefusesCloudWatch(t *testing.T) {
+	rootOnly := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::000000000000:root"},` +
+		`"Action":"SNS:Publish","Resource":"` + alarmTopic + `"}]}`
+	refusedInEveryMode(t, dummy, rootOnly)
+}
+
+// refusedInEveryMode checks what each mode does with the notification of
+// owner's alarm to a topic whose policy, the default one when policy is "",
+// does not admit it: delivered under off with a policy-would-deny advisory
+// naming the principal; delivered under advise with an access-would-deny
+// one; and dropped after its one attempt under enforce
 // (cloudwatch.alarm.actions.denied dropped, cloudwatch-alarms.md 12.4 item
 // 4). The alarm's history then lists the Action item AWS recorded for it:
 // "Failed to execute action" with CloudWatch's authorization text under
 // enforce (CWA-23, cloudwatch-alarms.md 5.3), a success otherwise.
-func TestAlarmNotificationToATopicThatRefusesCloudWatch(t *testing.T) {
-	rootOnly := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::000000000000:root"},` +
-		`"Action":"SNS:Publish","Resource":"` + alarmTopic + `"}]}`
+func refusedInEveryMode(t *testing.T, owner signer, policy string) {
+	t.Helper()
 	for _, c := range []struct {
 		name      string
 		mode      server.IAMEnforce
@@ -165,18 +182,22 @@ func TestAlarmNotificationToATopicThatRefusesCloudWatch(t *testing.T) {
 		{"enforce", server.IAMEnforceEnforce, false, "access-denied"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			client, endpoint := notifyTopic(t, c.mode, rootOnly)
-			checkAlarmAction(t, client, endpoint, c.delivered)
-			for _, kind := range []string{"policy-would-deny", "access-would-deny", "access-denied"} {
-				got := enforcementAdvisories(t, client, kind)
-				named := slices.ContainsFunc(got, func(text string) bool {
-					return strings.Contains(text, "cloudwatch.amazonaws.com") && strings.Contains(text, "sns:Publish")
-				})
-				if named != (kind == c.advisory) {
-					t.Errorf("%s advisories = %q; want one naming cloudwatch.amazonaws.com and sns:Publish = %v", kind, got, kind == c.advisory)
-				}
-			}
+			client, endpoint := notifyTopic(t, c.mode, owner, policy)
+			checkAlarmAction(t, client, endpoint, owner, c.delivered)
+			checkPublishRefusal(t, client, c.advisory)
 		})
+	}
+}
+
+// checkPublishRefusal checks that the advisories saying
+// cloudwatch.amazonaws.com may not publish are of kind want and of no other
+// kind.
+func checkPublishRefusal(t *testing.T, client *admin.Client, want string) {
+	t.Helper()
+	for _, kind := range []string{"policy-would-deny", "access-would-deny", "access-denied"} {
+		if got := publishRefusals(t, client, kind); (len(got) != 0) != (kind == want) {
+			t.Errorf("%s advisories naming cloudwatch.amazonaws.com and sns:Publish = %q; want any = %v", kind, got, kind == want)
+		}
 	}
 }
 
@@ -186,10 +207,11 @@ type historyItem struct {
 	Data    string `xml:"HistoryData"`
 }
 
-// alarmHistory is the alarm's history items of type typ, over Query.
-func alarmHistory(t *testing.T, endpoint, alarm, typ string) []historyItem {
+// alarmHistory is the history items of type typ of owner's alarm, over
+// Query.
+func alarmHistory(t *testing.T, owner signer, endpoint, alarm, typ string) []historyItem {
 	t.Helper()
-	w := queryCall(t, dummy, endpoint, "monitoring", url.Values{
+	w := queryCall(t, owner, endpoint, "monitoring", url.Values{
 		"Action": {"DescribeAlarmHistory"}, "Version": {"2010-08-01"}, "AlarmName": {alarm}, "HistoryItemType": {typ},
 	})
 	if w.status != http.StatusOK {

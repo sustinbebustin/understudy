@@ -262,6 +262,43 @@ func sourceKeys(c *policydoc.Context, d Delivery) {
 	}
 }
 
+// cloudWatchPrincipal is the service principal an alarm's SNS action
+// publishes as (cloudwatch-alarms.md 5.3).
+const cloudWatchPrincipal = "cloudwatch.amazonaws.com"
+
+// SourceOwner is the aws:SourceOwner the delivery from source sends when
+// servicePrincipal makes it by calling op: the alarm's account when
+// CloudWatch publishes to SNS, zero for every other delivery and for a nil
+// op (switch cloudwatch.alarm.sns.source-owner present). A call forwarded
+// for the delivery does not carry it: the page speaks of publishing to SNS
+// only. Every iam.enforce mode asks here: the enforcer for the request
+// context of advise and enforce, the delivery engine for the advice of off.
+//
+// Inferred (iam-enforcement-surfaces.md 7.2). AWS delivered an alarm's
+// notification through a topic made by a bare create-topic (CWA-11, CWA-16),
+// whose default policy admits only a call carrying AWS:SourceOwner, the
+// owner's account (sns.md 2.2), and refused one whose policy was replaced
+// (CWA-23). SNS's access-policy page lists CloudWatch among the services
+// that "support aws:SourceOwner" "when publishing events to Amazon SNS",
+// the value "the 12-digit AWS account ID on whose behalf the service is
+// publishing data". No recording shows the key itself (CWA-25).
+//
+// The page's list also names API Gateway, SES and Lambda. understudy makes
+// no delivery to SNS as their service principal: a Lambda destination
+// publishes as the function's execution role (8.1). S3 and EventBridge are
+// on the page's aws:SourceAccount list only, so a topic's default policy
+// refuses them.
+func SourceOwner(servicePrincipal string, op *registry.Operation, source aws.ARN) aws.AccountID {
+	if servicePrincipal != cloudWatchPrincipal || op == nil || op.Service.ID != "sns" {
+		return aws.AccountID{}
+	}
+	owner, err := aws.ParseAccountID(source.Account)
+	if err != nil {
+		return aws.AccountID{}
+	}
+	return owner
+}
+
 // kmsKeys sets the KMS keys understudy knows for a kms action
 // (iam-enforcement-surfaces.md 9.2): kms:CallerAccount for a root, user or
 // session, and kms:ViaService, which AWS sends only for a call a service
