@@ -217,28 +217,37 @@ func TestLateExportResetImportOnTheRealImage(t *testing.T) {
 
 // TestOnDemandMaximumsOnTheRealImage: the pinned image describes an index
 // UpdateTable adds to an on-demand table with -1 for each maximum the
-// request left out; understudy describes the maximums that are set, before
-// and after an export, a reset and an import (dynamodb-local.md 6.1). Each
-// index has a table of its own, since Local builds one index at a time.
+// request left out, and drops the table's own maximums as it adds one;
+// understudy describes the maximums that are set, before and after an
+// export, a reset and an import (dynamodb-local.md 6.1). Each index has a
+// table of its own, since Local builds one index at a time.
 func TestOnDemandMaximumsOnTheRealImage(t *testing.T) {
 	k, svc := newRealKernel(t, startLocal(t))
 	running(t, k)
 	east := scopeOf(t, "111111111111", "us-east-1")
 	const attributes = `"AttributeDefinitions":[{"AttributeName":"id","AttributeType":"S"},{"AttributeName":"owner","AttributeType":"S"}]`
+	type maximums struct {
+		request string
+		want    any
+	}
+	none := maximums{"", nil}
+	writes := maximums{`,"OnDemandThroughput":{"MaxReadRequestUnits":-1,"MaxWriteRequestUnits":2}`, map[string]any{"MaxWriteRequestUnits": 2.0}}
+	both := maximums{`,"OnDemandThroughput":{"MaxReadRequestUnits":5,"MaxWriteRequestUnits":6}`, map[string]any{"MaxReadRequestUnits": 5.0, "MaxWriteRequestUnits": 6.0}}
 	want := map[string]any{}
 	for _, tt := range []struct {
-		table, maximums string
-		want            any
+		name         string
+		table, index maximums
 	}{
-		{"None", "", nil},
-		{"Writes", `,"OnDemandThroughput":{"MaxWriteRequestUnits":2}`, map[string]any{"MaxWriteRequestUnits": 2.0}},
-		{"Both", `,"OnDemandThroughput":{"MaxReadRequestUnits":5,"MaxWriteRequestUnits":6}`, map[string]any{"MaxReadRequestUnits": 5.0, "MaxWriteRequestUnits": 6.0}},
+		{"None", none, none},
+		{"IndexWrites", none, maximums{`,"OnDemandThroughput":{"MaxWriteRequestUnits":2}`, writes.want}},
+		{"IndexBoth", none, both},
+		{"TableWrites", writes, none},
+		{"TableBoth", both, none},
 	} {
-		realCall(t, k, east, dynamodbapi.OpCreateTableRaw, `{"AttributeDefinitions":[{"AttributeName":"id","AttributeType":"S"}],`+
-			`"TableName":"`+tt.table+`","KeySchema":[{"AttributeName":"id","KeyType":"HASH"}],"BillingMode":"PAY_PER_REQUEST"}`)
-		realCall(t, k, east, dynamodbapi.OpUpdateTableRaw, `{"TableName":"`+tt.table+`",`+attributes+`,"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"ByOwner",`+
-			`"KeySchema":[{"AttributeName":"owner","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}`+tt.maximums+`}}]}`)
-		want[tt.table] = map[string]any{"ByOwner": tt.want}
+		realCall(t, k, east, dynamodbapi.OpCreateTableRaw, onDemandTable(tt.name, tt.table.request))
+		realCall(t, k, east, dynamodbapi.OpUpdateTableRaw, `{"TableName":"`+tt.name+`",`+attributes+`,"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"ByOwner",`+
+			`"KeySchema":[{"AttributeName":"owner","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}`+tt.index.request+`}}]}`)
+		want[tt.name] = map[string]any{"table": tt.table.want, "ByOwner": tt.index.want}
 	}
 	check := func(when string) {
 		t.Helper()
@@ -248,7 +257,9 @@ func TestOnDemandMaximumsOnTheRealImage(t *testing.T) {
 			if err := json.Unmarshal([]byte(realCall(t, k, east, dynamodbapi.OpDescribeTableRaw, `{"TableName":"`+table+`"}`)), &out); err != nil {
 				t.Fatal(err)
 			}
-			got[table] = indexMaximums(out["Table"])
+			described := indexMaximums(out["Table"])
+			described["table"] = path(out["Table"], "OnDemandThroughput")
+			got[table] = described
 		}
 		if !equalJSON(got, want) {
 			t.Errorf("OnDemandThroughput by table and index %s = %v, want %v", when, got, want)

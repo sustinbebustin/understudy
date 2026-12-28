@@ -96,3 +96,7 @@ understudy needs a versioned, deterministic file for the whole emulator state an
 ## Amendment 2026-12-26: SES state version 5 adds a domain's DKIM key lengths
 
 - SES's state version 5 adds the Easy DKIM key length a domain was created with and the last one asked for (`ses.md` 5.4). Both fields are optional, and an absent one means the default the older versions answered, so SES's `Import` reads a version 4 section as version 5. SES declares 4 as its oldest readable version. Versions 1 to 3 are still refused; releases since 0.2.0 write version 4.
+
+## Amendment 2026-12-28: DynamoDB state version 5 adds a table's on-demand maximums
+
+- DynamoDB's state version 5 adds each table's own on-demand maximums, which DynamoDB Local drops on the next `UpdateTable` that does not name them (`dynamodb-local.md` 6.1). They cannot be put back in Local, which refuses an `UpdateTable` while an index it adds is `CREATING`, nor added to the forwarded request, which stays byte-exact (ADR 0014). The field is optional, so `Import` reads a version 4 section, and a version 3 section as the amendment of 2026-10-27 allows, as version 5. A table in one is described with the maximums Local has, until an `UpdateTable` drops them. DynamoDB's oldest readable version stays 3, and its item sections are written as before.

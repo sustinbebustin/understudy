@@ -177,11 +177,7 @@ func newFakeTable(in localRequest) *fakeTable {
 	if in.ProvisionedThroughput != nil {
 		t.desc["ProvisionedThroughput"] = unchangedThroughput(in.ProvisionedThroughput.ReadCapacityUnits, in.ProvisionedThroughput.WriteCapacityUnits)
 	}
-	// Local describes a table's maximums only when both are set, and an
-	// index's as the CreateTable sent them (dynamodb-local.md 6.1).
-	if m := in.OnDemandThroughput; m != nil && *m.MaxReadRequestUnits > 0 && *m.MaxWriteRequestUnits > 0 {
-		t.desc["OnDemandThroughput"] = m
-	}
+	t.setMaximums(in.OnDemandThroughput)
 	if len(in.GlobalSecondaryIndexes) > 0 {
 		indexes := make([]map[string]any, 0, len(in.GlobalSecondaryIndexes))
 		for _, g := range in.GlobalSecondaryIndexes {
@@ -194,6 +190,7 @@ func newFakeTable(in localRequest) *fakeTable {
 				index["ProvisionedThroughput"] = unchangedThroughput(g.ProvisionedThroughput.ReadCapacityUnits, g.ProvisionedThroughput.WriteCapacityUnits)
 			}
 			if g.OnDemandThroughput != nil {
+				// As the CreateTable sent them (dynamodb-local.md 6.1).
 				index["OnDemandThroughput"] = g.OnDemandThroughput
 			}
 			indexes = append(indexes, index)
@@ -225,6 +222,17 @@ func (t *fakeTable) updateTable(body string) reply {
 	if err := json.Unmarshal([]byte(body), &members); err != nil {
 		return localErr("com.amazon.coral.service#SerializationException", err.Error())
 	}
+	var maximums *onDemandMaximums
+	if raw, has := members["OnDemandThroughput"]; has {
+		if err := json.Unmarshal(raw, &maximums); err != nil {
+			return localErr("com.amazon.coral.service#SerializationException", err.Error())
+		}
+	}
+	if maximums.oneSided() {
+		// Local fails, with nothing changed (dynamodb-local.md 6.1).
+		return reply{Status: http.StatusInternalServerError, Body: `{"__type":"com.amazonaws.dynamodb.v20120810#InternalFailure",` +
+			`"Message":"The request processing has failed because of an unknown error, exception or failure."}`}
+	}
 	if err := t.switchBilling(members["BillingMode"]); err != nil {
 		return localErr("com.amazon.coral.service#SerializationException", err.Error())
 	}
@@ -246,10 +254,24 @@ func (t *fakeTable) updateTable(body string) reply {
 	}
 	for k := range members {
 		if k != "TableName" && k != "SSESpecification" && k != "TableClass" && k != "WarmThroughput" {
+			t.setMaximums(maximums)
 			return ok(map[string]any{"TableDescription": t.desc})
 		}
 	}
 	return localErr("com.amazon.coral.validate#ValidationException", "Nothing to update")
+}
+
+// setMaximums replaces the table's on-demand maximums with m, those of a
+// CreateTable or an UpdateTable. Local keeps them only when the table is
+// on-demand and both are set, so an UpdateTable that names none erases the
+// ones the table has (dynamodb-local.md 6.1).
+func (t *fakeTable) setMaximums(m *onDemandMaximums) {
+	billing, billed := t.desc["BillingModeSummary"].(map[string]any)
+	if m == nil || *m.MaxReadRequestUnits < 1 || *m.MaxWriteRequestUnits < 1 || !billed || billing["BillingMode"] != "PAY_PER_REQUEST" {
+		delete(t.desc, "OnDemandThroughput")
+		return
+	}
+	t.desc["OnDemandThroughput"] = m
 }
 
 // switchBilling applies an UpdateTable's BillingMode, raw; nil changes

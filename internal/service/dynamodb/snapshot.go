@@ -128,7 +128,8 @@ func (s *Service) exportTable(ctx context.Context, k tableKey) (store.Section, b
 
 // recreate is the CreateTable request that rebuilds the table d describes:
 // its keys, indexes, billing, streams and deletion protection. What the
-// shim owns is restored from the cell sections instead.
+// shim owns is restored from the cell sections instead, with the on-demand
+// maximums of the table that Local dropped.
 func recreate(d *dynamodbapi.TableDescription) *dynamodbapi.CreateTableInput {
 	in := &dynamodbapi.CreateTableInput{
 		AttributeDefinitions:      d.AttributeDefinitions,
@@ -357,8 +358,7 @@ type lateTable struct {
 // parseSection reads an item section, refusing one of another schema
 // version or layout before anything in Local changes.
 func parseSection(sec store.Section) (lateTable, error) {
-	// Version 3 wrote item sections exactly as version 4 does.
-	if sec.Version != stateVersion && sec.Version != stateVersionNoStreams {
+	if !readable(sec.Version) {
 		return lateTable{}, &store.VersionMismatchError{Path: sec.Path, Section: sec.Version, Running: stateVersion}
 	}
 	path, ok := strings.CutSuffix(sec.Path, sectionExt)

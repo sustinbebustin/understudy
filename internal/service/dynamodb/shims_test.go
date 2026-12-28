@@ -845,12 +845,12 @@ func indexMaximums(desc any) map[string]any {
 // no on-demand maximum for reads, for writes or for either is described
 // without it, where Local answers -1, the request's word for none. The
 // evidence is the Terraform provider's acceptance tests, not a recording
-// (dynamodb-local.md 6.1): an index UpdateTable adds without maximums reads
-// back with no OnDemandThroughput
-// (TestAccDynamoDBGlobalSecondaryIndex_billingPayPerRequest_basic, passed as
-// TestAccDynamoDBGlobalSecondaryIndex_billingPayPerRequest), and one whose
-// read maximum was removed with the write maximum alone
+// (dynamodb-local.md 6.1, which cites the posted passes): an index
+// UpdateTable adds without maximums reads back with no OnDemandThroughput
+// (TestAccDynamoDBGlobalSecondaryIndex_billingPayPerRequest_basic), and one
+// whose read maximum was removed with the write maximum alone
 // (TestAccDynamoDBGlobalSecondaryIndex_billingPayPerRequest_onDemandThroughput_unset_read).
+// How AWS describes an index whose CreateTable sent -1 is unknown.
 func TestDescriptionsLeaveOutUnsetOnDemandMaximums(t *testing.T) {
 	const attributes = `"AttributeDefinitions":[{"AttributeName":"id","AttributeType":"S"},{"AttributeName":"owner","AttributeType":"S"}]`
 	index := func(name, maximums string) string {
@@ -894,9 +894,10 @@ func TestDescriptionsLeaveOutUnsetOnDemandMaximums(t *testing.T) {
 		})
 	})
 
-	// The table's own member follows the rule of an index's. Local 3.3.1
-	// leaves out the whole member when either maximum is -1, so these
-	// answers are ones a later Local might give.
+	// Local's description of a table the shim does not record follows the
+	// rule of an index's. Local 3.3.1 leaves out the whole member when
+	// either maximum is -1, so these answers are ones a later Local might
+	// give.
 	for name, tt := range map[string]struct {
 		local string
 		want  any
@@ -916,6 +917,78 @@ func TestDescriptionsLeaveOutUnsetOnDemandMaximums(t *testing.T) {
 			})
 		})
 	}
+}
+
+// onDemandTable is a CreateTable request for the on-demand table name with
+// the hash key id; members adds to it.
+func onDemandTable(name, members string) string {
+	return `{"AttributeDefinitions":[{"AttributeName":"id","AttributeType":"S"}],"TableName":"` + name + `",` +
+		`"KeySchema":[{"AttributeName":"id","KeyType":"HASH"}],"BillingMode":"PAY_PER_REQUEST"` + members + `}`
+}
+
+// indexByOwner is the UpdateTable members that add the global secondary
+// index ByOwner to a table with the hash key id.
+const indexByOwner = `"AttributeDefinitions":[{"AttributeName":"id","AttributeType":"S"},{"AttributeName":"owner","AttributeType":"S"}],` +
+	`"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"ByOwner","KeySchema":[{"AttributeName":"owner","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}}]`
+
+// TestTableMaximumsOutliveOtherUpdates: a table keeps its on-demand
+// maximums until a request changes them (-1 removes one, in the model's
+// words) or it stops being on-demand, and a maximum beside a -1 is set, as
+// the Terraform provider's acceptance test TestAccDynamoDBTable_onDemandThroughput
+// expects of AWS. Local drops both in each case (dynamodb-local.md 6.1), so
+// adding an index to a table with maximums left Terraform a change to plan.
+func TestTableMaximumsOutliveOtherUpdates(t *testing.T) {
+	runStore(t, func(h *harness, _ *tableStore) {
+		described := func(what string, answer any, member string, want any) {
+			h.Helper()
+			if got := path(answer, member, "OnDemandThroughput"); !equalJSON(got, want) {
+				h.Errorf("%s: OnDemandThroughput = %v, want %v", what, got, want)
+			}
+		}
+		both := map[string]any{"MaxReadRequestUnits": 5.0, "MaxWriteRequestUnits": 6.0}
+		readsOnly := map[string]any{"MaxReadRequestUnits": 7.0}
+		h.mustCall("CreateTable", onDemandTable("Jobs", `,"OnDemandThroughput":{"MaxReadRequestUnits":5,"MaxWriteRequestUnits":6}`))
+		for _, step := range []struct {
+			what, members string
+			want          any
+		}{
+			{"deletion protection", `"DeletionProtectionEnabled":true`, both},
+			{"an index", indexByOwner, both},
+			{"the table class", `"TableClass":"STANDARD"`, both},
+			{"reads 7, writes removed", `"OnDemandThroughput":{"MaxReadRequestUnits":7,"MaxWriteRequestUnits":-1}`, readsOnly},
+			{"deletion protection after one maximum", `"DeletionProtectionEnabled":false`, readsOnly},
+			{"both removed", `"OnDemandThroughput":{"MaxReadRequestUnits":-1,"MaxWriteRequestUnits":-1}`, nil},
+			{"both set", `"OnDemandThroughput":{"MaxReadRequestUnits":5,"MaxWriteRequestUnits":6}`, both},
+			{"PROVISIONED", `"BillingMode":"PROVISIONED","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}`, nil},
+			{"maximums of a provisioned table", `"OnDemandThroughput":{"MaxReadRequestUnits":5,"MaxWriteRequestUnits":6}`, nil},
+			{"PAY_PER_REQUEST", `"BillingMode":"PAY_PER_REQUEST"`, nil},
+		} {
+			described("UpdateTable of "+step.what, h.mustCall("UpdateTable", `{"TableName":"Jobs",`+step.members+`}`), "TableDescription", step.want)
+			described("DescribeTable after "+step.what, h.mustCall("DescribeTable", `{"TableName":"Jobs"}`), "Table", step.want)
+		}
+
+		created := h.mustCall("CreateTable", onDemandTable("Reads", `,"OnDemandThroughput":{"MaxReadRequestUnits":7,"MaxWriteRequestUnits":-1}`))
+		described("CreateTable with reads alone", created, "TableDescription", readsOnly)
+		if got := h.call("UpdateTable", `{"TableName":"Reads","OnDemandThroughput":{"MaxReadRequestUnits":9}}`); got.Status != http.StatusInternalServerError {
+			h.Fatalf("UpdateTable naming one maximum = %d %s, want Local's 500", got.Status, got.Body)
+		}
+		described("DescribeTable after the failed update", h.mustCall("DescribeTable", `{"TableName":"Reads"}`), "Table", readsOnly)
+		described("DeleteTable", h.mustCall("DeleteTable", `{"TableName":"Reads"}`), "TableDescription", readsOnly)
+	})
+}
+
+// TestAdoptedTablesKeepTheirMaximums: a table the shim never saw created
+// keeps the maximums Local describes through the UpdateTable that adopts
+// it, which erases them in Local.
+func TestAdoptedTablesKeepTheirMaximums(t *testing.T) {
+	runStore(t, func(h *harness, fake *tableStore) {
+		fake.serve("CreateTable", onDemandTable("Kept", `,"OnDemandThroughput":{"MaxReadRequestUnits":5,"MaxWriteRequestUnits":6}`))
+		h.mustCall("UpdateTable", `{"TableName":"Kept",`+indexByOwner+`}`)
+		want := map[string]any{"MaxReadRequestUnits": 5.0, "MaxWriteRequestUnits": 6.0}
+		if got := path(h.mustCall("DescribeTable", `{"TableName":"Kept"}`), "Table", "OnDemandThroughput"); !equalJSON(got, want) {
+			h.Errorf("OnDemandThroughput = %v, want %v", got, want)
+		}
+	})
 }
 
 // The service lists switch dynamodb.on-demand-throughput.unset, inferred,

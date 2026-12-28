@@ -439,8 +439,8 @@ func resourceARNs(t *testing.T, c *admin.Client) []string {
 
 // A snapshot load accepts the older section versions DynamoDB and Lambda
 // declare they read, which ADR 0009 records as exceptions to "refused, not
-// migrated" (amendments of 2026-10-27, 2026-11-13), and refuses an older or
-// newer one naming the versions.
+// migrated" (amendments of 2026-10-27, 2026-11-13, 2026-12-28), and refuses
+// an older or newer one naming the versions.
 func TestAdminSnapshotLoadsTheOlderSectionVersionsServicesRead(t *testing.T) {
 	c, _ := adminServer(t, server.Config{})
 	// Saved while no DynamoDB table exists: a save holding one needs
@@ -449,10 +449,13 @@ func TestAdminSnapshotLoadsTheOlderSectionVersionsServicesRead(t *testing.T) {
 	if _, err := c.SaveSnapshot(t.Context(), &base, admin.SaveOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	// DynamoDB version 3 is version 4 without streams; Lambda version 3
-	// holds an SQS mapping's scaling beside its source kind.
+	// DynamoDB version 3 is version 4 without streams, which is version 5
+	// without on-demand maximums; Lambda version 3 holds an SQS mapping's
+	// scaling beside its source kind.
 	dynamodb3 := store.Section{Path: "services/dynamodb/000000000000/us-east-1.json", Version: 3, Data: []byte(
 		`{"tables":{"Jobs":{"id":"x","created":"2000-01-01T00:00:00Z","billing":{"kind":"on-demand","since":"2000-01-01T00:00:00Z"}}}}`)}
+	dynamodb4 := store.Section{Path: "services/dynamodb/000000000000/us-east-1.json", Version: 4, Data: []byte(
+		`{"tables":{"Runs":{"id":"y","created":"2000-01-01T00:00:00Z","billing":{"kind":"on-demand","since":"2000-01-01T00:00:00Z"}}},"iteratorKey":"AAEC"}`)}
 	lambda3 := store.Section{Path: "services/lambda/000000000000/us-east-1.json", Version: 3, Data: []byte(
 		`{"functions":{"f3":{"name":"f3","created":"2000-01-01T00:00:00Z","latest":{"number":"$LATEST"},"generation":1}},` +
 			`"mappings":{"q":{"uuid":"q","source":"arn:aws:sqs:us-east-1:000000000000:orders","sourceKind":{"kind":"sqs"},"function":"f3","batchSize":10,"window":0,` +
@@ -482,14 +485,21 @@ func TestAdminSnapshotLoadsTheOlderSectionVersionsServicesRead(t *testing.T) {
 	}
 
 	for _, sec := range []struct {
-		section  store.Section
-		function string
-	}{{lambda4, "f4"}, {lambda5, "f5"}, {lambda6, "f6"}, {lambda7, "f7"}, {lambda8, "f8"}} {
+		section store.Section
+		arn     string
+	}{
+		{dynamodb4, "arn:aws:dynamodb:us-east-1:000000000000:table/Runs"},
+		{lambda4, "arn:aws:lambda:us-east-1:000000000000:function:f4"},
+		{lambda5, "arn:aws:lambda:us-east-1:000000000000:function:f5"},
+		{lambda6, "arn:aws:lambda:us-east-1:000000000000:function:f6"},
+		{lambda7, "arn:aws:lambda:us-east-1:000000000000:function:f7"},
+		{lambda8, "arn:aws:lambda:us-east-1:000000000000:function:f8"},
+	} {
 		if _, err := c.LoadSnapshot(t.Context(), withSections(t, base.Bytes(), sec.section)); err != nil {
-			t.Fatalf("loading a Lambda version %d section: %v", sec.section.Version, err)
+			t.Fatalf("loading the version %d section %s: %v", sec.section.Version, sec.section.Path, err)
 		}
-		if arns := resourceARNs(t, c); !slices.Contains(arns, "arn:aws:lambda:us-east-1:000000000000:function:"+sec.function) {
-			t.Errorf("after loading a version %d section the resources are %q, missing function %s", sec.section.Version, arns, sec.function)
+		if arns := resourceARNs(t, c); !slices.Contains(arns, sec.arn) {
+			t.Errorf("after loading the version %d section %s the resources are %q, missing %s", sec.section.Version, sec.section.Path, arns, sec.arn)
 		}
 	}
 

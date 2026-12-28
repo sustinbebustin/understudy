@@ -28,11 +28,12 @@ const (
 // shimmed completes the table description in one of Local's answers from
 // the shim (dynamodb-local.md 7.3): WarmThroughput, which Terraform waits
 // on, in the answers AWS gives one; TableId, TableClassSummary,
-// SSEDescription and the emulator clock's timestamps (creation, the switch
-// to PAY_PER_REQUEST, the table class update and each throughput increase
-// and decrease) when the shim records the table. It leaves out the on-demand
-// maximums that are not set (maximumsPatched), and then what AWS's answer to
-// the operation leaves out (answerOf.shape).
+// SSEDescription, the table's on-demand maximums and the emulator clock's
+// timestamps (creation, the switch to PAY_PER_REQUEST, the table class
+// update and each throughput increase and decrease) when the shim records
+// the table. It leaves out the on-demand maximums that are not set
+// (maximumsPatched), and then what AWS's answer to the operation leaves out
+// (answerOf.shape).
 type shimmed struct {
 	// table is the shim's record; nil for a table Local holds that the shim
 	// never saw created, which is given WarmThroughput only.
@@ -221,6 +222,9 @@ func (d *shimmed) patch(desc document.Map) document.Map {
 	if billing, ok := member(desc, "BillingModeSummary").(document.Map); ok && member(billing, "LastUpdateToPayPerRequestDateTime") != nil {
 		desc = setMember(desc, "BillingModeSummary", lastOnDemandPatched(billing, t.Billing))
 	}
+	if t.Maximums != nil {
+		desc = setMember(desc, "OnDemandThroughput", t.Maximums.description())
+	}
 	if t.Class != nil {
 		summary := document.Map{{Key: "TableClass", Value: document.String(t.Class.Name)}}
 		if !t.Class.Updated.IsZero() {
@@ -315,11 +319,12 @@ const noMaximum = -1
 
 // maximumsPatched leaves out of desc, a table's or an index's, each maximum
 // of its OnDemandThroughput that is not set, and the whole member when none
-// is, as the Terraform provider's acceptance tests expect of AWS. Local
-// answers -1 for each one an index lacks when UpdateTable added it or
-// CreateTable was sent -1, and Terraform plans a change to an index that
-// reads back so (dynamodb-local.md 6.1; switch
-// dynamodb.on-demand-throughput.unset).
+// is, as the Terraform provider's acceptance tests, passed against AWS,
+// expect. Local answers -1 for each one an index lacks when UpdateTable
+// added it, and Terraform plans a change to an index that reads back so
+// (dynamodb-local.md 6.1; switch dynamodb.on-demand-throughput.unset). It
+// also answers the -1 a CreateTable sent for an index, which AWS may do
+// too: that case has no evidence.
 func maximumsPatched(desc document.Map) document.Map {
 	maximums, ok := member(desc, "OnDemandThroughput").(document.Map)
 	if !ok {
@@ -331,6 +336,19 @@ func maximumsPatched(desc document.Map) document.Map {
 		return removeMember(desc, "OnDemandThroughput")
 	}
 	return setMember(desc, "OnDemandThroughput", maximums)
+}
+
+// description is m as a table's OnDemandThroughput, without the maximum
+// that is not set.
+func (m Maximums) description() document.Map {
+	var out document.Map
+	if m.Reads != 0 {
+		out = append(out, document.Entry{Key: "MaxReadRequestUnits", Value: document.Number(strconv.FormatInt(m.Reads, 10))})
+	}
+	if m.Writes != 0 {
+		out = append(out, document.Entry{Key: "MaxWriteRequestUnits", Value: document.Number(strconv.FormatInt(m.Writes, 10))})
+	}
+	return out
 }
 
 // unsetOnDemandMaximum is switch dynamodb.on-demand-throughput.unset: how a
@@ -345,7 +363,7 @@ func unsetOnDemandMaximum() fidelity.Entry {
 		Record: "DDB-ODT-01",
 		Ops:    []string{"dynamodb.CreateTable", "dynamodb.DeleteTable", "dynamodb.DescribeTable", "dynamodb.UpdateTable"},
 		Settles: fidelity.NoScenario{Reason: "unrecorded: DDB-ODT-01 waits in the recording queue (dynamodb-local.md 6.1); " +
-			"the Terraform provider's acceptance tests expect an index without a maximum to read back without the member"},
+			"the Terraform provider's acceptance tests, whose passes against AWS are posted, expect an index without a maximum to read back without the member"},
 	}.Entry()
 }
 

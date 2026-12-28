@@ -95,11 +95,11 @@ const (
 	statementLimit = "aws-differs: dynamodb-local: Limit is ignored"
 	// createMaximums and updateMaximums are what Local does not do with
 	// OnDemandThroughput, where AWS's model takes either of its members
-	// alone (dynamodb-local.md 6.1).
-	createMaximums = "aws-differs: dynamodb-local: an OnDemandThroughput that names only one of MaxReadRequestUnits and MaxWriteRequestUnits is refused with ValidationException, " +
-		"and a table's with -1 for one of them sets neither"
+	// alone (dynamodb-local.md 6.1). What Local drops of a table's own
+	// maximums the shim keeps (Table.Maximums).
+	createMaximums = "aws-differs: dynamodb-local: an OnDemandThroughput that names only one of MaxReadRequestUnits and MaxWriteRequestUnits is refused with ValidationException"
 	updateMaximums = "aws-differs: dynamodb-local: a change to an existing index's OnDemandThroughput is accepted and ignored; " +
-		"a table's that names only one of MaxReadRequestUnits and MaxWriteRequestUnits answers 500 InternalFailure, and one with -1 for one of them sets neither"
+		"a table's that names only one of MaxReadRequestUnits and MaxWriteRequestUnits answers 500 InternalFailure"
 )
 
 // notes joins coverage notes into one Partial.

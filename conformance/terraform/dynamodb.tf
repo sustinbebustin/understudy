@@ -81,11 +81,17 @@ resource "aws_dynamodb_table" "jobs" {
 }
 
 # The same through the index's own resource, whose apply fails when the
-# index reads back with an OnDemandThroughput.
+# index reads back with an OnDemandThroughput. The table's own maximums
+# must outlive the added index, or they are planned again.
 resource "aws_dynamodb_table" "results" {
   name         = "${var.name_prefix}-results"
   billing_mode = "PAY_PER_REQUEST"
   hash_key     = "id"
+
+  on_demand_throughput {
+    max_read_request_units  = 5
+    max_write_request_units = 6
+  }
 
   attribute {
     name = "id"
