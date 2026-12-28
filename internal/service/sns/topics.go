@@ -7,9 +7,12 @@ import (
 	"strconv"
 
 	"github.com/sustinbebustin/understudy/internal/api/snsapi"
+	"github.com/sustinbebustin/understudy/internal/authz"
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awserr"
 	"github.com/sustinbebustin/understudy/internal/clock"
+	"github.com/sustinbebustin/understudy/internal/evidence"
+	"github.com/sustinbebustin/understudy/internal/fidelity"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/registry"
 	"github.com/sustinbebustin/understudy/internal/store"
@@ -27,11 +30,10 @@ func (s *Service) bindTopics(b snsapi.Binder) {
 			return []aws.ARN{topicRef{scope: c.Scope(), name: in.Name}.arn()}
 		}),
 		// iam:PassRole applies to each delivery-status role the attributes
-		// pass, on which the access record keeps it; sns:TagResource only to
-		// a topic created with tags; sns:PutDataProtectionPolicy never,
-		// since a DataProtectionPolicy is refused (iam-enforcement-surfaces.md
-		// 10.2, 10.4).
-		kernel.WithResources(func(_ *kernel.Call, in *snsapi.CreateTopicInput) []aws.ARN { return feedbackRoles(in.Attributes) }),
+		// pass; sns:TagResource only to a topic created with tags;
+		// sns:PutDataProtectionPolicy never, since a DataProtectionPolicy is
+		// refused (iam-enforcement-surfaces.md 10.2, 10.4).
+		passing(func(in *snsapi.CreateTopicInput) []aws.ARN { return feedbackRoles(in.Attributes) }),
 		kernel.WithActions(func(_ *kernel.Call, in *snsapi.CreateTopicInput) []registry.IAMAction {
 			if len(in.Tags) == 0 {
 				return nil
@@ -44,17 +46,47 @@ func (s *Service) bindTopics(b snsapi.Binder) {
 		kernel.WithResourceARN(func(in *snsapi.GetTopicAttributesInput) string { return in.TopicArn }))
 	b.SetTopicAttributes(s.setTopicAttributes, registry.Partial{Note: "Policy is stored and echoed, evaluated under iam.enforce=advise, which journals each denial, and enforced under iam.enforce=enforce; " +
 		"KmsMasterKeyId, TracingConfig, ArchivePolicy and the delivery-status attributes are stored and echoed, never applied; " +
-		"the http defaults in DeliveryPolicy apply to http and https subscriptions"},
+		"the http defaults in DeliveryPolicy apply to http and https subscriptions; " + notePassRole},
 		kernel.WithResourceARN(func(in *snsapi.SetTopicAttributesInput) string { return in.TopicArn }),
 		// iam:PassRole applies to the delivery-status role the attribute
 		// passes (iam-enforcement-surfaces.md 10.2, 10.4).
-		kernel.WithResources(func(_ *kernel.Call, in *snsapi.SetTopicAttributesInput) []aws.ARN {
+		passing(func(in *snsapi.SetTopicAttributesInput) []aws.ARN {
 			if in.AttributeValue == nil {
 				return nil
 			}
 			return feedbackRoles(map[string]string{in.AttributeName: *in.AttributeValue})
 		}))
 	b.ListTopics(s.listTopics, registry.Full{})
+}
+
+// passing declares the IAM roles a call passes to SNS, which roles reads
+// from the valid input: step 8 asks the caller's iam:PassRole on each role
+// with iam:PassedToService sns.amazonaws.com, the value the Service
+// Authorization Reference fixes for CreateTopic, SetTopicAttributes,
+// Subscribe and SetSubscriptionAttributes, and the access record keeps the
+// same (iam-enforcement-surfaces.md 10.2). A call that passes no role asks
+// and records none (10.4). What AWS answers a caller who may not pass the
+// role is unrecorded: passRoleDenied states what understudy answers.
+func passing[In any](roles func(*In) []aws.ARN) kernel.BindOption {
+	return kernel.WithPassedRoles("sns.amazonaws.com", func(_ *kernel.Call, in *In) []aws.ARN { return roles(in) })
+}
+
+// notePassRole is what the coverage of a role-passing call says of the
+// caller's iam:PassRole (passRoleDenied). CreateTopic, marked Full, carries
+// no note: the switch states it.
+const notePassRole = "under iam.enforce=enforce the caller needs iam:PassRole on a role the call passes (a delivery-status role, a SubscriptionRoleArn), " +
+	"asked with iam:PassedToService sns.amazonaws.com, and a caller without it is refused with AuthorizationError, which is inferred (sns.passrole.denied)"
+
+// passRoleDenied is what the four role-passing calls answer a caller who
+// may not pass a role they name: SNS's own denial, AuthorizationError at
+// 403 (sns.denial.text), with IAM's text for iam:PassRole on the role,
+// before the topic or subscription is looked up, so nothing is stored. AWS
+// documents only that the action is required (iam-enforcement-surfaces.md
+// 10.2, 10.4); the text follows Lambda's recorded refusal (IAM-ENF-26),
+// and the order SNS's recorded one for its own actions (5.3).
+func passRoleDenied() fidelity.Entry {
+	return authz.EnforcementSwitch("sns.passrole.denied", "AuthorizationError 403 with iam:PassRole as IAM spells it, before the topic is looked up",
+		evidence.Inferred, "10.4", "IAM-ENF-45", []string{"sns.CreateTopic", "sns.SetTopicAttributes", "sns.Subscribe", "sns.SetSubscriptionAttributes"})
 }
 
 // feedbackRoles are the IAM roles the delivery-status attributes pass, in

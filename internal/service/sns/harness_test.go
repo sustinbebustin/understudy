@@ -105,14 +105,16 @@ func (r *recorder[T]) all() []T {
 	return append([]T(nil), r.items...)
 }
 
-// harnessOptions adjusts the harness: the SNS options, and an egress
-// client for the outbox that reaches dialer's network for the hosts in
-// allow (sns-http-delivery.md 7.2). Without a dialer the outbox has no
-// client and refuses every HTTP delivery.
+// harnessOptions adjusts the harness: the SNS options, an egress client
+// for the outbox that reaches dialer's network for the hosts in allow
+// (sns-http-delivery.md 7.2), and the kernel's Authorizer. Without a dialer
+// the outbox has no client and refuses every HTTP delivery; without an
+// authorizer nothing is asked.
 type harnessOptions struct {
-	sns    sns.Options
-	dialer egress.Dialer
-	allow  []string
+	sns        sns.Options
+	dialer     egress.Dialer
+	allow      []string
+	authorizer kernel.Authorizer
 }
 
 // run runs fn in a synctest bubble against a frozen clock.
@@ -163,7 +165,7 @@ func build(t *testing.T, o harnessOptions) *harness {
 	sk := &sink{box: box}
 	k, err := kernel.New(kernel.Options{
 		Registry: reg, Clock: clk, Timers: timers, IDs: src, Journal: j,
-		Identity: idStore, Deliver: sk, Strict: true,
+		Identity: idStore, Deliver: sk, Strict: true, Authorizer: o.authorizer,
 	})
 	if err != nil {
 		t.Fatal(err)
