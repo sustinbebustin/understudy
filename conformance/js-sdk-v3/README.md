@@ -28,7 +28,7 @@ Type-check with `bun run typecheck`.
 | Variable | Effect |
 |---|---|
 | `CONFORMANCE_DYNAMODB=0` | Skips `dynamodb.test.ts`, `dynamodbstreams.test.ts` and the stream mapping case of `lambda.test.ts`, each test with the reason `DynamoDB opted out (CONFORMANCE_DYNAMODB=0)`. Unset, the file runs on DynamoDB Local, pulled on first use, and `run.sh` exits 1 unless the health document reports DynamoDB as `enabled`. |
-| `CONFORMANCE_LAMBDA_EXECUTION=0` | Skips `lambda.test.ts`, the function tests of `lambda-layers.test.ts` and the invocation tests of `apigatewayv2.test.ts` and `apigateway.test.ts`, which run functions in AWS's Python base image and need Docker and a first-use image pull. |
+| `CONFORMANCE_LAMBDA_EXECUTION=0` | Skips `lambda.test.ts`, the function tests of `lambda-layers.test.ts` and the invocation tests of `apigatewayv2.test.ts` and `apigateway.test.ts`, which run functions in AWS's Python base image, and `lambda.test.ts` one in its Node.js base image, and need Docker and a first-use pull of each. |
 
 The suite refuses any endpoint that is not loopback http.
 

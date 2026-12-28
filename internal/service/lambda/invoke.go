@@ -641,9 +641,12 @@ type ran struct {
 // before any container work, then a slot's credentials and the version's
 // spec lease a warm environment or start a cold one, the invocation runs,
 // its log lines are cut after the settle barrier and delivered, and the
-// journal records the Invocation. The error is a throttle (429) or a
-// failure of the emulator (500); a function error is an outcome. Close
-// ends the invocation, whoever started it.
+// journal records the Invocation. An invocation whose warm environment
+// ended before the runtime took it runs in another one, as Lambda starts a
+// runtime that crashed again with the next invocation (lambda-api.md 9.6).
+// The error is a throttle (429) or a failure of the emulator (500); a
+// function error is an outcome. Close ends the invocation, whoever started
+// it.
 func (x *Execution) execute(ctx context.Context, r *run) (ran, *awserr.Error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -662,17 +665,30 @@ func (x *Execution) execute(ctx context.Context, r *run) (ran, *awserr.Error) {
 	if x.pool == nil {
 		return ran{}, x.errNoDocker(ctx)
 	}
-	l, err := x.lease(ctx, r, fn)
-	if err != nil {
-		// The pool's global cap throttles as the concurrency counters do,
-		// and is journaled the same way.
-		if err.ID.Shape == lambdaapi.IdentityTooManyRequestsException().Shape {
-			x.record(ctx, r, journal.Invocation{Function: fn.arn(), Version: fn.version, Outcome: journal.Throttled{}})
+	for {
+		l, err := x.lease(ctx, r, fn)
+		if err != nil {
+			// The pool's global cap throttles as the concurrency counters do,
+			// and is journaled the same way.
+			if err.ID.Shape == lambdaapi.IdentityTooManyRequestsException().Shape {
+				x.record(ctx, r, journal.Invocation{Function: fn.arn(), Version: fn.version, Outcome: journal.Throttled{}})
+			}
+			return ran{}, err
 		}
-		return ran{}, err
+		res, invErr := x.runIn(ctx, r, fn, l)
+		// Each environment this passes over ran an invocation before and is
+		// removed, and one started for r reports its exit as the outcome,
+		// so the loop ends.
+		if exited, ok := errors.AsType[*runtimeapi.ExitedError](invErr); ok {
+			x.k.Log().LogAttrs(ctx, slog.LevelDebug, "a Lambda runtime exited before it took an invocation, which runs in another environment",
+				slog.String("function", t.ref.qualifiedARN()), slog.String("request_id", string(r.request)), slog.String("error", exited.Error()))
+			continue
+		}
+		if invErr != nil {
+			return ran{}, errService(fmt.Sprintf("Lambda could not run %s: %v", fn.arn(), invErr))
+		}
+		return res, nil
 	}
-	defer x.envs.release(l.slot)
-	return x.runIn(ctx, r, fn, l)
 }
 
 // leased is an environment leased for one invocation.
@@ -687,7 +703,7 @@ type leased struct {
 
 // lease takes a slot of fn's current generation: one with a warm
 // environment, or else one whose environment it starts, a cold start, from
-// the spec it builds. The caller releases the slot.
+// the spec it builds. runIn releases the slot.
 func (x *Execution) lease(ctx context.Context, r *run, fn fnVersion) (leased, *awserr.Error) {
 	t := &r.target
 	w := leaseFor{code: t.generation, incarnation: t.incarnation, cause: r.cause}
@@ -747,11 +763,22 @@ func (x *Execution) lease(ctx context.Context, r *run, fn fnVersion) (leased, *a
 
 // runIn runs r in the leased environment: START, the invocation, the
 // settle barrier, END and REPORT; then it releases the environment with
-// the outcome, journals the Invocation and delivers the log.
-func (x *Execution) runIn(ctx context.Context, r *run, fn fnVersion, l leased) (ran, *awserr.Error) {
+// the outcome, journals the Invocation, delivers the log and releases the
+// slot. The error is l.env.Invoke's; an *runtimeapi.ExitedError leaves
+// neither a line nor an event of r behind.
+func (x *Execution) runIn(ctx context.Context, r *run, fn fnVersion, l leased) (ran, error) {
+	defer x.envs.release(l.slot)
 	t := &r.target
 	stream := l.slot.stream
-	stream.begin(l.cold, initStartLine(t), startLine(r.request, t.version.Number), &onBehalf{call: r.parent, writes: r.parentWrites})
+	// A warm environment's stream gets START once the runtime takes the
+	// invocation, which one that is exiting never does. A cold start opens
+	// its log at once, ahead of what the runtime prints while it starts.
+	begin := sync.OnceFunc(func() {
+		stream.begin(l.cold, initStartLine(t), startLine(r.request, t.version.Number), &onBehalf{call: r.parent, writes: r.parentWrites})
+	})
+	if l.cold {
+		begin()
+	}
 	trace := r.trace
 	if trace == "" {
 		trace = traceID(r.request, x.k.Clock().Now().Wire().Unix())
@@ -765,8 +792,14 @@ func (x *Execution) runIn(ctx context.Context, r *run, fn fnVersion, l leased) (
 		ClientContext: r.clientContext,
 		Payload:       r.payload,
 		Timeout:       time.Duration(t.version.Config.Timeout) * time.Second,
+		Dispatched:    begin,
 	})
 	duration := elapsed()
+	if _, exited := errors.AsType[*runtimeapi.ExitedError](invErr); exited {
+		x.logRelease(ctx, x.pool.Release(ctx, l.env, nil))
+		return ran{}, invErr
+	}
+	begin()
 	var deliver bool
 	var tail []byte
 	if invErr != nil {
@@ -790,7 +823,7 @@ func (x *Execution) runIn(ctx context.Context, r *run, fn fnVersion, l leased) (
 		x.startDelivery(stream) //nolint:contextcheck // log delivery outlives the invocation as tracked work of the kernel
 	}
 	if invErr != nil {
-		return ran{}, errService(fmt.Sprintf("Lambda could not run %s: %v", fn.arn(), invErr))
+		return ran{}, invErr
 	}
 	return ran{outcome: outcome, tail: tail}, nil
 }

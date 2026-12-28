@@ -16,7 +16,8 @@
 // generation of a function drains its older idle environments at once and
 // its busy ones on release. Removal closes the listener before deleting
 // the container (ARCHITECTURE.md 14.2). Run consumes the launcher's exit
-// stream, so a crashed container fails its invocation and leaves the pool.
+// stream, so a crashed container fails the invocation its runtime took and
+// leaves the pool.
 //
 // Decisions the architecture leaves open:
 //

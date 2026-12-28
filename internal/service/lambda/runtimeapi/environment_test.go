@@ -371,10 +371,105 @@ func TestContainerExitFailsTheRunningInvocation(t *testing.T) {
 			if got := string(r.outcome.Response(inv.RequestID)); got != tc.want {
 				t.Errorf("payload = %s, want %s", got, tc.want)
 			}
-			if o, err := env.Invoke(t.Context(), invocation(time.Minute, "{}")); err != nil || o != tc.exit {
-				t.Errorf("Invoke after the exit = %#v, %v; want the same outcome", o, err)
+			if o, err := env.Invoke(t.Context(), invocation(time.Minute, "{}")); !isExited(err, tc.exit) {
+				t.Errorf("Invoke after the exit = %#v, %v; want *ExitedError: the runtime never took it", o, err)
 			}
 		})
+	}
+}
+
+func isExited(err error, exit runtimeapi.Outcome) bool {
+	exited, ok := errors.AsType[*runtimeapi.ExitedError](err)
+	return ok && exited.Exit == exit
+}
+
+// A runtime that posts an error and exits, as aws-lambda-go does on every
+// panic (lambda-api.md 9.8) and the Node client on an uncaught exception,
+// has not signalled that its invocation is over: "The invoke phase ends
+// after the runtime and all extensions signal that they are done by sending
+// a Next API request", and after a crash "Lambda re-initializes the
+// extension and runtime together with the next invocation"
+// (https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html).
+// So the next invocation never gets that runtime's exit, whether it was
+// waiting when the container ended or came after.
+func TestExitLeavesTheInvocationARuntimeNeverTookUnrun(t *testing.T) {
+	exit := runtimeapi.ExitError{Code: 2}
+	for name, invoke := range map[string]func(ctx context.Context, env *runtimeapi.Environment, inv runtimeapi.Invocation) <-chan result{
+		"queued when the container ends": func(ctx context.Context, env *runtimeapi.Environment, inv runtimeapi.Invocation) <-chan result {
+			done := invokeAsync(ctx, env, inv)
+			synctest.Wait()
+			env.Terminate(exit)
+			return done
+		},
+		"invoked after the container ended": func(ctx context.Context, env *runtimeapi.Environment, inv runtimeapi.Invocation) <-chan result {
+			env.Terminate(exit)
+			return invokeAsync(ctx, env, inv)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				env, sim := openBubbleEnv(t, 0)
+				panicked := invokeAsync(t.Context(), env, invocation(time.Minute, `"panic"`))
+				ev, err := sim.next(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				sim.fail(t.Context(), ev.requestID(), "", `{"errorMessage":"boom","errorType":"string"}`)
+				if r := await(t, panicked); r.err != nil || runtimeapi.FunctionErrorHeader(r.outcome) == "" {
+					t.Fatalf("Invoke of the panicking function = %#v, %v; want the posted error", r.outcome, r.err)
+				}
+
+				next := invocation(time.Minute, "{}")
+				next.Dispatched = func() { t.Error("Dispatched ran for an invocation no runtime took") }
+				if r := await(t, invoke(t.Context(), env, next)); r.outcome != nil || !isExited(r.err, exit) {
+					t.Fatalf("Invoke = %#v, %v; want *ExitedError and no outcome", r.outcome, r.err)
+				}
+			})
+		})
+	}
+}
+
+// A runtime that dies before it ever took an invocation reports its exit,
+// even once it asked for one: only a runtime that worked before is replaced,
+// so running the invocation elsewhere cannot repeat for ever.
+func TestExitBeforeAnyInvocationIsTheInvocationsOutcome(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		env, sim := openBubbleEnv(t, 0)
+		ctx, cancel := context.WithCancel(t.Context())
+		polled := make(chan error, 1)
+		go func() {
+			_, err := sim.next(ctx)
+			polled <- err
+		}()
+		synctest.Wait()
+		cancel()
+		if err := <-polled; !errors.Is(err, context.Canceled) {
+			t.Fatalf("GET /next of the dying runtime = %v, want it waiting until the runtime died", err)
+		}
+		exit := runtimeapi.ExitError{Code: 1}
+		env.Terminate(exit)
+		if o, err := env.Invoke(t.Context(), invocation(time.Minute, "{}")); err != nil || o != exit {
+			t.Fatalf("Invoke = %#v, %v; want %#v", o, err, exit)
+		}
+	})
+}
+
+func TestDispatchedRunsBeforeTheRuntimeHasTheEvent(t *testing.T) {
+	env, sim := openEnv(t)
+	var dispatched atomic.Int32
+	inv := invocation(time.Minute, "{}")
+	inv.Dispatched = func() { dispatched.Add(1) }
+	seen := make(chan int32, 1)
+	got := sim.serveOnce(t.Context(), func(event) string {
+		seen <- dispatched.Load()
+		return "{}"
+	})
+	if r := await(t, invokeAsync(t.Context(), env, inv)); r.err != nil {
+		t.Fatal(r.err)
+	}
+	receive(t, got)
+	if before, after := <-seen, dispatched.Load(); before != 1 || after != 1 {
+		t.Errorf("Dispatched had run %d times when the runtime got the event and %d times in all, want once", before, after)
 	}
 }
 

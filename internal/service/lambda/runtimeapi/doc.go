@@ -49,6 +49,13 @@
 //     maps to; an exit before the first /next is reported with that same
 //     outcome (ExitError, OOM or ArchMismatch) rather than as InitError,
 //     which carries only what a runtime posted to /init/error.
+//   - A runtime may answer an invocation and then exit, as aws-lambda-go
+//     does after a panic (lambda-api.md 9.8). An invocation it never took
+//     is not failed with that exit but gets an ExitedError, so the caller
+//     runs it in another environment, as Lambda starts the runtime again
+//     with the next invocation (lambda-api.md 9.6). Only an environment
+//     that took an invocation before answers so: one that dies without
+//     taking any would do the same in its replacement, without end.
 //   - Payload wording: an exit with code 0 is "Runtime exited without
 //     providing a reason"; any other code "Runtime exited with error: exit
 //     status <n>", signals included. OOM is Runtime.OutOfMemory with

@@ -80,7 +80,9 @@ func (e *Env) Reserve() bool {
 // outcome; pass the outcome to Release. Only the leaseholder may call it,
 // once per lease. An invalid inv is refused with its
 // *runtimeapi.InvocationError before the environment turns busy, so a
-// Release without an outcome returns it to the idle set.
+// Release without an outcome returns it to the idle set. After a
+// *runtimeapi.ExitedError, that Release removes the environment, and the
+// invocation belongs in another one.
 func (e *Env) Invoke(ctx context.Context, inv runtimeapi.Invocation) (runtimeapi.Outcome, error) {
 	p := e.pool
 	p.mu.Lock()
@@ -96,8 +98,8 @@ func (e *Env) Invoke(ctx context.Context, inv runtimeapi.Invocation) (runtimeapi
 	case Reserved:
 		e.state = Busy{Invocation: inv.RequestID}
 	case Faulted:
-		// The container already stopped; the endpoint returns the exit's
-		// outcome.
+		// The container already stopped; the endpoint says how the
+		// invocation ends.
 	case Starting, Busy, Idle, Draining, Gone:
 		p.mu.Unlock()
 		return nil, &LeaseError{Env: e.id}

@@ -375,6 +375,32 @@ func TestCrashDuringAnInvocationFailsIt(t *testing.T) {
 	})
 }
 
+// The exit can land between a lease and its Invoke. The environment served
+// before, so the invocation it never took is left unrun rather than failed
+// with the exit (lambda-api.md 9.6).
+func TestExitBetweenLeaseAndInvokeLeavesTheInvocationUnrun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t, pool.Options{}, outcomeHandler)
+		e := acquire(t, h.pool, fnSpec("f", 1))
+		h.invoke(t, e, "error")
+		if !e.Reserve() {
+			t.Fatalf("the environment is not warm after a function error: %#v", e.State())
+		}
+		h.launcher.Crash(e.Container().ID, launcher.Exited{Code: 1})
+		settled(t, e, isFaulted)
+		o, err := e.Invoke(context.Background(), invocationOf("x"))
+		if exited, ok := errors.AsType[*runtimeapi.ExitedError](err); o != nil || !ok || exited.Exit != (runtimeapi.ExitError{Code: 1}) {
+			t.Fatalf("Invoke = %#v, %v; want *ExitedError", o, err)
+		}
+		if err := h.pool.Release(context.Background(), e, nil); err != nil {
+			t.Fatal(err)
+		}
+		if !isGone(e.State()) {
+			t.Errorf("state after release = %#v, want Gone", e.State())
+		}
+	})
+}
+
 // Removing environments drained on the way to a lease can fail; the lease
 // is still clean, and Acquire returns it without an error.
 func TestAcquireNeverReturnsALeaseWithAnError(t *testing.T) {
