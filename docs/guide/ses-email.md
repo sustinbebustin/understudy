@@ -421,7 +421,55 @@ aws sesv2 get-configuration-set --configuration-set-name marketing
 
 ## Policies on sends
 
-Under `--iam-enforce enforce` or `advise` ([Policies](policy.md)), a send is authorized as `ses:SendEmail` (v2 Raw content as `ses:SendRawEmail`, v1 `SendTemplatedEmail` as `ses:SendTemplatedEmail`) on the sender's identity, and a denied send answers SES's own text: `User '<principal arn>' is not authorized to perform 'ses:SendEmail' on resource '<identity arn>'`.
+Under `--iam-enforce enforce` or `advise` ([Policies](policy.md)), a send is authorized as `ses:SendEmail` (v2 Raw content as `ses:SendRawEmail`, v1 `SendTemplatedEmail` as `ses:SendTemplatedEmail`) on the sender's identity, and a denied send answers SES's own text: `User '<principal arn>' is not authorized to perform 'ses:SendEmail' on resource '<arn>'`, the ARN that of the identity or of the configuration set below.
+
+A send that names a configuration set, by `ConfigurationSetName` or a raw message's `X-SES-CONFIGURATION-SET` header, is authorized on the set as well: `arn:aws:ses:<region>:<account>:configuration-set/<name>`. The policy needs the action on both, as the policy AWS's guide gives an application has it. A user allowed `ses:Send*` on `identity/sender@example.com` alone sends without a set and is refused with one:
+
+```sh
+aws sesv2 send-email --from-email-address sender@example.com --destination ToAddresses=success@simulator.amazonses.com \
+  --content 'Simple={Subject={Data=Hi},Body={Text={Data=Hello}}}' --configuration-set-name orders
+```
+
+```text
+aws: [ERROR]: An error occurred (AccessDeniedException) when calling the SendEmail operation: User 'arn:aws:iam::000000000000:user/identity-only' is not authorized to perform 'ses:SendEmail' on resource 'arn:aws:ses:us-east-1:000000000000:configuration-set/orders'
+```
+
+The same holds for v1 `SendEmail`, `SendTemplatedEmail` and `SendRawEmail`, and for the header of a raw message. An explicit `Deny` on the set refuses the send too. A user allowed on the identity and on `configuration-set/orders` sends through the set, and `understudy iam policy` writes both resources into the policy it builds from those sends:
+
+```sh
+understudy iam policy --principal arn:aws:iam::000000000000:user/app
+```
+
+```json
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Action": [
+                "ses:SendEmail",
+                "ses:SendRawEmail"
+            ],
+            "Resource": "arn:aws:ses:us-east-1:000000000000:configuration-set/orders"
+        },
+        {
+            "Effect": "Allow",
+            "Action": [
+                "ses:SendEmail",
+                "ses:SendRawEmail"
+            ],
+            "Resource": "arn:aws:ses:us-east-1:000000000000:identity/sender@example.com"
+        }
+    ]
+}
+```
+
+What is inferred here, not recorded from AWS (the `ses.authorize.configuration-set` switch):
+
+- The identity is asked about first, so a caller allowed neither is refused on the identity. The text of a refusal on the set is the identity's text with the set's ARN.
+- A set that does not exist is asked about before it is looked up: without the grant the send is refused on its ARN, and with it the send gets the not-found answer.
+- **An identity's default configuration set is not authorized.** AWS's guide says SES checks permission for the default set "on every send from your domain, even though your code doesn't name it"; an answer on AWS re:Post says it is not evaluated. understudy asks about the identity alone when the send names no set, so under `enforce` it can let through a send AWS refuses, and the policy `understudy iam policy` builds for such a workload lacks the set. If your identity has a default set, grant the send on that set as well.
+- A template is not authorized: a send with a stored template needs nothing on the template's ARN, which AWS lists as a resource of `ses:SendEmail` and `ses:SendTemplatedEmail`.
 
 These condition keys are evaluated:
 
