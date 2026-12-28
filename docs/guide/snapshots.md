@@ -65,7 +65,7 @@ Build an expensive state once (a Terraform apply, a seeded dataset), save it, an
 understudy serve --load-snapshot fixtures/base.tar
 ```
 
-or load it between tests with `understudy snapshot load`.
+or load it between tests with `understudy snapshot load`. A client that is still writing when the load runs, overwriting or deleting the fixture's objects, does not fail the load.
 
 The archive format is version 0 until the first release. An archive whose service sections were written by a schema version this understudy does not read is refused with a message naming the versions, never loaded wrongly. DynamoDB, Lambda and SES also read the sections some earlier versions wrote, so their saved state survives an upgrade.
 

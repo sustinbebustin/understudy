@@ -1000,7 +1000,7 @@ func (s *Service) receiveMessage(ctx context.Context, c *kernel.Call, in *sqsapi
 }
 ```
 
-Blob store: object bodies and Lambda code live in `blob` under content-addressed names inside an `os.Root`; an S3 key never becomes a path component (`go-toolchain.md 8.2`). Objects above 8 MiB spill to disk even in ephemeral mode (temp dir, removed at exit); refcounts span versions and snapshots. Snapshot load and `--persist` startup import blobs with zero references, retain each `Section.Blobs` entry, then call `Prune` to delete what no state retained.
+Blob store: object bodies and Lambda code live in `blob` under content-addressed names inside an `os.Root`; an S3 key never becomes a path component (`go-toolchain.md 8.2`). Objects above 8 MiB spill to disk even in ephemeral mode (temp dir, removed at exit); refcounts span versions and snapshots. A snapshot load imports the archive's blobs and holds one reference to each, taken as the import stores or finds the blob, so a concurrent delete cannot remove a blob the load has still to retain; a `--persist` startup finds its blobs indexed with zero references and pins them. Both retain each `Section.Blobs` entry, then drop the hold, which deletes what only the load held, and call `Prune` to delete the indexed blobs no state retained.
 
 ## 9. The clock
 
