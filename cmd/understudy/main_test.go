@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -168,6 +169,90 @@ func TestSecondSignalForcesExit(t *testing.T) {
 	}
 }
 
+// A serve killed between a put and the next checkpoint loses that put and
+// nothing else: the restart serves the state of the last checkpoint, here the
+// one at a graceful shutdown (ADR 0009), and keeps no blob of what was lost.
+func TestKilledBetweenAPutAndTheCheckpoint(t *testing.T) {
+	bin, dir := buildBinary(t), t.TempDir()
+	flags := []string{"--docker", "disabled", "--persist", dir, "--persist-every", "1h"}
+	blobs := func() int {
+		t.Helper()
+		files, err := os.ReadDir(filepath.Join(dir, "blobs", "sha256"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(files)
+	}
+
+	saved := serve(t, bin, flags...)
+	s3Request(t, saved.endpoint, http.MethodPut, "/crash", "", http.StatusOK)
+	s3Request(t, saved.endpoint, http.MethodPut, "/crash/k", "saved", http.StatusOK)
+	if err := saved.cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	if err := saved.cmd.Wait(); err != nil {
+		t.Fatalf("serve after SIGINT: %v\n%s", err, saved.logs)
+	}
+
+	killed := serve(t, bin, flags...)
+	s3Request(t, killed.endpoint, http.MethodPut, "/crash/k", "newer", http.StatusOK)
+	for i := range 20 {
+		s3Request(t, killed.endpoint, http.MethodPut, fmt.Sprint("/crash/lost-", i), fmt.Sprint("lost ", i), http.StatusOK)
+	}
+	if err := killed.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if err := killed.cmd.Wait(); err == nil {
+		t.Fatal("serve exited cleanly although it was killed")
+	}
+	if n := blobs(); n != 22 {
+		t.Fatalf("%d blobs are stored after the kill, want the saved one and the 21 put after it", n)
+	}
+
+	restarted := serve(t, bin, flags...)
+	if body := s3Request(t, restarted.endpoint, http.MethodGet, "/crash/k", "", http.StatusOK); body != "saved" {
+		t.Errorf("GetObject after the restart = %q, want the body of the last checkpoint", body)
+	}
+	s3Request(t, restarted.endpoint, http.MethodGet, "/crash/lost-0", "", http.StatusNotFound)
+	if n := blobs(); n != 1 {
+		t.Errorf("%d blobs are stored after the restart, want only the one the saved state names", n)
+	}
+	if err := restarted.cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.cmd.Wait(); err != nil {
+		t.Errorf("serve after SIGINT: %v\n%s", err, restarted.logs)
+	}
+}
+
+// s3Request sends a path-style S3 request and returns the response body,
+// failing unless the status is want. The signature is a placeholder, which
+// serve does not verify by default.
+func s3Request(t *testing.T, endpoint, method, path, body string, want int) string {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, endpoint+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	req.Header.Set("X-Amz-Date", now.Format("20060102T150405Z"))
+	req.Header.Set("X-Amz-Content-Sha256", "UNSIGNED-PAYLOAD")
+	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential=test/"+now.Format("20060102")+"/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature="+strings.Repeat("0", 64))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	got, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != want {
+		t.Fatalf("%s %s = %d %s, want %d", method, path, resp.StatusCode, got, want)
+	}
+	return string(got)
+}
+
 // waitListenerClosed waits until the main listener refuses connections,
 // which means the graceful shutdown has begun. It fails the test when the
 // process exits first, since the stalled request should hold it open.
@@ -221,12 +306,16 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-// startServe builds the binary, starts it on an ephemeral port with a
-// ready file, and waits until health is ready.
+// startServe builds the binary and serves it.
 func startServe(t *testing.T) served {
 	t.Helper()
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "understudy")
+	return serve(t, buildBinary(t))
+}
+
+// buildBinary builds the understudy binary and returns its path.
+func buildBinary(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "understudy")
 	build := exec.CommandContext(t.Context(), "go", "build", "-o", bin, ".")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
@@ -237,9 +326,17 @@ func startServe(t *testing.T) served {
 	if out, err := exec.CommandContext(t.Context(), bin, "version").CombinedOutput(); err != nil {
 		t.Fatalf("%s version: %v\n%s", bin, err, out)
 	}
-	ready := filepath.Join(dir, "ready.json")
+	return bin
+}
+
+// serve starts bin serve with flags on an ephemeral port with a ready file,
+// and waits until health is ready.
+func serve(t *testing.T, bin string, flags ...string) served {
+	t.Helper()
+	ready := filepath.Join(t.TempDir(), "ready.json")
 	logs := new(syncBuffer)
-	cmd := exec.CommandContext(t.Context(), bin, "serve", "--listen", "127.0.0.1:0", "--ready-file", ready)
+	args := append([]string{"serve", "--listen", "127.0.0.1:0", "--ready-file", ready}, flags...)
+	cmd := exec.CommandContext(t.Context(), bin, args...)
 	cmd.Stderr = logs
 	started := time.Now()
 	if err := cmd.Start(); err != nil {

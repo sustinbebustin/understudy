@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"slices"
@@ -33,20 +34,30 @@ const (
 // keeps every blob under its root; a memory store keeps blobs up to its spill
 // threshold in memory and larger ones in a private temporary directory.
 //
-// Store's mutex is a leaf lock. The bytes of a Put are written, and in a disk
-// store synced, to tmp/ before it is taken; under it run only the file
-// operations that must be atomic with the index: the rename that publishes a
-// blob, the rename that detaches a deleted blob from sha256/ into tmp/
-// (Release or Prune), and the open in Open and Range. So a concurrent Put or
-// Import of the same bytes never renames onto a file being removed and an
-// open never races the removal of its blob. No sync and no unlink runs
-// under it: Sync makes the renames durable without the mutex, and detached
-// blobs and duplicate temporary files are deleted after unlocking, so Pin and
-// Retain, which run under the snapshot gate and cell locks, never wait on a
-// disk flush or on unlinking a large file.
+// A disk store's Put does not wait for the disk: the blobs it publishes are
+// flushed in the background, and Sync waits for them. So until a Sync returns,
+// a power loss can leave a name under sha256/ on missing or partial bytes; the
+// caller persists the name only after a Sync, and drops blobs nothing persisted
+// names when it opens the store again (NewDisk). At most maxUnflushed blobs of
+// at most flushInPut bytes wait for the disk at once: a Put past that, or of a
+// larger blob, flushes its blob itself before it publishes it.
+//
+// Store's mutex is held over no other lock but the flusher's, which is a leaf.
+// The bytes of a Put are written to tmp/ before it is taken; under it run only
+// the file operations that must be atomic with the index: the rename that
+// publishes a blob or replaces one whose flush failed, the rename that detaches
+// a deleted blob from sha256/ into tmp/ (Release or Prune), and the open in
+// Open and Range. So a concurrent Put or Import of the same bytes never renames
+// onto a file being removed and an open never races the removal of its blob. No
+// flush and no unlink runs under it, and detached blobs and duplicate temporary
+// files are deleted after unlocking, so Pin and Retain, which run under the
+// snapshot gate and cell locks, never wait on a disk flush or on unlinking a
+// large file.
 type Store struct {
 	root *os.Root
 	mode storeMode
+	// flush hands an open file's bytes to the disk: flushFile, or a test's.
+	flush func(*os.File) error
 
 	mu      sync.Mutex
 	entries map[Ref]*entry
@@ -64,8 +75,8 @@ type memoryMode struct {
 	dir   string
 }
 
-// diskMode keeps every blob under a root the caller owns.
-type diskMode struct{}
+// diskMode keeps every blob under a root the caller owns, and flushes them.
+type diskMode struct{ flusher *flusher }
 
 func (memoryMode) isStoreMode() {}
 func (diskMode) isStoreMode()   {}
@@ -111,19 +122,19 @@ func NewMemory(spillDir string, spillAbove int64) (*Store, error) {
 	if err := initLayout(root); err != nil {
 		return nil, errors.Join(err, root.Close(), os.RemoveAll(dir))
 	}
-	return &Store{root: root, mode: memoryMode{limit: spillAbove, dir: dir}, entries: map[Ref]*entry{}}, nil
+	return &Store{root: root, mode: memoryMode{limit: spillAbove, dir: dir}, flush: flushFile, entries: map[Ref]*entry{}}, nil
 }
 
 // NewDisk returns a store that keeps every blob under root as sha256/<hex>.
 // Blobs already there (a persisted data directory) are indexed with no
-// references, without re-hashing; loading state retains the ones it uses and
-// Prune deletes the rest. Skipping the re-hash is safe after a crash or power
-// loss because a disk store's Put syncs the blob file before renaming it into
-// sha256/, so a name under sha256/ never points at partly written bytes; a
-// rename not yet made durable by Sync is lost whole. Leftover temporary files
-// from an interrupted Put are removed. The caller owns root and closes it
-// after Close.
-func NewDisk(root *os.Root) (*Store, error) {
+// references, without re-hashing. After a power loss one that no Sync covered
+// may hold partial bytes, so before the first Put or Import the caller retains
+// the blobs its persisted state names, which a Sync made durable before that
+// state was, and calls Prune to delete the rest. A Put before that could take
+// partial bytes for its own. Leftover temporary files from an interrupted Put
+// are removed. log hears of a blob the disk refused after its Put returned. The
+// caller owns root and closes it after Close.
+func NewDisk(root *os.Root, log *slog.Logger) (*Store, error) {
 	if err := root.RemoveAll(tmpDir); err != nil {
 		return nil, fmt.Errorf("clear temporary blobs in %q: %w", root.Name(), err)
 	}
@@ -133,7 +144,8 @@ func NewDisk(root *os.Root) (*Store, error) {
 	if err := syncDir(root, "."); err != nil {
 		return nil, fmt.Errorf("sync blob directory %q: %w", root.Name(), err)
 	}
-	s := &Store{root: root, mode: diskMode{}, entries: map[Ref]*entry{}}
+	s := &Store{root: root, flush: flushFile, entries: map[Ref]*entry{}}
+	s.mode = diskMode{flusher: newFlusher(maxUnflushed, log, s.flushBlob)}
 	existing, err := fs.ReadDir(root.FS(), blobDir)
 	if err != nil {
 		return nil, fmt.Errorf("list blobs in %q: %w", root.Name(), err)
@@ -157,6 +169,12 @@ func NewDisk(root *os.Root) (*Store, error) {
 // written, so memory stays bounded whatever the size. sizeHint is the
 // expected size, or negative when unknown; it only steers where the bytes are
 // buffered and is never trusted as the real size.
+//
+// In a disk store the bytes may not be on disk when Put returns: Sync makes
+// them durable. When the disk refuses them after that, the store logs it and
+// Sync writes them again, and fails if the disk refuses them once more. Until
+// a Sync has, every Put of new bytes flushes its own blob, and fails when the
+// disk refuses that one.
 func (s *Store) Put(ctx context.Context, r io.Reader, sizeHint int64) (Ref, int64, error) {
 	b, err := s.stage(ctx, r, sizeHint)
 	if err != nil {
@@ -281,18 +299,38 @@ func (s *Store) Pin(refs []Ref) (unpin func() error, err error) {
 	return s.unpinner(slices.Clone(refs)), nil
 }
 
-// Sync makes a disk store's sha256/ directory durable: every blob published,
-// and every blob deleted, before Sync was called survives a crash or power
-// loss. A deleted blob's file may outlive a crash in tmp/, which NewDisk
+// Sync makes a disk store durable: every blob published, and every blob
+// deleted, before Sync was called survives a crash or power loss. It waits for
+// the background flushes of those blobs, at most maxUnflushed, then syncs
+// sha256/. A deleted blob's file may outlive a crash in tmp/, which NewDisk
 // clears. The --persist checkpoint calls it after releasing the gate and before
 // renaming the archive into place, so every blob the archive names is durable
-// before the archive is. It does not take the store's mutex. A memory store's
-// blobs do not outlive the process, so Sync does nothing there.
+// before the archive is.
+//
+// A blob whose flush failed is written again to a new file. Flushing the first
+// one again would prove nothing: once Linux has reported a failed write-back it
+// can take the lost pages for written, and the next fsync succeeds. When the
+// new file fails too, Sync fails, and the next one tries again.
+//
+// Sync takes the store's mutex only to put such a new file in place. A memory
+// store's blobs do not outlive the process, so Sync does nothing there.
 func (s *Store) Sync() error {
-	switch s.mode.(type) {
+	switch m := s.mode.(type) {
 	case memoryMode:
 		return nil
 	case diskMode:
+		m.flusher.syncing.Lock()
+		defer m.flusher.syncing.Unlock()
+		var errs []error
+		for ref := range m.flusher.await() {
+			if err := s.rewrite(ref); err != nil {
+				m.flusher.fail(ref)
+				errs = append(errs, fmt.Errorf("blob %s did not reach the disk: %w", ref, err))
+			}
+		}
+		if err := errors.Join(errs...); err != nil {
+			return fmt.Errorf("sync blobs in %q: %w; blobs stored since the last sync may not survive a crash", s.root.Name(), err)
+		}
 		if err := syncDir(s.root, blobDir); err != nil {
 			return fmt.Errorf("sync blob directory %q: %w; blobs stored since the last sync may not survive a crash", s.root.Name()+"/"+blobDir, err)
 		}
@@ -346,13 +384,19 @@ func (s *Store) Export(ref Ref) (io.ReadCloser, error) {
 }
 
 // Close removes a memory store's temporary directory and every blob in it.
-// A memory store is unusable afterwards. Closing a disk store does nothing:
-// its root's owner ends its use.
+// A memory store is unusable afterwards. Closing a disk store waits for its
+// background flushes, so its root's owner can close the root; blobs stored
+// since the last Sync are not durable.
 func (s *Store) Close() error {
 	switch m := s.mode.(type) {
 	case memoryMode:
 		return errors.Join(s.root.Close(), os.RemoveAll(m.dir))
 	case diskMode:
+		m.flusher.syncing.Lock()
+		defer m.flusher.syncing.Unlock()
+		for ref := range m.flusher.await() {
+			m.flusher.fail(ref)
+		}
 		return nil
 	}
 	return nil
@@ -460,7 +504,13 @@ func (s *Store) publish(b staged) error {
 		s.entries[b.ref] = &entry{refs: 1, size: b.size, place: inMemory(at)}
 		return nil
 	case stagedInFile:
-		return s.publishFile(b.ref, b.size, at.name)
+		switch m := s.mode.(type) {
+		case memoryMode:
+			_, err := s.publishFile(b.ref, b.size, at.name, func(Ref) {})
+			return err
+		case diskMode:
+			return s.publishFlushed(m.flusher, b.ref, b.size, at.name)
+		}
 	}
 	return nil
 }
@@ -479,9 +529,97 @@ func (s *Store) discard(b staged) error {
 	return nil
 }
 
-// writeTemp writes head then the rest of src to a new file under tmp/. A
-// disk store syncs the file before closing it, so the rename that publishes
-// it never makes a name for bytes that are not yet on disk.
+// publishFlushed is publishFile for a disk store. It leaves the file to the
+// background flusher. A large one it flushes first, and so it does when the
+// flusher does not admit the blob: a caller that stores blobs faster than the
+// background flushes them then waits for the disk, each for its own blob, so
+// callers in parallel share the file system's commits; and one that stores a
+// blob while the disk refuses them hears of it. Bytes already stored cost no
+// flush and wait for none.
+func (s *Store) publishFlushed(f *flusher, ref Ref, size int64, tmp string) error {
+	if s.addRef(ref) {
+		return s.discardDuplicate(ref, tmp)
+	}
+	if size > flushInPut || !f.admit() {
+		if err := s.flushPath(tmp); err != nil {
+			return errors.Join(fmt.Errorf("sync temporary blob file: %w", err), s.root.Remove(tmp))
+		}
+		_, err := s.publishFile(ref, size, tmp, func(Ref) {})
+		return err
+	}
+	created, err := s.publishFile(ref, size, tmp, f.add)
+	if !created {
+		f.cancel()
+	}
+	return err
+}
+
+// addRef adds a reference to a blob when it is stored, and reports whether
+// it is.
+func (s *Store) addRef(ref Ref) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.entries[ref]
+	if ok {
+		e.refs++
+	}
+	return ok
+}
+
+// flushBlob flushes a published blob's file. One deleted since has nothing to
+// keep.
+func (s *Store) flushBlob(ref Ref) error {
+	if err := s.flushPath(ref.path()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (s *Store) flushPath(name string) error {
+	f, err := s.root.Open(name)
+	if err != nil {
+		return err
+	}
+	return errors.Join(s.flush(f), f.Close())
+}
+
+// rewrite replaces the file of a blob whose flush failed with a flushed copy
+// of its bytes, once they are shown to be still the blob's. A blob deleted
+// since needs nothing.
+func (s *Store) rewrite(ref Ref) error {
+	src, err := s.root.Open(ref.path())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("open it to write it again: %w", err)
+	}
+	h := sha256.New()
+	tmp, _, err := s.writeTemp(nil, io.TeeReader(src, h))
+	if err := errors.Join(err, src.Close()); err != nil {
+		return fmt.Errorf("write it again: %w", err)
+	}
+	if got := refOf(h); got != ref {
+		return errors.Join(fmt.Errorf("its bytes were lost: they now hash to %s; delete what holds it and store it again", got), s.root.Remove(tmp))
+	}
+	if err := s.flushPath(tmp); err != nil {
+		return errors.Join(fmt.Errorf("sync the copy written again: %w", err), s.root.Remove(tmp))
+	}
+	replaced, err := func() (bool, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if _, ok := s.entries[ref]; !ok {
+			return false, nil
+		}
+		return true, s.root.Rename(tmp, ref.path())
+	}()
+	if err != nil || !replaced {
+		return errors.Join(err, s.root.Remove(tmp))
+	}
+	return nil
+}
+
+// writeTemp writes head then the rest of src to a new file under tmp/.
 func (s *Store) writeTemp(head [][]byte, src io.Reader) (name string, size int64, err error) {
 	name = tmpDir + "/" + rand.Text()
 	f, err := s.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -489,11 +627,6 @@ func (s *Store) writeTemp(head [][]byte, src io.Reader) (name string, size int64
 		return "", 0, fmt.Errorf("create temporary blob file: %w", err)
 	}
 	size, err = writeAll(f, head, src)
-	if _, durable := s.mode.(diskMode); durable && err == nil {
-		if serr := f.Sync(); serr != nil {
-			err = fmt.Errorf("sync temporary blob file: %w", serr)
-		}
-	}
 	if cerr := f.Close(); err == nil && cerr != nil {
 		err = fmt.Errorf("close temporary blob file: %w", cerr)
 	}
@@ -504,11 +637,13 @@ func (s *Store) writeTemp(head [][]byte, src io.Reader) (name string, size int64
 }
 
 // publishFile renames tmp into place with one reference, or adds one to the
-// stored blob and discards tmp when the bytes are already stored. The rename
-// is made durable by Sync, not here, so no sync runs under the mutex; a
-// discarded duplicate, which nothing else names, is deleted after unlocking.
-func (s *Store) publishFile(ref Ref, size int64, tmp string) error {
-	created, err := func() (bool, error) {
+// stored blob and discards tmp when the bytes are already stored. It reports
+// whether it created the entry, and calls published under the mutex when it
+// did, before anyone else can name the blob. The rename is made durable by
+// Sync, not here, so no sync runs under the mutex; a discarded duplicate,
+// which nothing else names, is deleted after unlocking.
+func (s *Store) publishFile(ref Ref, size int64, tmp string, published func(Ref)) (created bool, err error) {
+	created, err = func() (bool, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if e, ok := s.entries[ref]; ok {
@@ -519,17 +654,23 @@ func (s *Store) publishFile(ref Ref, size int64, tmp string) error {
 			return false, fmt.Errorf("publish blob %s: %w", ref, err)
 		}
 		s.entries[ref] = &entry{refs: 1, size: size, place: onDisk{}}
+		published(ref)
 		return true, nil
 	}()
 	switch {
 	case err != nil:
-		return errors.Join(err, s.root.Remove(tmp))
+		return false, errors.Join(err, s.root.Remove(tmp))
 	case created:
-		return nil
+		return true, nil
 	}
+	return false, s.discardDuplicate(ref, tmp)
+}
+
+// discardDuplicate deletes the file of bytes already stored, for which a
+// reference was added. When it cannot, the Put or Import fails, so it must
+// not keep that reference.
+func (s *Store) discardDuplicate(ref Ref, tmp string) error {
 	if err := s.root.Remove(tmp); err != nil {
-		// The Put or Import fails, so it must not keep the reference it
-		// added.
 		return errors.Join(fmt.Errorf("discard duplicate temporary blob for %s: %w", ref, err), s.Release(ref))
 	}
 	return nil
