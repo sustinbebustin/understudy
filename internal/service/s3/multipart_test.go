@@ -730,13 +730,17 @@ func TestSnapshotKeepsUploadParts(t *testing.T) {
 		if refs := blobs.Refs(); len(refs) != 0 {
 			h.Fatalf("blob store holds %v once the reset state's references are released, want nothing", refs)
 		}
-		if err := blobs.Import(h.Context(), archive); err != nil {
+		unpin, err := blobs.Import(h.Context(), archive)
+		if err != nil {
 			h.Fatal(err)
 		}
 		for _, hex := range named {
 			if err := blobs.Retain(parseRef(h, hex)); err != nil {
 				h.Fatal(err)
 			}
+		}
+		if err := unpin(); err != nil {
+			h.Fatal(err)
 		}
 		if err := blobs.Prune(); err != nil {
 			h.Fatal(err)
