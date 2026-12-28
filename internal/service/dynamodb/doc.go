@@ -33,11 +33,12 @@
 // UpdateTable answers and of each global secondary index, TableId,
 // TableClassSummary, SSEDescription, the timestamps, CREATING on
 // CreateTable, UPDATING on UpdateTable and DELETING on DeleteTable, less
-// the members AWS leaves out of each operation's answer. An
-// UpdateTable of only the members the shims own is answered with Local's
-// description instead of Local's "Nothing to update". The TTL sweep runs on
-// the emulator clock (ttl.go), and snapshot export, import and reset reach
-// Local table by table (snapshot.go, reset.go).
+// the on-demand maximums that are not set and the members AWS leaves out of
+// each operation's answer. An UpdateTable of only the members the shims own
+// is answered with Local's description instead of Local's "Nothing to
+// update". The TTL sweep runs on the emulator clock (ttl.go), and snapshot
+// export, import and reset reach Local table by table (snapshot.go,
+// reset.go).
 //
 // A client request is forwarded as its own bytes (FromClient), {} for an
 // empty body, so Local decodes exactly what the client sent (ADR 0014

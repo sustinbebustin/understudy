@@ -2,6 +2,7 @@ package dynamodb_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -143,6 +144,73 @@ func TestUnrecordedTablesSurviveSaveAndLoad(t *testing.T) {
 		}
 		if got := h.mustCall("DescribeTimeToLive", `{"TableName":"Kept"}`); path(got, "TimeToLiveDescription", "TimeToLiveStatus") != "DISABLED" {
 			h.Errorf("DescribeTimeToLive of the reloaded table = %v, want it adopted with TTL disabled", got)
+		}
+	})
+}
+
+// TestSnapshotsReplayOnlySetOnDemandMaximums: the CreateTable request a
+// section rebuilds its table with names no OnDemandThroughput that sets no
+// maximum, which Local describes for an index UpdateTable added. It keeps
+// the -1 beside a real maximum: Local refuses a CreateTable that names one
+// maximum only (dynamodb-local.md 6.1), and a load that failed there would
+// have deleted the table already. The descriptions after the load are the
+// ones before it.
+func TestSnapshotsReplayOnlySetOnDemandMaximums(t *testing.T) {
+	runStore(t, func(h *harness, _ *tableStore) {
+		const attributes = `"AttributeDefinitions":[{"AttributeName":"id","AttributeType":"S"},{"AttributeName":"owner","AttributeType":"S"}]`
+		h.mustCall("CreateTable", `{`+attributes+`,"TableName":"Jobs","BillingMode":"PAY_PER_REQUEST","KeySchema":[{"AttributeName":"id","KeyType":"HASH"}],`+
+			`"OnDemandThroughput":{"MaxReadRequestUnits":5,"MaxWriteRequestUnits":6}}`)
+		for name, maximums := range map[string]string{
+			"none":   "",
+			"writes": `,"OnDemandThroughput":{"MaxWriteRequestUnits":2}`,
+			"both":   `,"OnDemandThroughput":{"MaxReadRequestUnits":5,"MaxWriteRequestUnits":6}`,
+		} {
+			h.mustCall("UpdateTable", `{"TableName":"Jobs",`+attributes+`,"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"`+name+`",`+
+				`"KeySchema":[{"AttributeName":"owner","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}`+maximums+`}}]}`)
+		}
+		describe := func() (table any, indexes map[string]any) {
+			desc := path(h.mustCall("DescribeTable", `{"TableName":"Jobs"}`), "Table")
+			return path(desc, "OnDemandThroughput"), indexMaximums(desc)
+		}
+		tableBefore, indexesBefore := describe()
+
+		items, err := h.svc.ExportLate(h.Context())
+		if err != nil {
+			h.Fatal(err)
+		}
+		cells, err := h.svc.Export()
+		if err != nil {
+			h.Fatal(err)
+		}
+		if len(items) != 1 {
+			h.Fatalf("ExportLate = %d sections, want the one of Jobs", len(items))
+		}
+		line, _, _ := bytes.Cut(items[0].Data, []byte("\n"))
+		var create any
+		if err := json.Unmarshal(line, &create); err != nil {
+			h.Fatalf("the section's first line is not JSON: %v\n%s", err, line)
+		}
+		both := map[string]any{"MaxReadRequestUnits": 5.0, "MaxWriteRequestUnits": 6.0}
+		if got := path(create, "OnDemandThroughput"); !equalJSON(got, both) {
+			h.Errorf("the replayed CreateTable sets the table's OnDemandThroughput to %v, want %v", got, both)
+		}
+		want := map[string]any{"none": nil, "writes": map[string]any{"MaxReadRequestUnits": -1.0, "MaxWriteRequestUnits": 2.0}, "both": both}
+		if got := indexMaximums(create); !equalJSON(got, want) {
+			h.Errorf("the replayed CreateTable sets OnDemandThroughput by index to %v, want %v", got, want)
+		}
+
+		if err := h.svc.ResetLate(h.Context(), kernel.ResetScope{}); err != nil {
+			h.Fatal(err)
+		}
+		h.svc.Reset(kernel.ResetScope{})
+		if err := h.svc.ImportLate(h.Context(), items); err != nil {
+			h.Fatal(err)
+		}
+		if err := h.svc.Import(cells); err != nil {
+			h.Fatal(err)
+		}
+		if table, indexes := describe(); !equalJSON(table, tableBefore) || !equalJSON(indexes, indexesBefore) {
+			h.Errorf("OnDemandThroughput after the load = %v and by index %v, want %v and %v", table, indexes, tableBefore, indexesBefore)
 		}
 	})
 }

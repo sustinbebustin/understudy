@@ -226,11 +226,12 @@ func (s *Service) Resources(scope aws.Scope) []kernel.Resource {
 func (s *Service) Scopes() []aws.Scope { return s.cells.Keys(store.ScopeKeys()) }
 
 // Switches lists what understudy decides before forwarding
-// (iam-enforcement-surfaces.md 12.1, 12.8): the identity of a denial, and
-// the resources a read of a secondary index is authorized on. Every other
-// deviation is Local's, listed in coverage.
+// (iam-enforcement-surfaces.md 12.1, 12.8), the identity of a denial and the
+// resources a read of a secondary index is authorized on, and how it
+// describes an on-demand maximum that is not set (dynamodb-local.md 6.1).
+// Every other deviation is Local's, listed in coverage.
 func (s *Service) Switches() []fidelity.Entry {
 	denial := authz.RecordedSwitch("dynamodb.denial.type", "__type com.amazon.coral.service#AccessDeniedException, 400", "3.2", "IAM-ENF-04", authz.SessionUnreplayed,
 		s.kernel.Bindings().AuthorizedOps(dynamodbapi.Service()))
-	return append([]fidelity.Entry{denial}, indexResourceSwitches()...)
+	return append([]fidelity.Entry{denial, unsetOnDemandMaximum()}, indexResourceSwitches()...)
 }

@@ -23,10 +23,12 @@ type localRequest struct {
 	AttributeDefinitions   json.RawMessage
 	BillingMode            string
 	ProvisionedThroughput  *struct{ ReadCapacityUnits, WriteCapacityUnits int64 }
+	OnDemandThroughput     *onDemandMaximums
 	GlobalSecondaryIndexes []struct {
 		IndexName             string
 		KeySchema, Projection json.RawMessage
 		ProvisionedThroughput *struct{ ReadCapacityUnits, WriteCapacityUnits int64 }
+		OnDemandThroughput    *onDemandMaximums
 	}
 	Item                      item
 	Key                       item
@@ -38,6 +40,15 @@ type localRequest struct {
 	ExpressionAttributeNames  map[string]string
 	ExpressionAttributeValues item
 	RequestItems              map[string][]struct{ PutRequest *struct{ Item item } }
+}
+
+// onDemandMaximums is a request's OnDemandThroughput.
+type onDemandMaximums struct{ MaxReadRequestUnits, MaxWriteRequestUnits *int64 }
+
+// oneSided reports whether m names one of its members only, which a
+// CreateTable to Local may not (dynamodb-local.md 6.1).
+func (m *onDemandMaximums) oneSided() bool {
+	return m != nil && (m.MaxReadRequestUnits == nil) != (m.MaxWriteRequestUnits == nil)
 }
 
 // tableStore is a fake DynamoDB Local that keeps tables and items in one
@@ -80,6 +91,14 @@ func (s *tableStore) serve(op, body string) reply {
 	case "CreateTable":
 		if t != nil {
 			return localErr("com.amazonaws.dynamodb.v20120810#ResourceInUseException", "Cannot create preexisting table")
+		}
+		if in.OnDemandThroughput.oneSided() {
+			return localErr("com.amazon.coral.validate#ValidationException", "Table read and write throughput must be at least 1, and cannot be null")
+		}
+		for _, g := range in.GlobalSecondaryIndexes {
+			if g.OnDemandThroughput.oneSided() {
+				return localErr("com.amazon.coral.validate#ValidationException", "Global Secondary Index's read and write throughput must be at least 1, and cannot be null")
+			}
 		}
 		s.tables[in.TableName] = newFakeTable(in)
 		return ok(map[string]any{"TableDescription": s.tables[in.TableName].desc})
@@ -158,6 +177,11 @@ func newFakeTable(in localRequest) *fakeTable {
 	if in.ProvisionedThroughput != nil {
 		t.desc["ProvisionedThroughput"] = unchangedThroughput(in.ProvisionedThroughput.ReadCapacityUnits, in.ProvisionedThroughput.WriteCapacityUnits)
 	}
+	// Local describes a table's maximums only when both are set, and an
+	// index's as the CreateTable sent them (dynamodb-local.md 6.1).
+	if m := in.OnDemandThroughput; m != nil && *m.MaxReadRequestUnits > 0 && *m.MaxWriteRequestUnits > 0 {
+		t.desc["OnDemandThroughput"] = m
+	}
 	if len(in.GlobalSecondaryIndexes) > 0 {
 		indexes := make([]map[string]any, 0, len(in.GlobalSecondaryIndexes))
 		for _, g := range in.GlobalSecondaryIndexes {
@@ -168,6 +192,9 @@ func newFakeTable(in localRequest) *fakeTable {
 			}
 			if g.ProvisionedThroughput != nil {
 				index["ProvisionedThroughput"] = unchangedThroughput(g.ProvisionedThroughput.ReadCapacityUnits, g.ProvisionedThroughput.WriteCapacityUnits)
+			}
+			if g.OnDemandThroughput != nil {
+				index["OnDemandThroughput"] = g.OnDemandThroughput
 			}
 			indexes = append(indexes, index)
 		}
@@ -253,7 +280,9 @@ func (t *fakeTable) switchBilling(raw json.RawMessage) error {
 }
 
 // createIndexes adds the indexes an UpdateTable's
-// GlobalSecondaryIndexUpdates, raw, create; nil changes nothing.
+// GlobalSecondaryIndexUpdates, raw, create; nil changes nothing. On an
+// on-demand table Local describes each maximum the request left out as -1
+// (dynamodb-local.md 6.1).
 func (t *fakeTable) createIndexes(raw json.RawMessage) error {
 	if raw == nil {
 		return nil
@@ -262,6 +291,7 @@ func (t *fakeTable) createIndexes(raw json.RawMessage) error {
 		Create *struct {
 			IndexName             string
 			KeySchema, Projection json.RawMessage
+			OnDemandThroughput    onDemandMaximums
 		}
 	}
 	if err := json.Unmarshal(raw, &updates); err != nil {
@@ -279,11 +309,22 @@ func (t *fakeTable) createIndexes(raw json.RawMessage) error {
 		if u.Create == nil {
 			continue
 		}
-		indexes = append(indexes, map[string]any{
+		index := map[string]any{
 			"IndexName": u.Create.IndexName, "KeySchema": u.Create.KeySchema, "Projection": u.Create.Projection, "IndexStatus": "CREATING",
 			"IndexArn":  arn + "/index/" + u.Create.IndexName,
 			"ItemCount": 0, "IndexSizeBytes": 0,
-		})
+		}
+		if billing, onDemand := t.desc["BillingModeSummary"].(map[string]any); onDemand && billing["BillingMode"] == "PAY_PER_REQUEST" {
+			m := u.Create.OnDemandThroughput
+			if m.MaxReadRequestUnits == nil {
+				m.MaxReadRequestUnits = new(int64(-1))
+			}
+			if m.MaxWriteRequestUnits == nil {
+				m.MaxWriteRequestUnits = new(int64(-1))
+			}
+			index["OnDemandThroughput"] = m
+		}
+		indexes = append(indexes, index)
 	}
 	t.desc["GlobalSecondaryIndexes"] = indexes
 	return nil

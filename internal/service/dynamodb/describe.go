@@ -11,6 +11,8 @@ import (
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awserr"
 	"github.com/sustinbebustin/understudy/internal/clock"
+	"github.com/sustinbebustin/understudy/internal/evidence"
+	"github.com/sustinbebustin/understudy/internal/fidelity"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/protocol/smithy/document"
 	"github.com/sustinbebustin/understudy/internal/store"
@@ -28,11 +30,12 @@ const (
 // on, in the answers AWS gives one; TableId, TableClassSummary,
 // SSEDescription and the emulator clock's timestamps (creation, the switch
 // to PAY_PER_REQUEST, the table class update and each throughput increase
-// and decrease) when the shim records the table. It then leaves out what
-// AWS's answer to the operation leaves out (answerOf.shape).
+// and decrease) when the shim records the table. It leaves out the on-demand
+// maximums that are not set (maximumsPatched), and then what AWS's answer to
+// the operation leaves out (answerOf.shape).
 type shimmed struct {
 	// table is the shim's record; nil for a table Local holds that the shim
-	// never saw created, which gets WarmThroughput only.
+	// never saw created, which is given WarmThroughput only.
 	table *Table
 	// of is the operation answered, which sets the TableStatus and the
 	// members the answer carries.
@@ -198,6 +201,7 @@ func (d *shimmed) patch(desc document.Map) document.Map {
 		}
 		desc = setMember(desc, "WarmThroughput", warmDescription(warm, status))
 	}
+	desc = maximumsPatched(desc)
 	t := d.table
 	patchIndexes(desc, t, shape.indexStatus)
 	if d.seen != nil {
@@ -261,8 +265,9 @@ func lastOnDemandPatched(billing document.Map, b Billing) document.Map {
 // place. status replaces Local's IndexStatus; empty keeps it. Every index
 // gets the WarmThroughput Terraform waits on after it adds or changes an
 // index: the record's IndexWarm, or AWS's default, with the index's
-// IndexStatus. An index of a table the shim records (t not nil) also gets
-// the emulator clock's throughput instants.
+// IndexStatus, and keeps only the on-demand maximums that are set
+// (maximumsPatched). An index of a table the shim records (t not nil) also
+// gets the emulator clock's throughput instants.
 func patchIndexes(desc document.Map, t *Table, status dynamodbapi.IndexStatus) {
 	indexes, ok := member(desc, "GlobalSecondaryIndexes").(document.List)
 	if !ok {
@@ -292,6 +297,7 @@ func patchIndexes(desc document.Map, t *Table, status dynamodbapi.IndexStatus) {
 			}
 		}
 		index = setMember(index, "WarmThroughput", warmDescription(warm, indexStatus))
+		index = maximumsPatched(index)
 		if t != nil {
 			var p *Throughput
 			if have, ok := t.IndexThroughput[name]; ok {
@@ -301,6 +307,46 @@ func patchIndexes(desc document.Map, t *Table, status dynamodbapi.IndexStatus) {
 		}
 		indexes[i] = index
 	}
+}
+
+// noMaximum is how a request asks for no on-demand maximum, and how Local
+// describes one that is not set.
+const noMaximum = -1
+
+// maximumsPatched leaves out of desc, a table's or an index's, each maximum
+// of its OnDemandThroughput that is not set, and the whole member when none
+// is, as the Terraform provider's acceptance tests expect of AWS. Local
+// answers -1 for each one an index lacks when UpdateTable added it or
+// CreateTable was sent -1, and Terraform plans a change to an index that
+// reads back so (dynamodb-local.md 6.1; switch
+// dynamodb.on-demand-throughput.unset).
+func maximumsPatched(desc document.Map) document.Map {
+	maximums, ok := member(desc, "OnDemandThroughput").(document.Map)
+	if !ok {
+		return desc
+	}
+	unset := document.Number(strconv.Itoa(noMaximum))
+	maximums = slices.DeleteFunc(maximums, func(e document.Entry) bool { return e.Value == unset })
+	if len(maximums) == 0 {
+		return removeMember(desc, "OnDemandThroughput")
+	}
+	return setMember(desc, "OnDemandThroughput", maximums)
+}
+
+// unsetOnDemandMaximum is switch dynamodb.on-demand-throughput.unset: how a
+// description shows an on-demand maximum that is not set (maximumsPatched).
+// No recording shows it (dynamodb-local.md 6.1).
+func unsetOnDemandMaximum() fidelity.Entry {
+	return fidelity.Switch[string]{
+		Name:   "dynamodb.on-demand-throughput.unset",
+		Value:  "left-out",
+		Label:  evidence.Inferred,
+		Ref:    "docs/research/dynamodb-local.md#61-on-demand-maximum-throughput",
+		Record: "DDB-ODT-01",
+		Ops:    []string{"dynamodb.CreateTable", "dynamodb.DeleteTable", "dynamodb.DescribeTable", "dynamodb.UpdateTable"},
+		Settles: fidelity.NoScenario{Reason: "unrecorded: DDB-ODT-01 waits in the recording queue (dynamodb-local.md 6.1); " +
+			"the Terraform provider's acceptance tests expect an index without a maximum to read back without the member"},
+	}.Entry()
 }
 
 // throughputPatched replaces the wall-clock LastIncreaseDateTime and

@@ -134,7 +134,7 @@ func recreate(d *dynamodbapi.TableDescription) *dynamodbapi.CreateTableInput {
 		AttributeDefinitions:      d.AttributeDefinitions,
 		KeySchema:                 d.KeySchema,
 		DeletionProtectionEnabled: d.DeletionProtectionEnabled,
-		OnDemandThroughput:        d.OnDemandThroughput,
+		OnDemandThroughput:        replayedMaximums(d.OnDemandThroughput),
 	}
 	if d.TableName != nil {
 		in.TableName = *d.TableName
@@ -159,7 +159,7 @@ func recreate(d *dynamodbapi.TableDescription) *dynamodbapi.CreateTableInput {
 	for _, x := range d.GlobalSecondaryIndexes {
 		g := dynamodbapi.GlobalSecondaryIndex{
 			IndexName: smithy.Deref(x.IndexName), KeySchema: x.KeySchema, Projection: derefProjection(x.Projection),
-			OnDemandThroughput: x.OnDemandThroughput,
+			OnDemandThroughput: replayedMaximums(x.OnDemandThroughput),
 		}
 		if provisioned {
 			g.ProvisionedThroughput = throughput(x.ProvisionedThroughput)
@@ -167,6 +167,18 @@ func recreate(d *dynamodbapi.TableDescription) *dynamodbapi.CreateTableInput {
 		in.GlobalSecondaryIndexes = append(in.GlobalSecondaryIndexes, g)
 	}
 	return in
+}
+
+// replayedMaximums is the on-demand throughput Local describes, as a
+// CreateTable to Local sets it: nil when it sets no maximum. A noMaximum
+// beside a real maximum stays, since Local refuses a CreateTable that names
+// one of the two alone (dynamodb-local.md 6.1).
+func replayedMaximums(d *dynamodbapi.OnDemandThroughput) *dynamodbapi.OnDemandThroughput {
+	unset := func(units *int64) bool { return units == nil || *units == noMaximum }
+	if d == nil || unset(d.MaxReadRequestUnits) && unset(d.MaxWriteRequestUnits) {
+		return nil
+	}
+	return d
 }
 
 // throughput is the provisioned throughput a description reports, as a
