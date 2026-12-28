@@ -764,6 +764,67 @@ func TestDrainByFunctionSparesOthers(t *testing.T) {
 	}
 }
 
+func TestDrainByFunctionVersionSparesOtherVersions(t *testing.T) {
+	h := newHarness(t, pool.Options{}, pooltest.Echo)
+	published := fnSpec("f", 1)
+	published.Function.Version = "1"
+	one := acquire(t, h.pool, published)
+	latest := acquire(t, h.pool, fnSpec("f", 1))
+	h.invoke(t, one, "x")
+	h.invoke(t, latest, "x")
+	if err := h.pool.Drain(context.Background(), pool.FunctionVersion{ARN: published.Function.ARN(), Version: "1"}, pool.Deleted); err != nil {
+		t.Fatal(err)
+	}
+	if !isGone(one.State()) {
+		t.Errorf("drained version's environment = %#v, want Gone", one.State())
+	}
+	if _, ok := latest.State().(pool.Idle); !ok {
+		t.Errorf("$LATEST's environment = %#v, want Idle", latest.State())
+	}
+}
+
+// The pool announces that it ends a running container before its Runtime
+// API closes, once; a container that stopped by itself is not announced.
+func TestBeforeStopRunsBeforeTheListenerCloses(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// payload is the invocation's, end what ends the environment then.
+		payload string
+		end     func(h *harness) error
+		want    int
+	}{
+		{"drained", "x", func(h *harness) error { return h.pool.Drain(context.Background(), pool.All{}, pool.Reset) }, 1},
+		{"idle too long", "x", func(h *harness) error {
+			h.wall.advance(pool.DefaultIdleTimeout)
+			return h.pool.Reap(context.Background())
+		}, 1},
+		{"timed out", "timeout", func(*harness) error { return nil }, 1},
+		{"exited", "exit", func(*harness) error { return nil }, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, pool.Options{}, outcomeHandler)
+			e := acquire(t, h.pool, fnSpec("f", 1))
+			calls := 0
+			e.BeforeStop(func() {
+				calls++
+				if h.runtime.Endpoints()[0].Closed() {
+					t.Error("the listener closed before the announcement")
+				}
+				if len(h.launcher.Live()) != 1 {
+					t.Error("the container was removed before the announcement")
+				}
+			})
+			h.invoke(t, e, tc.payload)
+			if err := tc.end(h); err != nil {
+				t.Fatal(err)
+			}
+			if calls != tc.want || !isGone(e.State()) {
+				t.Errorf("announced %d times and %#v, want %d and Gone", calls, e.State(), tc.want)
+			}
+		})
+	}
+}
+
 func TestReleaseWithoutAnOutcome(t *testing.T) {
 	h := newHarness(t, pool.Options{}, pooltest.Echo)
 	reserved := acquire(t, h.pool, fnSpec("f", 1))

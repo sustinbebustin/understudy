@@ -97,6 +97,19 @@ type dockerStack struct {
 	// top is the detected topology the launcher and the runtime API
 	// were built for.
 	top topology.Topology
+	// client and owner find the containers the stack started.
+	client *docker.Client
+	owner  string
+}
+
+// containers lists the function containers of the stack that exist.
+func (s *dockerStack) containers(t *testing.T) []docker.ContainerSummary {
+	t.Helper()
+	list, err := s.client.ContainerList(t.Context(), map[string]string{docker.LabelOwner: s.owner, docker.LabelTest: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return list
 }
 
 func randomID(t *testing.T) string {
@@ -230,7 +243,7 @@ func newDockerStack(t *testing.T, extra ...stackServices) *dockerStack {
 	return &dockerStack{
 		k: k, clock: clk, x: x, logs: logs,
 		scope: aws.Scope{Partition: aws.PartitionAWS(), Account: aws.DefaultAccount(), Region: aws.DefaultRegion()},
-		top:   top,
+		top:   top, client: client, owner: owner,
 	}
 }
 
@@ -410,6 +423,48 @@ func TestDockerLogsArriveWithTheSynthesizedLinesInOrder(t *testing.T) {
 	}
 	if want := []string{"INIT_START", "START", "output", "END", "REPORT"}; strings.Join(kinds, " ") != strings.Join(want, " ") {
 		t.Errorf("log lines %q, want %v in order", got, want)
+	}
+}
+
+// A real runtime waiting in GET /next prints a traceback when its Runtime
+// API goes away; its function's log group must not hold it, while what the
+// function printed after its last invocation arrives.
+func TestDockerARetiredEnvironmentLogsNothingOfItsRuntime(t *testing.T) {
+	s := newDockerStack(t)
+	s.create(t, "py", "python3.13", "app.handler", 10, map[string]string{"app.py": `import threading
+
+
+def handler(event, context):
+    threading.Timer(0.3, lambda: print("background work", flush=True)).start()
+    print("in the handler")
+    return 1
+`})
+	s.invoke(t, "py", `{}`)
+	time.Sleep(time.Second)
+	mustDispatch(t, s, lambdaapi.OpUpdateFunctionConfiguration, &lambdaapi.UpdateFunctionConfigurationInput{FunctionName: "py", Timeout: new(int32(9))})
+	s.invoke(t, "py", `{}`)
+	mustDispatch(t, s, lambdaapi.OpDeleteFunction, &lambdaapi.DeleteFunctionInput{FunctionName: "py"})
+	if left := s.containers(t); len(left) != 0 {
+		t.Errorf("%d containers run after DeleteFunction, want none", len(left))
+	}
+	// A dying runtime's output takes a moment to arrive: give it one, so an
+	// absence means something.
+	time.Sleep(time.Second)
+	if _, err := s.k.Settle(t.Context(), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	background := 0
+	for _, m := range s.logs.messages() {
+		switch {
+		case m == "background work\n":
+			background++
+		case m == "in the handler\n":
+		case !strings.HasPrefix(m, "INIT_START ") && !strings.HasPrefix(m, "START ") && !strings.HasPrefix(m, "END ") && !strings.HasPrefix(m, "REPORT "):
+			t.Errorf("the log group holds %q, which neither the function nor Lambda wrote", m)
+		}
+	}
+	if background == 0 {
+		t.Error("the line printed after the first invocation was lost")
 	}
 }
 

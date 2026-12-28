@@ -512,9 +512,20 @@ func (p *Pool) retireLogged(ctx context.Context, envs []*Env) {
 
 // retire closes each environment's listener, then removes its container,
 // so a late request from the runtime finds nothing (ARCHITECTURE.md 14.2).
+// The runtime of a container still running fails on that request, so the
+// environment's BeforeStop function runs first.
 func (p *Pool) retire(ctx context.Context, envs []*Env) error {
 	errs := make([]error, 0, len(envs))
 	for _, e := range envs {
+		p.mu.Lock()
+		announce := e.beforeStop
+		if faulted, ok := e.state.(Faulted); ok && containerStopped(faulted.Cause) {
+			announce = nil
+		}
+		p.mu.Unlock()
+		if announce != nil {
+			announce()
+		}
 		var err error
 		if e.endpoint != nil {
 			err = errors.Join(e.endpoint.Close(), p.remove(ctx, e.container.ID))
@@ -553,6 +564,8 @@ func selects(sel Selector, key Key) bool {
 		return s == key
 	case Function:
 		return s.ARN == key.Function
+	case FunctionVersion:
+		return s.ARN == key.Function && s.Version == key.Version
 	case All:
 		return true
 	}

@@ -15,8 +15,11 @@
 // measured on monotonic wall time, never on the emulator clock. A newer
 // generation of a function drains its older idle environments at once and
 // its busy ones on release. Removal closes the listener before deleting
-// the container (ARCHITECTURE.md 14.2). Run consumes the launcher's exit
-// stream, so a crashed container fails its invocation and leaves the pool.
+// the container (ARCHITECTURE.md 14.2), and announces the end of a container
+// still running before either (Env.BeforeStop), so the service tells the
+// function's output from its runtime losing the listener. Run consumes the
+// launcher's exit stream, so a crashed container fails its invocation and
+// leaves the pool.
 //
 // Decisions the architecture leaves open:
 //
@@ -26,7 +29,8 @@
 //   - Fault causes are named InitFailed, Crashed, OutOfMemory, TimedOut and
 //     WrongArchitecture: values, not error types, so none takes the *Error
 //     suffix error types carry. Drain reasons add Abandoned, for an
-//     environment whose leaseholder gave up mid-invocation.
+//     environment whose leaseholder gave up mid-invocation, and Deleted,
+//     for one whose function or version was deleted.
 //   - Acquire takes the Spec and derives the Key itself (NewKey), so a key
 //     can never disagree with the spec it starts. The key hashes every
 //     Spec field, credentials included, and the Lambda service gives each

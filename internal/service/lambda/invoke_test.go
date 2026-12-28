@@ -66,6 +66,8 @@ type execConfig struct {
 	svc  lambda.Options
 	pool *pool.Options
 	exec lambda.ExecutionOptions
+	// bindLogs binds CloudWatch Logs; the harness's logSink by default.
+	bindLogs func(k *kerneltest.K)
 }
 
 // execOptions adjusts the harness's execConfig.
@@ -184,6 +186,8 @@ func withExec(k *kerneltest.K, handler pooltest.Handler, link *linkTo, fn func(h
 		svc:  lambda.Options{Images: h.images},
 		pool: &pool.Options{Launcher: h.launcher, Runtime: h.runtime, Clock: k.Clock},
 		exec: lambda.ExecutionOptions{Docker: dockerEndpoint, Images: h.images, Code: code, Logs: h.output},
+
+		bindLogs: func(k *kerneltest.K) { h.logs.stub(k.Kernel) },
 	}
 	for _, opt := range opts {
 		opt(&cfg)
@@ -210,7 +214,7 @@ func withExec(k *kerneltest.K, handler pooltest.Handler, link *linkTo, fn func(h
 		link.set(h.x)
 	}
 	h.roles.stub(k.Kernel)
-	h.logs.stub(k.Kernel)
+	cfg.bindLogs(k)
 	defer func() {
 		if err := h.x.Close(context.Background()); err != nil {
 			k.Errorf("Close: %v", err)
@@ -379,6 +383,16 @@ func (f *fakeOutput) End() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for id, ch := range f.lines {
+		delete(f.lines, id)
+		close(ch)
+	}
+}
+
+// EndOf stops one container's output, as removing it does.
+func (f *fakeOutput) EndOf(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if ch, ok := f.lines[id]; ok {
 		delete(f.lines, id)
 		close(ch)
 	}

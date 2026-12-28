@@ -12,6 +12,7 @@ import hashlib
 import http.client
 import json
 import re
+import time
 import urllib.parse
 from collections.abc import Callable
 from typing import Any
@@ -458,6 +459,42 @@ def test_the_log_group_appears_with_the_first_invocation(lambda_: Any, logs: Any
     assert logs.describe_log_groups(logGroupNamePrefix=f"/aws/lambda/{name}")["logGroups"] == []
     invoke_json(lambda_, name, {})
     assert [g["logGroupName"] for g in logs.describe_log_groups(logGroupNamePrefix=f"/aws/lambda/{name}")["logGroups"]] == [f"/aws/lambda/{name}"]
+
+
+def test_a_replaced_environment_logs_nothing_of_its_runtime(
+    lambda_: Any, logs: Any, admin: Admin, make_function: Callable[..., dict[str, Any]]
+) -> None:
+    """Lambda freezes an idle environment and ends it with SIGKILL
+    (docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html), so the
+    log group holds what the function and Lambda wrote and no error of the runtime."""
+    name = make_function()["FunctionName"]
+    invoke_json(lambda_, name, {})
+    lambda_.update_function_configuration(FunctionName=name, Timeout=9)
+    lambda_.get_waiter("function_updated_v2").wait(FunctionName=name, WaiterConfig={"Delay": 1, "MaxAttempts": 60})
+    invoke_json(lambda_, name, {})
+    # Whatever the replaced runtime printed needs a moment to arrive.
+    time.sleep(2)
+    admin.settle()
+    events = logs.filter_log_events(logGroupName=f"/aws/lambda/{name}")["events"]
+    messages = [e["message"] for e in events]
+    assert sum(m.startswith("REPORT ") for m in messages) == 2
+    ours = ("INIT_START ", "START ", "END ", "REPORT ", "conformance-marker ")
+    assert [m for m in messages if not m.startswith(ours)] == []
+
+
+def test_the_log_group_of_a_deleted_function_stays_deleted(
+    lambda_: Any, logs: Any, admin: Admin, make_function: Callable[..., dict[str, Any]]
+) -> None:
+    name = make_function()["FunctionName"]
+    group = f"/aws/lambda/{name}"
+    invoke_json(lambda_, name, {})
+    admin.settle()
+    lambda_.delete_function(FunctionName=name)
+    logs.delete_log_group(logGroupName=group)
+    time.sleep(2)
+    admin.settle()
+    assert logs.describe_log_groups(logGroupNamePrefix=group)["logGroups"] == []
+    logs.create_log_group(logGroupName=group)
 
 
 def test_sdk_calls_inside_a_function_reach_understudy(

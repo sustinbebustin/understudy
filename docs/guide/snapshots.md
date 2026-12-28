@@ -126,6 +126,8 @@ aws sqs get-queue-attributes --queue-url http://127.0.0.1:4566/000000000000/work
 }
 ```
 
+A Lambda invocation still running when the reset arrives finishes first, and its log lines go with the state it ran in: `/aws/lambda/<function>` does not come back. `understudy reset --service lambda` keeps the log groups, those lines included.
+
 Two limits. A delivery to a queue, topic, event bus, bucket or state machine either took effect before the reset, and was dropped with the rest of the state, or does not happen; one a latency [fault rule](faults.md) is still holding does not happen. But work a delivery has already started outside understudy's state is not recalled: an HTTP POST to an `http` or `https` subscription that is on the wire when the reset arrives still reaches its endpoint, and nothing is retried or dead-lettered for it. And `--service` resets only the services named: `understudy reset --service sqs` leaves the deliveries pending into SQS, which are then attempted against the queues that exist when they fall due. Name `outbox` as well, `understudy reset --service sqs --service outbox`, to drop them. `understudy resources --service outbox` lists what is pending.
 
 A snapshot load replaces state the same way: the deliveries pending before the load are not attempted after it, and those the archive holds are.

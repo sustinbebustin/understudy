@@ -8,6 +8,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
@@ -78,10 +79,15 @@ type logStream struct {
 	name  string
 	role  aws.ARN
 	clock *clock.Clock
+	// logs is the delivery into the state the environment started in.
+	logs *scopeLogs
 
 	mu           sync.Mutex
 	pending      []string
 	pendingBytes int
+	// muted is set once understudy ends the environment: its output is no
+	// longer the function's.
+	muted bool
 	// current is the call the open invocation's output is written on
 	// behalf of, from its begin until it ends; nil between invocations.
 	current *onBehalf
@@ -104,6 +110,11 @@ type logBatch struct {
 	parent   *onBehalf
 	at       clock.Instant
 	messages []string
+	// between marks a batch cut outside an invocation. It is written only
+	// to a log stream that exists: AWS freezes an environment between
+	// invocations, so only an invocation creates the group, or creates it
+	// again after a client deleted it.
+	between bool
 }
 
 // onBehalf is the call an invocation's log lines are written on behalf
@@ -129,7 +140,8 @@ func (o *onBehalf) invoking() (done func()) {
 
 // openStream creates the log stream of a newly started environment, under
 // the name the pool gave its container as AWS_LAMBDA_LOG_STREAM_NAME, and
-// follows the container's output into it.
+// follows the container's output into it until the pool ends the
+// environment. The caller holds env's lease.
 func (x *Execution) openStream(env *pool.Env, t *target, group string) *logStream {
 	s := &logStream{
 		scope: t.ref.scope,
@@ -137,7 +149,13 @@ func (x *Execution) openStream(env *pool.Env, t *target, group string) *logStrea
 		name:  env.LogStream(),
 		role:  t.role,
 		clock: x.k.Clock(),
+		logs:  x.logs.of(t.ref.scope),
 	}
+	env.BeforeStop(func() {
+		if s.mute() {
+			x.startDelivery(s)
+		}
+	})
 	if x.logSrc == nil {
 		return s
 	}
@@ -187,10 +205,14 @@ func lineMessage(text string) string {
 // add appends a line of output. Output that reaches a PutLogEvents
 // request's size is cut on its own: during an invocation on its behalf,
 // between invocations on behalf of the last one, so a function printing
-// in a loop never makes understudy hold more than a request's worth.
+// in a loop never makes understudy hold more than a request's worth. A
+// muted stream drops it.
 func (s *logStream) add(message string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.muted {
+		return false
+	}
 	s.pending = append(s.pending, message)
 	s.pendingBytes += len(message) + logEventOverhead
 	if s.current != nil {
@@ -203,18 +225,36 @@ func (s *logStream) add(message string) bool {
 	if on == nil || s.pendingBytes < maxLogBatchBytes {
 		return false
 	}
-	return s.queueLocked(on, s.takeLocked())
+	return s.queueLocked(logBatch{parent: on, messages: s.takeLocked(), between: s.current == nil})
+}
+
+// mute drops the output that arrives from now on, once understudy begins
+// to end the environment: its idle runtime then loses its Runtime API and
+// prints that it did, which on AWS, where it is frozen and then killed, it
+// never does (lambda-api.md 9.7). What an invocation printed has arrived by
+// its settle barrier; what the container printed since is cut here.
+func (s *logStream) mute() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.muted = true
+	return s.cutRestLocked()
 }
 
 // close cuts what the container printed after the last invocation, once
-// its output ended; an invocation still open cuts it itself.
+// its output ended.
 func (s *logStream) close() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.cutRestLocked()
+}
+
+// cutRestLocked cuts what the container printed after the last invocation;
+// an invocation still open cuts it itself. Callers hold s.mu.
+func (s *logStream) cutRestLocked() bool {
 	if s.current != nil || s.last == nil {
 		return false
 	}
-	return s.queueLocked(s.last, s.takeLocked())
+	return s.queueLocked(logBatch{parent: s.last, messages: s.takeLocked(), between: true})
 }
 
 // begin opens an invocation written on behalf of parent: INIT_START on a
@@ -244,7 +284,7 @@ func (s *logStream) end(end, report string) (tail []byte, deliver bool) {
 	s.keepTailLocked(report)
 	tail, parent := s.tail, s.current
 	s.current, s.tail = nil, nil
-	return tail, s.queueLocked(parent, s.takeLocked())
+	return tail, s.queueLocked(logBatch{parent: parent, messages: s.takeLocked()})
 }
 
 // cut closes the open invocation, which ended without a result, and cuts
@@ -254,7 +294,7 @@ func (s *logStream) cut() bool {
 	defer s.mu.Unlock()
 	parent := s.current
 	s.current, s.tail = nil, nil
-	return s.queueLocked(parent, s.takeLocked())
+	return s.queueLocked(logBatch{parent: parent, messages: s.takeLocked()})
 }
 
 // keepTailLocked adds message to the open invocation's tail, keeping its
@@ -277,15 +317,16 @@ func (s *logStream) takeLocked() []string {
 	return batch
 }
 
-// queueLocked queues messages as a batch stamped with the emulator time
-// now, and reports whether no delivery runs to write it. Callers hold
+// queueLocked queues b, stamped with the emulator time now, unless it is
+// empty, and reports whether no delivery runs to write it. Callers hold
 // s.mu.
-func (s *logStream) queueLocked(parent *onBehalf, messages []string) bool {
-	if len(messages) == 0 {
+func (s *logStream) queueLocked(b logBatch) bool {
+	if len(b.messages) == 0 {
 		return false
 	}
-	s.last = parent
-	s.queue = append(s.queue, logBatch{parent: parent, at: s.clock.Now(), messages: messages})
+	b.at = s.clock.Now()
+	s.last = b.parent
+	s.queue = append(s.queue, b)
 	if s.delivering {
 		return false
 	}
@@ -310,7 +351,9 @@ func (x *Execution) settleLogs() {
 // startDelivery writes the stream's queued batches in order, as tracked
 // work, until the queue is empty.
 func (x *Execution) startDelivery(s *logStream) {
+	s.logs.begin()
 	x.k.Go(kernel.DeliveryAttempt, func(ctx context.Context) {
+		defer s.logs.end()
 		for {
 			s.mu.Lock()
 			if len(s.queue) == 0 {
@@ -327,16 +370,24 @@ func (x *Execution) startDelivery(s *logStream) {
 }
 
 // write puts a batch's messages in requests within PutLogEvents' limits.
-// A stream or group deleted since it was created is created again once.
+// A stream or group deleted since it was created is created again once for
+// an invocation's batch, and never for one cut between invocations. Nothing
+// is written once a reset or load replaced the state s delivers into.
 func (x *Execution) write(ctx context.Context, s *logStream, b logBatch) {
 	for _, events := range logRequests(b.messages, b.at.Wire().UnixMilli()) {
+		if s.logs.replaced.Load() || (b.between && !s.ready) {
+			return
+		}
 		err := x.put(ctx, s, b.parent, events)
 		if err != nil && err.ID.Shape == logsapi.IdentityResourceNotFoundException().Shape {
 			s.ready = false
-			x.groups.forget(s.scope, s.group)
+			s.logs.forget(s.group)
+			if b.between {
+				return
+			}
 			err = x.put(ctx, s, b.parent, events)
 		}
-		if err != nil {
+		if err != nil && !s.logs.replaced.Load() {
 			x.k.Log().LogAttrs(ctx, slog.LevelWarn, "delivering Lambda function logs to CloudWatch Logs failed; these lines are lost",
 				slog.String("log_group", s.group), slog.String("log_stream", s.name), slog.Int("events", len(events)),
 				slog.String("error", err.ID.Shape.Name()+": "+err.Message))
@@ -350,13 +401,13 @@ func (x *Execution) put(ctx context.Context, s *logStream, on *onBehalf, events 
 	done := on.invoking()
 	defer done()
 	parent := on.call
-	target := kernel.Target{Scope: s.scope, As: kernel.AsExecutionRole{Role: s.role}, Via: ref.LambdaLogs}
+	target := kernel.Target{Scope: s.scope, As: kernel.AsExecutionRole{Role: s.role}, Via: ref.LambdaLogs, Withdrawn: s.logs.replaced.Load}
 	if !s.ready {
-		if !x.groups.known(s.scope, s.group) {
+		if !s.logs.known(s.group) {
 			if _, err := kernel.Invoke(ctx, x.k, parent, logsapi.OpCreateLogGroup, target, &logsapi.CreateLogGroupInput{LogGroupName: s.group}); err != nil && !alreadyExists(err) {
 				return err
 			}
-			x.groups.add(s.scope, s.group)
+			s.logs.add(s.group)
 		}
 		if _, err := kernel.Invoke(ctx, x.k, parent, logsapi.OpCreateLogStream, target, &logsapi.CreateLogStreamInput{LogGroupName: s.group, LogStreamName: s.name}); err != nil && !alreadyExists(err) {
 			return err
@@ -367,37 +418,130 @@ func (x *Execution) put(ctx context.Context, s *logStream, on *onBehalf, events 
 	return err
 }
 
-// logGroups are the log groups delivery created or found, so a cold start
-// creates only its stream.
-type logGroups struct {
+// logDrainWait bounds how long a drain waits for the log batches of the
+// invocations that ended to be written, which takes milliseconds unless a
+// latency fault rule holds the CloudWatch Logs calls.
+const logDrainWait = time.Second
+
+// logScopes holds the log delivery of each scope into its current state.
+type logScopes struct {
 	mu sync.Mutex
-	m  map[groupKey]bool
+	m  map[aws.Scope]*scopeLogs
 }
 
-type groupKey struct {
-	scope aws.Scope
-	name  string
-}
-
-func (g *logGroups) known(scope aws.Scope, name string) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.m[groupKey{scope, name}]
-}
-
-func (g *logGroups) add(scope aws.Scope, name string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.m == nil {
-		g.m = map[groupKey]bool{}
+// of returns the delivery into scope's current state.
+func (l *logScopes) of(scope aws.Scope) *scopeLogs {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s, ok := l.m[scope]
+	if !ok {
+		s = &scopeLogs{groups: map[string]bool{}}
+		if l.m == nil {
+			l.m = map[aws.Scope]*scopeLogs{}
+		}
+		l.m[scope] = s
 	}
-	g.m[groupKey{scope, name}] = true
+	return s
 }
 
-func (g *logGroups) forget(scope aws.Scope, name string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	delete(g.m, groupKey{scope, name})
+// finish ends the delivery into the state of the scopes rs covers, before a
+// reset or snapshot load replaces it: it waits until what is queued is
+// written, while ctx lasts and logDrainWait at most, and withdraws the
+// rest, reporting whether all of it was written. The caller has ended every
+// environment of those scopes and lets none start until the state is
+// replaced; a stream opened then delivers into the new one.
+func (l *logScopes) finish(ctx context.Context, rs kernel.ResetScope) (written bool) {
+	ctx, cancel := context.WithTimeout(ctx, logDrainWait)
+	defer cancel()
+	l.mu.Lock()
+	ending := map[aws.Scope]*scopeLogs{}
+	for scope, s := range l.m {
+		if rs.Covers(scope) {
+			ending[scope] = s
+		}
+	}
+	l.mu.Unlock()
+	written = true
+	for scope, s := range ending {
+		written = s.wait(ctx) && written
+		s.replaced.Store(true)
+		l.mu.Lock()
+		delete(l.m, scope)
+		l.mu.Unlock()
+	}
+	return written
+}
+
+// scopeLogs is the log delivery into one state of a scope, from its first
+// environment until a reset or snapshot load replaces the state.
+type scopeLogs struct {
+	// replaced is set before the state is replaced. Every call delivery
+	// makes asks it as its Target.Withdrawn, under the gate, so none
+	// writes into the state that follows.
+	replaced atomic.Bool
+
+	mu sync.Mutex
+	// groups are the log groups delivery created or found, so a cold start
+	// creates only its stream.
+	groups map[string]bool
+	// delivering counts the streams being written; idle closes when it
+	// falls to zero.
+	delivering int
+	idle       chan struct{}
+}
+
+func (l *scopeLogs) known(group string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.groups[group]
+}
+
+func (l *scopeLogs) add(group string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.groups[group] = true
+}
+
+func (l *scopeLogs) forget(group string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.groups, group)
+}
+
+// begin counts one more stream being written, until end.
+func (l *scopeLogs) begin() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.delivering == 0 {
+		l.idle = make(chan struct{})
+	}
+	l.delivering++
+}
+
+func (l *scopeLogs) end() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.delivering--
+	if l.delivering == 0 {
+		close(l.idle)
+	}
+}
+
+// wait returns true once no stream is being written, false if ctx ends
+// first.
+func (l *scopeLogs) wait(ctx context.Context) bool {
+	l.mu.Lock()
+	idle, busy := l.idle, l.delivering > 0
+	l.mu.Unlock()
+	if !busy {
+		return true
+	}
+	select {
+	case <-idle:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 func alreadyExists(err *awserr.Error) bool {

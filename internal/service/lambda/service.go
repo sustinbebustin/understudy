@@ -1,6 +1,7 @@
 package lambda
 
 import (
+	"context"
 	"maps"
 	"slices"
 	"time"
@@ -56,6 +57,10 @@ type Service struct {
 	// stored as code and ends the bindings no version names; set by
 	// NewExecution, nil without one.
 	codeChanged func(aws.Scope)
+	// functionDeleted follows a committed DeleteFunction of the function,
+	// or of the version its reference is qualified by, so the Execution
+	// ends its environments; set by NewExecution, nil without one.
+	functionDeleted func(context.Context, functionRef)
 }
 
 // The service is the snapshot and reset view of its state.
