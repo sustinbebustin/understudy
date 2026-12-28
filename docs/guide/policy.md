@@ -250,6 +250,23 @@ understudy journal --kind delivery
 8      2026-10-27T01:22:00.236664666Z  delivery       000000000000/us-east-1 sns-to-sqs orders -> orders attempt 1 dropped: no dead-letter queue is set and the target refused it with a client-side error, which is not retried: com.amazon.coral.service#AccessDenied: User: sns.amazonaws.com is not authorized to perform: sqs:SendMessage because no resource-based policy allows the sqs:SendMessage action
 ```
 
+A CloudWatch alarm publishes to its topic as `cloudwatch.amazonaws.com`, with `aws:SourceArn` the alarm and both `aws:SourceAccount` and `aws:SourceOwner` the alarm's account. A topic that still has the policy `CreateTopic` gave it, whose one statement is conditioned on `AWS:SourceOwner`, therefore takes its own account's alarms with no statement added, as on AWS, and refuses another account's. That CloudWatch sends `aws:SourceOwner` is inferred ([differences](differences.md#cloudwatch-and-cloudwatch-logs)). S3 and EventBridge send no `aws:SourceOwner`, so the same topic refuses a bucket's notification or a rule's event until its policy names `s3.amazonaws.com` or `events.amazonaws.com`. With an alarm and a rule on one new topic, under `enforce`:
+
+```sh
+aws sns create-topic --name alerts
+aws cloudwatch put-metric-alarm --alarm-name cpu --namespace App --metric-name Load --statistic Maximum --period 60 --evaluation-periods 1 --threshold 3 --comparison-operator GreaterThanThreshold --alarm-actions arn:aws:sns:us-east-1:000000000000:alerts
+aws cloudwatch set-alarm-state --alarm-name cpu --state-value ALARM --state-reason test
+aws events put-rule --name nightly --event-pattern '{"source":["app"]}'
+aws events put-targets --rule nightly --targets Id=t,Arn=arn:aws:sns:us-east-1:000000000000:alerts
+aws events put-events --entries '[{"Source":"app","DetailType":"tick","Detail":"{}"}]'
+understudy journal --kind delivery
+```
+
+```text
+9      2026-12-28T02:58:31.316413275Z  delivery       000000000000/us-east-1 cloudwatch-to-sns cpu -> alerts attempt 1 delivered
+16     2026-12-28T02:58:34.298745268Z  delivery       000000000000/us-east-1 events-to-sns rule/nightly -> alerts attempt 1 dropped: no dead-letter queue is set and the target refused it with a client-side error, which is not retried: com.amazonaws.sns#AuthorizationErrorException: User: events.amazonaws.com is not authorized to perform: SNS:Publish on resource: arn:aws:sns:us-east-1:000000000000:alerts because no resource-based policy allows the SNS:Publish action
+```
+
 A delivery into a queue encrypted with a customer managed key also needs that key's policy to allow the service `kms:GenerateDataKey`; grant `kms:Decrypt` with it, which AWS requires and understudy does not check on a send. The KMS call carries the same `aws:SourceArn` and `aws:SourceAccount` as the delivery, so a statement can admit only your own account's topics:
 
 ```json
@@ -419,7 +436,7 @@ arn:aws:iam::000000000000:root  direct  apigateway:GET                  arn:aws:
 
 `MISSING123` is not an id understudy mints, so its ARN stays exact, but `??????????` matches it, so its statement keeps only `apigateway:DELETE`.
 
-The second part lists the resource-policy statements that SNS, S3, EventBridge and Lambda deliveries would need on AWS: a queue policy allowing the topic, a function permission allowing the rule, the policy of an encrypted queue's key allowing the service. Each names the `aws:SourceAccount` the delivery sends. A key's line names only `kms:GenerateDataKey`, the one KMS call understudy makes on a send; AWS requires `kms:Decrypt` in the same statement. A line for the key behind `alias/aws/sqs` cannot be followed: the queue needs a customer managed key ([Deliveries](#deliveries)). Under `off` understudy attempts those deliveries anyway, and journals a `policy-would-deny` advisory for each one the target's stored policy would refuse, though not for a key's; under `enforce` the target refuses them ([Deliveries](#deliveries)).
+The second part lists the resource-policy statements that SNS, S3, EventBridge and Lambda deliveries would need on AWS: a queue policy allowing the topic, a function permission allowing the rule, the policy of an encrypted queue's key allowing the service. Each names the `aws:SourceAccount` the delivery sends. A key's line names only `kms:GenerateDataKey`, the one KMS call understudy makes on a send; AWS requires `kms:Decrypt` in the same statement. A line for the key behind `alias/aws/sqs` cannot be followed: the queue needs a customer managed key ([Deliveries](#deliveries)). A line for an alarm publishing to a topic of its own account is already met while the topic keeps its default policy; a line for another account's alarm is not, and that topic refuses the alarm until its policy names `cloudwatch.amazonaws.com` ([Deliveries](#deliveries)). Under `off` understudy attempts those deliveries anyway, and journals a `policy-would-deny` advisory for each one the target's stored policy would refuse, though not for a key's, and not where the refusal rests on a condition key the delivery does not send: a rule's event to a topic that keeps its default policy is delivered with no advisory. Under `enforce` the target refuses them ([Deliveries](#deliveries)).
 
 Only deliveries are listed. Two kinds of call are the service acting on its own behalf: S3 checking that each destination exists when you configure a bucket's notifications, and DynamoDB deleting expired TTL items. On AWS, S3 validates a destination by sending it a test message, which needs the same grant as a delivery, so it adds nothing to the policy; understudy's existence check is not that message. Neither `iam usage` nor the resource policies list these calls. So a bucket that notifies a queue needs only `sqs:SendMessage` from the bucket. With `queue-policy.json` holding the queue's policy as its `Policy` attribute and `notification.json` sending `s3:ObjectCreated:*` to the queue:
 

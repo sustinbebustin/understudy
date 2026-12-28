@@ -589,6 +589,11 @@ func (a *attempt) wait(ctx context.Context, d time.Duration) {
 // an event bus target with a RoleArn as a session of that role
 // (iam-enforcement-surfaces.md 8.4), one without as events.amazonaws.com
 // against the receiving bus's policy.
+//
+// The advice reads the account keys the delivery sends: the
+// aws:SourceAccount of the request, and the aws:SourceOwner the enforcer
+// would supply for the same call (authz.SourceOwner), so a topic's default
+// policy is advised on under off as it is decided under enforce.
 func (a *attempt) advise(ctx context.Context) {
 	req := a.entry.Request
 	if a.e.policies == nil || req.Mechanism == delivery.EventsToEvents || req.Sender != nil || req.As != nil {
@@ -604,7 +609,8 @@ func (a *attempt) advise(ctx context.Context) {
 		return
 	}
 	principal := access.ServicePrincipal{Name: servicePrincipal(req.Mechanism)}
-	if d, ok := access.AdviseWith(doc, principal, op.IAM[0], req.Source, req.SourceAccount, target).(access.WouldDeny); ok {
+	sent := access.SourceKeys{Account: req.SourceAccount, Owner: authz.SourceOwner(principal.Name, op, req.Source)}
+	if d, ok := access.AdviseWith(doc, principal, op.IAM[0], req.Source, sent, target).(access.WouldDeny); ok {
 		a.journal(ctx, journal.Advisory{Kind: journal.AdvisoryPolicyWouldDeny, Resource: target, Text: d.Reason})
 	}
 }

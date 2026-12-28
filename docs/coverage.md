@@ -404,9 +404,9 @@ Raw operations:
 | GetMetricStatistics | partial | contradicted (cloudwatch/CWA-19/01-both.json), 10 of 16 claims | Statistics only: ExtendedStatistics answers 501; points are kept until reset, not aged out by resolution |
 | ListMetrics | partial | third-party-recorded, 2 of 3 claims | no linked accounts: IncludeLinkedAccounts and OwningAccount select nothing more |
 | ListTagsForResource | partial | third-party-recorded, 2 of 3 claims | alarms only: insight rules and metric streams are never stored; a deleted alarm lists no tags for as long as its history is held, 30 days of emulator time, which is inferred |
-| PutMetricAlarm | partial | inferred, 3 of 22 claims | alarms on a Statistic with a sliding window are evaluated on the emulator clock; alarms on an ExtendedStatistic, Metrics, a ThresholdMetricId or EvaluationCriteria, or with a WallClockWindow, are stored and never evaluated; SNS and Lambda actions run, and EC2, Auto Scaling, Systems Manager and investigation actions are journaled and never run; EvaluationState is never reported |
+| PutMetricAlarm | partial | inferred, 4 of 23 claims | alarms on a Statistic with a sliding window are evaluated on the emulator clock; alarms on an ExtendedStatistic, Metrics, a ThresholdMetricId or EvaluationCriteria, or with a WallClockWindow, are stored and never evaluated; SNS and Lambda actions run, and EC2, Auto Scaling, Systems Manager and investigation actions are journaled and never run; EvaluationState is never reported |
 | PutMetricData | partial | inferred, 1 of 5 claims | entities are not kept; with StrictEntityValidation false only an over-limit entity count is detected, answered in X-Amzn-Failure-Message, and the other entity errors are not detected; points are kept until reset, not aged out by resolution |
-| SetAlarmState | partial | third-party-recorded, 4 of 12 claims | the state is set and its actions run when it changes; the next evaluation re-derives it, except on alarms that are never evaluated (see PutMetricAlarm) |
+| SetAlarmState | partial | inferred, 1 of 13 claims | the state is set and its actions run when it changes; the next evaluation re-derives it, except on alarms that are never evaluated (see PutMetricAlarm) |
 | TagResource | partial | third-party-recorded, 2 of 3 claims | alarms only: insight rules and metric streams are never stored |
 | UntagResource | partial | third-party-recorded, 2 of 3 claims | alarms only: insight rules and metric streams are never stored |
 | AssociateDatasetKmsKey | unbound | unassessed |  |
@@ -1803,7 +1803,7 @@ Internal operations:
 
 Named behavior choice points, labelled by what backs their values, with the research they rest on and the parity scenario step that settles them, or why none does. A recorded deviation, where AWS was recorded doing otherwise, keeps the label of understudy's own choice and a reason that opens "AWS contradicts it". The count and order follow the label the code states; the Label column shows the recording's verdict where a replayed step settles or contradicts the switch.
 
-260 switches: 151 aws-recorded, 1 third-party-recorded, 18 aws-doc, 90 inferred.
+261 switches: 151 aws-recorded, 1 third-party-recorded, 18 aws-doc, 91 inferred.
 
 | Switch | Value | Label | Reference | Settled by |
 |---|---|---|---|---|
@@ -1985,6 +1985,7 @@ Named behavior choice points, labelled by what backs their values, with the rese
 | `cloudwatch.alarm.evaluation-phase` | `minute-boundary` | inferred | docs/research/cloudwatch-alarms.md#31-cadence-and-phase | none: AWS evaluates at an arbitrary second, which does not change the data a minute's evaluation reads; no recording can pin it |
 | `cloudwatch.alarm.evaluation-range` | `n-plus-5-for-60s,n-plus-2-otherwise` | inferred | docs/research/cloudwatch-alarms.md#34-evaluation-range-n-and-m | none: CWA-01 recorded the 60 and 300 second ranges; other periods are unrecorded (testdata/parity); not replayed: the steps wait on evaluations or read the queues alarm deliveries filled |
 | `cloudwatch.alarm.mixed-units` | `first-unit-by-name` | inferred | docs/research/cloudwatch-alarms.md#33-which-series-and-which-statistic | none: AWS documents an alarm on a metric of several units without Unit as undefined, so no recording can settle it |
+| `cloudwatch.alarm.sns.source-owner` | `present` | inferred | docs/research/cloudwatch-alarms.md#53-delivery | none: unrecorded: AWS delivered through a topic that had its default policy (CWA-11, CWA-16), which admits only a call carrying AWS:SourceOwner, and SNS documents CloudWatch among the services that set aws:SourceOwner when publishing; no recording shows the key or its value (iam-enforcement-surfaces.md 7.2) |
 | `cloudwatch.get-metric-statistics.order` | `timestamp-ascending,then-unit` | inferred | docs/research/cloudwatch-alarms.md#92-response | none: AWS documents no order ("Data points are not returned in chronological order"), so no recording can pin one |
 | `cloudwatch.put-metric-data.timestamp-window` | `wall-or-emulator` | inferred | docs/research/secrets-logs-events-alarms.md#52-putmetricdata | none: AWS has one clock: which of understudy's two the windows read is understudy's choice, which no recording settles |
 | `dynamodb.authorize.index-resource` | `table-and-index-arn` | inferred | docs/research/iam-enforcement-surfaces.md#10.5 | none: unrecorded: IAM-ENF-44 waits in the recording queue (iam-enforcement-surfaces.md 13); a public report has AWS deciding a Scan of an index on the table: a policy naming the index alone was denied there; whether AWS decides it on the index too is unknown, so understudy asks on both |
