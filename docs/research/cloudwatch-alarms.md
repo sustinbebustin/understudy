@@ -303,6 +303,7 @@ The body's `Region` carries the same long name (`"Region":"US East (N. Virginia)
 - "CloudWatch doesn't test or validate the actions that you specify, nor does it detect any Amazon EC2 Auto Scaling or Amazon SNS errors resulting from an attempt to invoke nonexistent actions." ([AlarmThatSendsEmail](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html)).
 - On a FIFO topic without content-based deduplication the notification arrives, with `MessageGroupId` the lower-case hex SHA-256 of the alarm ARN and a `MessageDeduplicationId` that is a v4 UUID matching no digest of the ARN (`1d201fd4-5b5e-482f-a55b-03df10d028ae`), and the history item `Successfully executed action` (CWA-13, recorded 2026-11-03). Switch `cloudwatch.alarm.sns.fifo-group` `sha256-hex-of-alarm-arn,uuid-dedup-id`. AWS's id is presumably random; understudy derives a v4 UUID from the ARN and the id of the call or evaluation that made the transition, so two transitions never share it, frozen clock or not.
 - A topic whose policy does not grant `cloudwatch.amazonaws.com` `SNS:Publish` receives nothing; the alarm still transitions, and the history gets an `Action` item `Failed to execute action <topic ARN>` with `"error":"CloudWatch Alarms is not authorized to perform: SNS:Publish on resource:<topic ARN>"` (CWA-23, recorded 2026-11-03). So AWS checks the topic policy (12.4).
+- A topic that still has the policy `CreateTopic` gave it receives the notification (added 2026-12-28): the SNS fixture of 13.1 is a bare `create-topic`, and the alarms of CWA-11 and CWA-16 delivered through it, with the `Action` item `Successfully executed action`. That policy's one statement admits only a call carrying `AWS:SourceOwner`, the topic owner's account ([sns.md](sns.md) 2.2), so CloudWatch sends the key with the alarm's account. Inferred, with SNS's documentation of the key, in [iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 7.2; switch `cloudwatch.alarm.sns.source-owner` `present`. No recording shows the key, nor the recorded topic's policy: CWA-25 (13.27).
 
 ## 6. Lambda and EventBridge payloads
 
@@ -448,7 +449,7 @@ The guide (`docs/guide/`) must say that understudy publishes no vended `AWS/*` m
 
 ### 12.2 Fidelity switches
 
-Recorded 2026-11-03: every alarm switch's item was recorded; the labels and defaults below are the recorded ones. None is replayed: the alarm items wait on evaluations or read the queues deliveries filled, which `internal/parity` cannot drive (CWA-19 and CWA-20 are replayed but differ on the JSON wire form, 9.3).
+Recorded 2026-11-03: every alarm switch's item was recorded, but for `cloudwatch.alarm.sns.source-owner` (added 2026-12-28, CWA-25 not recorded); the labels and defaults below are the recorded ones. None is replayed: the alarm items wait on evaluations or read the queues deliveries filled, which `internal/parity` cannot drive (CWA-19 and CWA-20 are replayed but differ on the JSON wire form, 9.3).
 
 | Switch | Default | Label | Grounded in | Settled by |
 |---|---|---|---|---|
@@ -468,6 +469,7 @@ Recorded 2026-11-03: every alarm switch's item was recorded; the labels and defa
 | `cloudwatch.alarm.sns.unset-fields` | `description-null,treat-missing-data-empty,unit-null,low-sample-empty,datapoints-to-alarm-omitted,mute-window-false` | aws-recorded | 5.1 | CWA-11 |
 | `cloudwatch.alarm.sns.subject` | `state-quoted-name-in-region-long-name,100-chars` | aws-recorded | 5.2 | CWA-11, CWA-12 |
 | `cloudwatch.alarm.sns.fifo-group` | `sha256-hex-of-alarm-arn,uuid-dedup-id` | aws-recorded | 5.3 | CWA-13 |
+| `cloudwatch.alarm.sns.source-owner` | `present` | inferred | 5.3 | CWA-25, not recorded |
 | `cloudwatch.alarm.events.actions-disabled` | `events-sent` | aws-recorded | 6.2 | CWA-14 |
 | `cloudwatch.alarm.events.metric-id` | `one-per-configuration` | aws-recorded | 6.2 | CWA-14, CWA-15 |
 | `cloudwatch.alarm.actions.denied` | `dropped` | aws-recorded | 12.4 | CWA-23 |
@@ -492,7 +494,7 @@ Recorded 2026-11-03: every alarm switch's item was recorded; the labels and defa
 1. Alarm deliveries cross packages: `internal/delivery`'s closed `Mechanism` set (`internal/delivery/delivery.go`) gains `CloudWatchToSNS` and `CloudWatchToLambda` (wire `cloudwatch-to-sns`, `cloudwatch-to-lambda`), the ADR 0015 amendment of 2026-10-30 and a row in the [ARCHITECTURE.md](../ARCHITECTURE.md) section 16 table.
 2. EventBridge events (6.2) need a way into a bus. Options: a new `delivery.Target` variant for an event bus, or an internal `PutEvents` operation as Lambda's logs use `PutLogEventsInternal` (ARCHITECTURE.md 16). The internal operation is smaller and keeps matching inside EventBridge; recommended. Events go to the default bus of the alarm's account and Region, "the EventBridge default event bus, which automatically receives events from AWS services" ([eb-event-bus](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-bus.html)).
 3. Retry: AWS documents guarantees, not a policy (5.3, 6.1, 6.2). A missing topic or function is journaled and dropped, as CloudWatch "doesn't test or validate the actions" (5.3); Lambda's own asynchronous retries apply after acceptance. No invented retry schedule.
-4. Policies: before delivery the access recorder checks the topic policy for `cloudwatch.amazonaws.com` and the function policy for `lambda.alarms.cloudwatch.amazonaws.com` and journals an `Advisory` when AWS would refuse, then delivers (ARCHITECTURE.md 16). Under `iam.enforce=enforce` the refused delivery is dropped after its one attempt, with no retry and no dead-letter queue: AWS states no outcome for a publish its topic refuses ("doesn't ... detect any ... Amazon SNS errors", 5.3) and does not guarantee a Lambda invocation it is not authorized for (6.1). AWS checks the topic policy: a topic granting only the account root received nothing and the alarm recorded a failed `Action` item (5.3; CWA-23, recorded 2026-11-03). Switch `cloudwatch.alarm.actions.denied` `dropped`. Whether a refused Lambda invocation is likewise dropped is unrecorded.
+4. Policies: before delivery the access recorder checks the topic policy for `cloudwatch.amazonaws.com` and the function policy for `lambda.alarms.cloudwatch.amazonaws.com` and journals an `Advisory` when AWS would refuse, then delivers (ARCHITECTURE.md 16). Under `iam.enforce=enforce` the refused delivery is dropped after its one attempt, with no retry and no dead-letter queue: AWS states no outcome for a publish its topic refuses ("doesn't ... detect any ... Amazon SNS errors", 5.3) and does not guarantee a Lambda invocation it is not authorized for (6.1). AWS checks the topic policy: a topic granting only the account root received nothing and the alarm recorded a failed `Action` item (5.3; CWA-23, recorded 2026-11-03). Switch `cloudwatch.alarm.actions.denied` `dropped`. Whether a refused Lambda invocation is likewise dropped is unrecorded. A topic's default policy is no refusal (5.3): the publish is decided with `aws:SourceArn` and `aws:SourceAccount`, and with `aws:SourceOwner`, the alarm's account, which the enforcer supplies for this delivery alone (switch `cloudwatch.alarm.sns.source-owner`, amended 2026-12-28).
 5. Per transition, in this order: state write, history item, then for each ARN of the new state's list in list order, a delivery when `ActionsEnabled`; then the state change event. `PutMetricAlarm` and `DeleteAlarms` emit the configuration change events.
 6. Builders are pure functions with golden fixtures owned by the cloudwatch package: SNS subject and body (5.1, 5.2), Lambda event (6.1), the two EventBridge details (6.2), `StateReason` (4.1, 4.3) and `StateReasonData` (4.2). Golden bytes come from the recorded and documented examples above, with recorded values where the snapshot masks none.
 
@@ -1125,3 +1127,65 @@ done
 ```
 
 Custom metrics in `$P/cwa` cannot be deleted; they stop costing once no data arrives and expire on their own.
+
+### 13.27 CWA-25: the source keys of an alarm's publish
+
+Not recorded (added 2026-12-28). Settles `cloudwatch.alarm.sns.source-owner` (5.3; [iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 7.2): whether CloudWatch sends `aws:SourceOwner` with an alarm's publish, and with which value; and, beside it, `aws:SourceAccount` and `aws:SourceArn`. Six topics, each with a subscribed queue and an alarm of its own: `own` keeps the policy `create-topic` gave it, and the others take a policy that lets any principal publish under one condition. `111122223333` stands for any account that is not `$A`. Needs 13.1's helpers, not its fixtures.
+
+```sh
+cwcond() {  # cwcond <case> <operator> <key> <value>: any principal may publish to the case's topic under the one condition
+  jq -nc --arg t "arn:aws:sns:$R:$A:$P-cwa-$1" --arg op "$2" --arg k "$3" --arg v "$4" \
+    '{Version: "2012-10-17", Statement: [{Effect: "Allow", Principal: {AWS: "*"}, Action: "SNS:Publish", Resource: $t, Condition: {($op): {($k): $v}}}]}'
+}
+
+cwtopic() {  # cwtopic <case> <policy JSON or ''>: the case's topic, its policy replaced when one is given, and a queue subscribed to it
+  local t
+  t=$(aws sns create-topic --name "$P-cwa-$1" --query TopicArn --output text)
+  if [ -n "$2" ]; then aws sns set-topic-attributes --topic-arn "$t" --attribute-name Policy --attribute-value "$2"; fi
+  aws sqs create-queue --queue-name "$P-cwa-$1" >/dev/null
+  cwqueue "$P-cwa-$1" "$t" sns.amazonaws.com
+  aws sns subscribe --topic-arn "$t" --protocol sqs --notification-endpoint "arn:aws:sqs:$R:$A:$P-cwa-$1" >/dev/null
+}
+
+cwtopic own ''
+rec CWA-25/own-policy aws sns get-topic-attributes --topic-arn "arn:aws:sns:$R:$A:$P-cwa-own"
+cwtopic owner "$(cwcond owner StringEquals aws:SourceOwner "$A")"
+cwtopic other "$(cwcond other StringEquals aws:SourceOwner 111122223333)"
+cwtopic null "$(cwcond null Null aws:SourceOwner true)"
+cwtopic acct "$(cwcond acct StringEquals aws:SourceAccount "$A")"
+cwtopic arn "$(cwcond arn ArnEquals aws:SourceArn "arn:aws:cloudwatch:$R:$A:alarm:$P-so-arn")"
+for c in own owner other null acct arn; do
+  cwalarm "so-$c" so-none 60 1 '' ignore --alarm-actions "arn:aws:sns:$R:$A:$P-cwa-$c"
+  aws cloudwatch set-alarm-state --alarm-name "$P-so-$c" --state-value ALARM --state-reason "source keys"
+done
+sleep 60
+for c in own owner other null acct arn; do
+  cwdrain "CWA-25/$c-receive" "$P-cwa-$c"
+  rec "CWA-25/$c-history" aws cloudwatch describe-alarm-history --alarm-name "$P-so-$c" --history-item-type Action
+done
+```
+
+Capture, per case, the four receives and the `Action` history item (`HistorySummary`, and `HistoryData` with its `actionState` and `error`); for `own`, the `Policy` attribute as well.
+
+Expected (default `present`): `own-policy` is the default policy of [sns.md](sns.md) 2.2, conditioned on `AWS:SourceOwner` = `$A` alone. `own`, `owner`, `acct` and `arn` each put one notification in their queue, with `Successfully executed action`; `other` and `null` put none, with `Failed to execute action` and the error of CWA-23. What a difference means:
+
+- `own-policy` is not that default policy: the inference of 5.3 loses its premise, since the fixture topic of CWA-11 and CWA-16 had another policy.
+- `owner` refused, or `null` delivered: CloudWatch sends no `aws:SourceOwner`, and the default policy admits the alarm some other way. The switch is wrong.
+- `other` delivered: the value is not the alarm's account, or SNS does not evaluate the condition for CloudWatch.
+- `acct` refused: CloudWatch sends no `aws:SourceAccount` to a topic, against the SNS page's list, and understudy must stop sending it for alarms (`internal/service/cloudwatch/actions.go`).
+- `arn` refused: the `aws:SourceArn` is not the alarm's ARN.
+
+Teardown:
+
+```sh
+for c in own owner other null acct arn; do
+  for s in $(aws sns list-subscriptions-by-topic --topic-arn "arn:aws:sns:$R:$A:$P-cwa-$c" --query 'Subscriptions[].SubscriptionArn' --output text); do
+    aws sns unsubscribe --subscription-arn "$s"
+  done
+  aws sns delete-topic --topic-arn "arn:aws:sns:$R:$A:$P-cwa-$c"
+  aws sqs delete-queue --queue-url "$Q/$P-cwa-$c"
+  cwdel "so-$c"
+done
+```
+
+Cost under USD 0.01; 8 minutes, half of them the drains.

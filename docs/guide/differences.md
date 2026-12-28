@@ -242,6 +242,7 @@ Scheduler was recorded against AWS on 2026-11-03 (`testdata/parity/scheduler/SCH
 - Over awsJson 1.0, AWS's `GetMetricStatistics` refusals carry `__type` `com.amazon.coral.service#InvalidParameterCombinationException` and `#InvalidParameterValueException`, where understudy writes CloudWatch's own namespace; and AWS writes whole doubles as `5.0`, where understudy writes `5` (`cloudwatch/CWA-19/`). A client that decodes the JSON and matches the error name after `#` is unaffected. Which other CloudWatch errors use which namespace is unrecorded.
 - AWS's `FilterLogEvents` answer carries a `searchStatistics` member, outside the pinned API model, holding `approximateTotalLogStreamCount` and `completedLogStreamCount` (both 0 in the recording); understudy does not send it (`logs/R10/03-filter-01.json`).
 - Alarm notifications to a FIFO topic get a deduplication id derived from the alarm ARN and the call or evaluation that made the change; AWS's is a random UUID (`sqs/CWA-13/receive-1.json`).
+- Under `--iam-enforce enforce` and `advise`, an alarm's publish to a topic carries `aws:SourceOwner`, the alarm's account, which is what lets a topic that still has its default policy take the notification. AWS delivered through such a topic (`cloudwatch/CWA-16/hist-ok.json`) and lists CloudWatch among the services that set the key when publishing to SNS; no recording shows the key or its value (switch `cloudwatch.alarm.sns.source-owner`). If AWS sends another value, a topic policy that names `aws:SourceOwner` decides differently there.
 
 ## SES
 
