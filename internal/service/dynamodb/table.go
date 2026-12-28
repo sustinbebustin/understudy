@@ -263,8 +263,9 @@ func newTable(c *kernel.Call, in *dynamodbapi.CreateTableInput, sse *SSE) Table 
 }
 
 // tableID derives a TableId from the request id of the CreateTable that
-// made the table, so seeded runs mint the same ids and no two tables share
-// one, without drawing from another identifier's stream.
+// made the table, so seeded runs whose client settles between calls mint the
+// same ids (ADR 0018, amendment 2026-12-28) and no two tables share one,
+// without drawing from another identifier's stream.
 func tableID(request ids.RequestID) string {
 	return uuidOf(sha256.Sum256([]byte("dynamodb-table-id\x00" + string(request))))
 }

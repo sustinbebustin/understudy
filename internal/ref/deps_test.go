@@ -132,7 +132,9 @@ func importRules() []importRule {
 		// (iam-enforcement-surfaces.md 12.3).
 		{"internal/registry", []string{"internal/awserr", "internal/protocol/smithy/...", "internal/ref", "internal/aws", "internal/evidence"}},
 		// ADR 0007 amendment and ARCHITECTURE.md 10: Delivery events carry a delivery.Mechanism.
-		{"internal/journal", []string{"internal/ref", "internal/aws", "internal/clock", "internal/ids", "internal/delivery"}},
+		// The canonical trace masks request ids in failure texts with the
+		// shared normalizer set (ARCHITECTURE.md 12).
+		{"internal/journal", []string{"internal/ref", "internal/aws", "internal/clock", "internal/ids", "internal/delivery", "internal/normalize"}},
 		// Rules export as JSON through the jsonx tagged-union convention.
 		{"internal/fault", []string{"internal/ref", "internal/aws", "internal/awserr", "internal/protocol/smithy/...", "internal/ids", "internal/delivery", "internal/protocol/jsonx"}},
 		// Recorder entries carry registry.IAMAction.

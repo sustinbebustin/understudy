@@ -16,8 +16,8 @@ import (
 // random ids, Docker at its default socket, DynamoDB enabled and AWS's own
 // regions.
 type Options struct {
-	// Seed makes every generated id reproducible; nil draws from
-	// crypto/rand.
+	// Seed makes the generated ids of a test that settles between its
+	// calls reproducible (Instance.Settle); nil draws from crypto/rand.
 	Seed *uint64
 	// Clock is how the emulator clock starts; nil is Running.
 	Clock Clock

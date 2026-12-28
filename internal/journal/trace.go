@@ -14,6 +14,7 @@ import (
 
 	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/ids"
+	"github.com/sustinbebustin/understudy/internal/normalize"
 	"github.com/sustinbebustin/understudy/internal/ref"
 )
 
@@ -95,20 +96,24 @@ func (j *Journal) trace(id ref.EventID) (*Tree, bool) {
 // OutsideTrace is the position of a linked event outside the tree.
 const OutsideTrace = "-"
 
-// CanonicalTree is the normalized view of a Tree that two runs of the same
-// workload agree on (ARCHITECTURE.md 12): event ids are replaced by tree
-// positions, wall-clock and transport values are dropped and children are
-// sorted by kind, operation and resource rather than by id.
+// CanonicalTree is the normalized view of a Tree that two seeded runs of the
+// same workload agree on (ARCHITECTURE.md 12): event ids are replaced by tree
+// positions, request ids, wall-clock and transport values are dropped and
+// children are sorted by kind, operation and resource rather than by id.
 type CanonicalTree struct {
 	// Position is the path from the root: "0" for the root, "0.2" for its
 	// third child.
 	Position string `json:"position"`
-	// Event has zero ID, Cause, Links and Wall; an APICall has zero Latency
-	// and TraceHeader (an X-Amzn-Trace-Id holds epoch seconds and random
-	// bits) and, when its origin is External, a zero RemoteAddr (the client's
-	// ephemeral port); an Invocation has zero Init and Duration, and the
+	// Event has zero ID, Cause, Links and Wall; an APICall has zero
+	// RequestID (seeded calls that run concurrently draw theirs in no fixed
+	// order), Latency and TraceHeader (an X-Amzn-Trace-Id holds epoch
+	// seconds and random bits) and, when its origin is External, a zero
+	// RemoteAddr (the client's ephemeral port); a Delivery's HTTP exchange
+	// has zero Duration, an Invocation has zero Init and Duration, and the
 	// clock modes of a ClockChanged drop Running.Offset and
-	// Scaled.AnchorWall.
+	// Scaled.AnchorWall. A request id that a failure's text quotes, in a
+	// Failed message, a Dropped reason or an input, is masked
+	// (normalize.Canonical).
 	Event Event `json:"event"`
 	// Links are the positions of the linked events, OutsideTrace for one
 	// outside this tree.
@@ -164,7 +169,7 @@ type inLink struct {
 }
 
 func canonicalNode(t *Tree, parent *cnode, byID map[ref.EventID]*cnode) *cnode {
-	n := &cnode{id: t.Event.ID, links: t.Event.Links, event: normalize(t.Event), parent: parent}
+	n := &cnode{id: t.Event.ID, links: t.Event.Links, event: canonicalEvent(t.Event), parent: parent}
 	if parent != nil {
 		n.depth = parent.depth + 1
 	}
@@ -452,17 +457,37 @@ func (n *cnode) render(positions map[ref.EventID]string) CanonicalTree {
 	return out
 }
 
-// normalize drops what differs between two runs of the same workload: ids,
-// wall-clock values, trace headers and the caller's address, whose port is
-// ephemeral.
-func normalize(e Event) Event {
+// canonicalEvent drops what differs between two runs of the same workload:
+// event and request ids, wall-clock values, trace headers and the caller's
+// address, whose port is ephemeral. The request id inside a failure's text,
+// where a service quotes the refusal of another it called, is masked.
+// Siblings are ordered by a hash of the result, so whatever it leaves in
+// decides their order too.
+func canonicalEvent(e Event) Event {
 	e.ID, e.Cause, e.Links, e.Wall = 0, ref.Cause{}, nil, time.Time{}
 	switch d := e.Detail.(type) {
 	case APICall:
-		d.Latency, d.TraceHeader = 0, ""
+		d.RequestID, d.Latency, d.TraceHeader = "", 0, ""
 		if ext, ok := d.Origin.(ref.External); ok {
 			ext.RemoteAddr = netip.AddrPort{}
 			d.Origin = ext
+		}
+		if failed, ok := d.Outcome.(Failed); ok {
+			failed.Message = normalize.Canonical().Text(failed.Message)
+			d.Outcome = failed
+		}
+		d.Input = d.Input.canonical()
+		e.Detail = d
+	case Delivery:
+		if dropped, ok := d.Outcome.(Dropped); ok {
+			dropped.Reason = normalize.Canonical().Text(dropped.Reason)
+			d.Outcome = dropped
+		}
+		if d.HTTP != nil {
+			// The journal holds the same exchange, so change a copy.
+			exchange := *d.HTTP
+			exchange.Duration = 0
+			d.HTTP = &exchange
 		}
 		e.Detail = d
 	case Invocation:
@@ -471,7 +496,7 @@ func normalize(e Event) Event {
 	case ClockChanged:
 		d.From, d.To = normalizeMode(d.From), normalizeMode(d.To)
 		e.Detail = d
-	case Delivery, TimerFired, StateChange, FaultInjected, Advisory, Unclaimed, Gap, AdminAction, Redrive:
+	case TimerFired, StateChange, FaultInjected, Advisory, Unclaimed, Gap, AdminAction, Redrive:
 	}
 	return e
 }

@@ -130,6 +130,66 @@ func TestJournalLineOfAnUnknownOperation(t *testing.T) {
 	}
 }
 
+// Seeded runs of one workload print one canonical trace, as text and as
+// JSON, whatever request ids their calls drew (docs/guide/journal.md). The
+// runs here draw other ones because each made more calls beforehand; a
+// fan-out does the same to itself, since the timers that start its
+// deliveries draw from the request id stream too. The two sends to the
+// queue differ only in outcome, so an order the ids decide would show.
+func TestCanonicalTraceRepeatsUnderASeed(t *testing.T) {
+	canonical := func(earlier int) (text, js string) {
+		inst := start(t)
+		send := func(api jsonAPI, operation, body string) {
+			t.Helper()
+			if err := sendJSON(t.Context(), inst.Endpoint(), api, operation, body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range earlier {
+			send(sqsJSON, "ListQueues", `{}`)
+		}
+		send(sqsJSON, "CreateQueue", `{"QueueName":"orders"}`)
+		send(eventsJSON, "PutRule", `{"Name":"r","EventPattern":"{\"source\":[\"app\"]}"}`)
+		send(eventsJSON, "PutTargets", `{"Rule":"r","Targets":[{"Id":"q","Arn":"arn:aws:sqs:us-east-1:000000000000:orders"}]}`)
+		if _, err := inst.Admin().PutFault(t.Context(), admin.FaultRule{
+			ID: "gone-once", Phase: admin.RequestPhase,
+			Match:  admin.FaultMatch{Operations: []string{"sqs.SendMessage"}},
+			Action: admin.InjectError{Shape: "QueueDoesNotExist"}, Trigger: admin.NextN{N: 1},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		send(eventsJSON, "PutEvents", `{"Entries":[{"Source":"app","DetailType":"a","Detail":"{}"},{"Source":"app","DetailType":"b","Detail":"{}"}]}`)
+		if err := inst.Settle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		page, err := inst.Admin().JournalEvents(t.Context(), admin.JournalQuery{Operation: "eventbridge.PutEvents"})
+		if err != nil || len(page.Events) != 1 {
+			t.Fatalf("PutEvents calls = %+v, %v; want one", page, err)
+		}
+		trace := func(mode string) string {
+			r := runCLI(t.Context(), inst.Endpoint(), nil, "journal", "trace", strconv.FormatUint(page.Events[0].ID, 10), "--canonical", "--output", mode)
+			if r.code != admin.ExitOK {
+				t.Fatalf("journal trace --canonical --output %s = %d: %s", mode, r.code, r.stderr)
+			}
+			return r.stdout
+		}
+		return trace("text"), trace("json")
+	}
+	text, js := canonical(0)
+	if !strings.Contains(text, "sqs.SendMessage injected QueueDoesNotExist") || !strings.Contains(text, "sqs.SendMessage ok") {
+		t.Fatalf("canonical trace = %s\nwant one injected and one successful send", text)
+	}
+	for earlier := 1; earlier <= 5; earlier++ {
+		gotText, gotJSON := canonical(earlier)
+		if gotText != text {
+			t.Errorf("after %d more calls the canonical text is\n%s\nwant\n%s", earlier, gotText, text)
+		}
+		if gotJSON != js {
+			t.Errorf("after %d more calls the canonical JSON is\n%s\nwant\n%s", earlier, gotJSON, js)
+		}
+	}
+}
+
 // A text journal line of a call a fault failed names the error, the rule
 // and the request id 'journal trace --request-id' takes; the fault's own
 // event names the rule, the hit and the call it hit.
