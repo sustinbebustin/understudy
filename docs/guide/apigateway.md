@@ -78,6 +78,19 @@ curl -i http://localhost:4566/_understudy/execute-api/wfod7wzey6/hello
 
 The function gets the event of its integration's payload format. Under 2.0, `rawPath` is the path the API sees, a named stage's segment included, and `requestContext.domainName` is the host the request named, or on the path fallback the `ApiEndpoint` host name. Every answer on the path fallback carries `Content-Security-Policy: sandbox`, since it shares understudy's origin ([ADR 0020](../adr/0020-understudy-namespace.md)); the host is an origin of its own and gets none.
 
+The event's `headers` hold the request's own and the ones API Gateway adds, among them a trace id for the request, `x-amzn-trace-id`: `Root=1-<request time>-<id>`, as on AWS. With a handler that returns `event["headers"]`:
+
+```sh
+curl http://localhost:4566/_understudy/execute-api/nma120xd9z/headers
+# {"accept": "*/*", "content-length": "0", "host": "localhost:4566", "user-agent": "curl/8.5.0",
+#  "x-amzn-trace-id": "Root=1-6b31cef8-8b46c32e66a8d1afb60d80ad", "x-forwarded-for": "127.0.0.1",
+#  "x-forwarded-port": "4566", "x-forwarded-proto": "http"}
+curl http://localhost:4566/_understudy/execute-api/nma120xd9z/headers -H 'X-Amzn-Trace-Id: Root=1-5e5fe6fe-0123456789abcdef01234567;Sampled=1'
+# {..., "x-amzn-trace-id": "Root=1-5e5fe6fe-0123456789abcdef01234567;Sampled=1", ...}
+```
+
+A trace header the request sends reaches the event as sent, and the function's own `_X_AMZN_TRACE_ID` is another trace; AWS may differ on both ([Differences from AWS](differences.md#api-gateway-http-apis)). A 1.0 event and a REST API's event name the header `X-Amzn-Trace-Id`, in `headers` and `multiValueHeaders`.
+
 Under `--payload-format-version 1.0` the function gets the 1.0 event and must answer in the 1.0 format (`statusCode`, `headers`, `multiValueHeaders`, `body`, `isBase64Encoded`); any other output, a bare string included, answers `500 {"message":"Internal Server Error"}`. With a handler that returns some of its event's members and `"multiValueHeaders": {"x-many": ["a", "b"]}`:
 
 ```sh

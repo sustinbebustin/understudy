@@ -389,6 +389,7 @@ Top-level keys, as recorded for a GET on `ANY /{proxy+}` with authorization `NON
 - `requestTime` is CLF `dd/MMM/yyyy:HH:mm:ss +-hhmm`, `requestTimeEpoch` milliseconds ([D] api-gateway-mapping-template-reference); both are timestamps AWS assigns, so they come from the emulator clock.
 - `body` is `null` for a GET with no body. A POST JSON body arrives as the raw string (the recorded echo parses it, L1105-L1108). APIGW1-16 (recorded 2026-11-03): a POST with no body, with or without `Content-Type: application/json`, has `body` `null` and `isBase64Encoded` false; `text/plain` `hello` arrives as `"hello"`; a content type in `binaryMediaTypes` arrives base64 with `isBase64Encoded` true ([D] [api-gateway-payload-encodings](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-payload-encodings.html)). Query `a=1&a=2&b=&c&d=x%2By+z` gives `queryStringParameters` `{"a":"2","b":"","c":"","d":"x+y z"}` and `multiValueQueryStringParameters` `{"a":["1","2"],"b":[""],"c":[""],"d":["x+y z"]}`; a REGIONAL API also delivers `aUThorization` as `Authorization`, and repeated `X-Multi` as `"2"` and `["1","2"]`.
 - `stageVariables` is `null` when the stage has none.
+- `X-Amzn-Trace-Id` is added by API Gateway: all 8 recorded REGIONAL events (APIGW1-15 and APIGW1-16, recorded 2026-11-03) carry it in `headers` and `multiValueHeaders` although curl sent none, as the `Root=` part alone (`Root=1-6aea0fd0-46b81a3245fd19c82fed097f`, no `Parent` or `Sampled`). Its 8 hex digits are the request time: in every event they equal `requestContext.requestTimeEpoch` in seconds (`6aea0fd0` beside `1793724368550`). The function runs under the same Root: each of those responses carries the header `X-Amzn-Trace-Id: Root=1-6aea0fd0-46b81a3245fd19c82fed097f;Parent=3cbfb05abc3607eb;Sampled=0;Lineage=1:3c3b1068:0` (4.8), the event's Root with Lambda's `Parent`, `Sampled` and `Lineage`. Unrecorded: what API Gateway does with an `X-Amzn-Trace-Id` the client sent (keep it, extend it with its own `Root`, replace it); APIGW1-16's `16-trace-*` steps ask (13.17). understudy derives the header from the request id and the request time and reports a client's own as sent; its function runs under a trace Lambda derives, with another Root, and its responses carry no `X-Amzn-Trace-Id`.
 
 ### 5.2 Response mapping
 
@@ -863,7 +864,7 @@ Authorizers, API keys and usage plans, caching, throttling, WAF, mutual TLS, VPC
 
 ## 13. Recording queue
 
-Every case below was recorded on 2026-11-03 (us-east-2; `testdata/parity/apigateway/APIGW1/notes.md` lists the session's changes to the script). The sections each case settles carry its results, cited as `(APIGW1-NN, recorded 2026-11-03)`; the fixtures are evidence only, since the parity replayer does not route `execute-api` requests. Agents never run these. A maintainer runs them in the recording-kit shell ([recording-kit.md](../recording-kit.md) sections 1 and 2: `$P`, `$R`, `$A`, `$Q`, `$REC`, `rec`, `recurl`) with `jq`, `zip` and `curl` installed. Every case writes under `$REC/APIGW1/`. Costs: REST API requests and Lambda invocations in these cases number in the hundreds, so each case rounds to USD 0.00 (estimate; under USD 0.01 for the whole queue). Times include the 30 s waits after deployments (propagation) and before `delete-rest-api` (1 call per 30 s per account, section 2.6).
+Every case below was recorded on 2026-11-03 (us-east-2; `testdata/parity/apigateway/APIGW1/notes.md` lists the session's changes to the script). The sections each case settles carry its results, cited as `(APIGW1-NN, recorded 2026-11-03)`; the fixtures are evidence only, since the parity replayer does not route `execute-api` requests. On 2026-12-28 three steps were added to APIGW1-16 for a question that run left open, a trace header the client sends; they are not recorded yet. Agents never run these. A maintainer runs them in the recording-kit shell ([recording-kit.md](../recording-kit.md) sections 1 and 2: `$P`, `$R`, `$A`, `$Q`, `$REC`, `rec`, `recurl`) with `jq`, `zip` and `curl` installed. Every case writes under `$REC/APIGW1/`. Costs: REST API requests and Lambda invocations in these cases number in the hundreds, so each case rounds to USD 0.00 (estimate; under USD 0.01 for the whole queue). Times include the 30 s waits after deployments (propagation) and before `delete-rest-api` (1 call per 30 s per account, section 2.6).
 
 ### 13.1 Shared setup and teardown
 
@@ -1233,9 +1234,13 @@ inv 16-post-text "$U/s1/px" -X POST -H 'Content-Type: text/plain' -d 'hello'
 inv 16-post-binary "$U/s1/px" -X POST -H 'Content-Type: application/octet-stream' --data-binary @echo.zip
 inv 16-query "$U/s1/px?a=1&a=2&b=&c&d=x%2By+z"
 inv 16-headers "$U/s1/px" -H 'aUThorization: x' -H 'X-Multi: 1' -H 'X-Multi: 2'
+# Added 2026-12-28, not recorded yet: a trace header the client sends (5.1)
+inv 16-trace-root "$U/s1/px" -H 'X-Amzn-Trace-Id: Root=1-5e5fe6fe-0123456789abcdef01234567'
+inv 16-trace-full "$U/s1/px" -H 'X-Amzn-Trace-Id: Root=1-5e5fe6fe-0123456789abcdef01234567;Parent=53995c3f42cd8ad8;Sampled=1'
+inv 16-trace-other "$U/s1/px" -H 'X-Amzn-Trace-Id: not-a-trace'
 ```
 
-Expected: the logged events in the response bodies: `body` and `isBase64Encoded` per case, `queryStringParameters` for `b=` and `c`, header casing on a REGIONAL endpoint. Cost USD 0.00, 2 minutes. Teardown: `aws apigateway update-rest-api --rest-api-id "$API" --patch-operations op=remove,path=/binaryMediaTypes/application~1octet-stream`.
+Expected: the logged events in the response bodies: `body` and `isBase64Encoded` per case, `queryStringParameters` for `b=` and `c`, header casing on a REGIONAL endpoint. For the three `16-trace-*` steps, the event's `headers` and `multiValueHeaders` `X-Amzn-Trace-Id` beside the value sent (kept, extended with `Root=` or `Self=`, or replaced), and the response's own `X-Amzn-Trace-Id` header, whose `Root` is the one the function ran under. Cost USD 0.00, 2 minutes. Teardown: `aws apigateway update-rest-api --rest-api-id "$API" --patch-operations op=remove,path=/binaryMediaTypes/application~1octet-stream`.
 
 ### 13.18 APIGW1-17: escapeJavaScript
 

@@ -254,6 +254,8 @@ The documented example is in [D lambda integrations](https://docs.aws.amazon.com
 
 aws-lambda-go marks `cookies`, `queryStringParameters`, `pathParameters`, `stageVariables`, `body` and `requestContext.authorizer` `omitempty` and `headers` not ([C apigw.go:L118-L147](https://github.com/aws/aws-lambda-go/blob/41118539f90fa1989458560031d82a16b3686722/events/apigw.go)), so omission is safe for Go clients. APIGW2-07 (recorded 2026-11-03): a bodyless request has no `body` key and `isBase64Encoded` false (aws-lambda-go's fixture, not AWS's sample); `text/plain` and `application/json` arrive as text, while `application/octet-stream`, `multipart/form-data`, `application/x-www-form-urlencoded` and a body with no `Content-Type` arrive base64; `content-length` is added (`"0"` when bodyless); duplicate headers join with `,` (`x-dup: a,b`) and duplicate query values too (`a: "1,2"`); `rawPath` is decoded (section 4.3); a client's own `X-Forwarded-For` is kept with the source IP appended (`203.0.113.3, 198.51.100.2`); `http.protocol` is `HTTP/1.1` for an HTTP/2 client; `requestId` equals `apigw-requestid`; `stageVariables` appear on a stage that has them.
 
+`x-amzn-trace-id` is added by API Gateway: all 59 recorded HTTP API events (APIGW2-04 to APIGW2-08 and APIGW2-11 to APIGW2-13, recorded 2026-11-03; 53 in format 2.0, 6 in 1.0) carry it although curl sent none, as the `Root=` part alone (APIGW2-07 `01-get`: `Root=1-6ae957ad-3b5aa80601c649de385758fa`, no `Parent` or `Sampled`). Its 8 hex digits are the request time: in every event they equal `requestContext.timeEpoch`, or a 1.0 event's `requestTimeEpoch`, in seconds (`6ae957ad` beside `1793677229885`). A 1.0 event names it `X-Amzn-Trace-Id`, in `headers` and `multiValueHeaders` (5.2). Unrecorded: what API Gateway does with an `X-Amzn-Trace-Id` the client sent (keep it, extend it with its own `Root`, replace it), and which Root the function's `_X_AMZN_TRACE_ID` has: a REST API's function runs under the event's (`apigateway-rest.md` 5.1), but an HTTP API's responses carry no trace header to show it. APIGW2-16 asks both (14.18, not recorded yet). understudy derives the header from the request id and the request time and reports a client's own as sent; its function runs under a trace Lambda derives, with another Root.
+
 ### 5.2 Payload format 1.0 request event
 
 The documented example ([D lambda integrations](https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-develop-integrations-lambda.html)): `version: "1.0"`, `resource`, `path`, `httpMethod`, `headers`, `multiValueHeaders`, `queryStringParameters`, `multiValueQueryStringParameters`, `requestContext{accountId, apiId, authorizer{claims, scopes}, domainName, domainPrefix, extendedRequestId, httpMethod, identity{accessKey, accountId, caller, cognitoAuthenticationProvider, cognitoAuthenticationType, cognitoIdentityId, cognitoIdentityPoolId, principalOrgId, sourceIp, user, userAgent, userArn, clientCert}, path, protocol, requestId, requestTime, requestTimeEpoch, resourceId: null, resourcePath, stage}`, `pathParameters: null`, `stageVariables: null`, `body`, `isBase64Encoded`. "All headernames are lowercased" (same page). Unlike 2.0, absent maps are `null`, not omitted (same example). "Use format `1.0` and `path` to access the API mapping for your custom domain name" (same page): `path` is the full request path.
@@ -576,7 +578,7 @@ Ten minutes. Creates a function that echoes its event or returns a shape chosen 
 ```sh
 mkdir -p "$REC/_work/APIGW2"
 cat >"$REC/_work/APIGW2/gw.py" <<'EOF'
-import base64, json, time
+import base64, json, os, time
 
 SHAPES = {
     "string": "Hello",
@@ -607,6 +609,11 @@ def handler(event, context):
     if mode == "marker":   # a HEAD answer has no body: its Content-Length and x-route name the route
         key = event.get("routeKey", "")
         return {"statusCode": 200, "headers": {"x-route": key}, "body": "g" if key.startswith("GET ") else "any-route"}
+    if mode == "trace":    # the trace header of the event beside the trace the function runs under
+        headers = event.get("headers") or {}
+        header = headers.get("x-amzn-trace-id", headers.get("X-Amzn-Trace-Id"))
+        return {"statusCode": 200, "headers": {"content-type": "application/json"},
+                "body": json.dumps({"header": header, "env": os.environ.get("_X_AMZN_TRACE_ID")})}
     if mode in SHAPES:
         return SHAPES[mode]
     return {"statusCode": 200, "headers": {"content-type": "application/json"}, "body": json.dumps(event)}
@@ -1205,3 +1212,19 @@ aws apigatewayv2 get-apis --query "Items[?starts_with(Name, '$P-gw')].Name"   # 
 ```
 
 The filter is `$P-gw`, the prefix every API in this queue uses, so another queue's HTTP APIs under `$P` survive this teardown.
+
+### 14.18 APIGW2-16: the trace header
+
+Added 2026-12-28 and not recorded yet. Run it after 14.1 and before the 14.17 teardown. Settles: what an event's `x-amzn-trace-id` holds when the client sent an `X-Amzn-Trace-Id` of its own (kept, extended with API Gateway's `Root=` or `Self=`, or replaced), in both payload formats, and whether the function's `_X_AMZN_TRACE_ID` has the Root of the event's header (5.1). Two minutes, USD 0.
+
+```sh
+T='Root=1-5e5fe6fe-0123456789abcdef01234567'
+gw APIGW2-16/01-none "$GW/e?mode=trace"
+gw APIGW2-16/02-root -H "X-Amzn-Trace-Id: $T" "$GW/e?mode=trace"
+gw APIGW2-16/03-full -H "X-Amzn-Trace-Id: $T;Parent=53995c3f42cd8ad8;Sampled=1" "$GW/e?mode=trace"
+gw APIGW2-16/04-other -H 'X-Amzn-Trace-Id: not-a-trace' "$GW/e?mode=trace"
+gw APIGW2-16/05-v1-none "$GW/v1/a?mode=trace"
+gw APIGW2-16/06-v1-full -H "X-Amzn-Trace-Id: $T;Parent=53995c3f42cd8ad8;Sampled=1" "$GW/v1/a?mode=trace"
+```
+
+Mode `trace` (14.1) answers `{"header": <the event's trace header>, "env": <the function's _X_AMZN_TRACE_ID>}`. In `notes.md`, record per step `header` beside the value sent, and whether `env` starts with `header`'s `Root=`. Teardown: none.
