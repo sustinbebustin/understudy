@@ -96,3 +96,14 @@ understudy needs a versioned, deterministic file for the whole emulator state an
 ## Amendment 2026-12-26: SES state version 5 adds a domain's DKIM key lengths
 
 - SES's state version 5 adds the Easy DKIM key length a domain was created with and the last one asked for (`ses.md` 5.4). Both fields are optional, and an absent one means the default the older versions answered, so SES's `Import` reads a version 4 section as version 5. SES declares 4 as its oldest readable version. Versions 1 to 3 are still refused; releases since 0.2.0 write version 4.
+
+## Amendment 2026-12-28: blobs reach the disk in the background and are durable at the checkpoint
+
+- What a crash can lose is unchanged. Under `--persist` each put of a blob waited for its own fsync, one after another within a request, so a Kinesis PutRecords of 500 records took seconds. That flush protected nothing: a blob is reachable after a crash only through an archive, and a start deletes the blobs its archive does not name.
+- A put now writes the file, names it and leaves the flush to the background, where up to 64 run at once and share the file system's commits. `blob.Store.Sync` waits for every blob published before the call, then syncs the directory; the archive is written and moved into place only after it succeeded, so an archive never names a blob that is not on disk.
+- The checkpoint at shutdown has to end well within the 10 s `docker stop` allows, of which requests in flight may take 5. So at most 1,024 blobs wait for the disk at a time, and a put past that waits for a place. A blob over 128 KiB is flushed by its own put. That leaves a checkpoint at most 1,024 flushes and 128 MiB, whatever was written before it.
+- A blob whose flush failed is copied to a new file, checked against its digest and flushed there, since a second fsync of the first file can succeed after its pages were lost. If that fails too the checkpoint fails and the previous archive stays. Until it is repaired every put flushes its own blob, so a client hears of a failing disk.
+- After a power loss a file no archive names can hold partial bytes. The blob store does not re-hash what it finds, so the start deletes those files before it stores anything.
+- On macOS a blob is flushed with fsync(2), and the directory sync's `F_FULLFSYNC`, which "acts as a barrier" for data fsync'd on the same device before (fcntl(2)), empties the drive's cache once for all of them.
+- Rejected: flushing everything at the checkpoint, whose time then grows with what was written since the last one (3 to 4 s at shutdown after 3,400 blobs); one `syncfs(2)` of the file system, which also waits for what other processes wrote and does not exist on macOS; parallel flushes inside the request, which keep every request waiting for the disk.
+- A write-ahead log would make blobs reachable between checkpoints. It has to wait for the blobs a record names before the record is durable.
