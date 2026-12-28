@@ -1,11 +1,11 @@
 // Package lambdaproxy is the Lambda proxy integration plumbing the API
 // Gateway REST API (apigateway) and HTTP API (apigatewayv2) data planes
-// share: the bounded body read, the request the event reports, the
-// resource-policy check of the function, and the synchronous invocation
-// bounded by the integration timeout (apigateway-rest.md 5;
-// apigateway-http.md 5.5, 5.6, 13.3). Each service keeps what differs: its
-// gateway answers, its payload formats and how it maps an invocation's end
-// onto an answer.
+// share: the bounded body read, the request the event reports and the
+// trace header API Gateway adds to it, the resource-policy check of the
+// function, and the synchronous invocation bounded by the integration
+// timeout (apigateway-rest.md 5; apigateway-http.md 5.5, 5.6, 13.3). Each
+// service keeps what differs: its gateway answers, its payload formats and
+// how it maps an invocation's end onto an answer.
 package lambdaproxy
 
 import (
@@ -22,6 +22,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awserr"
 	"github.com/sustinbebustin/understudy/internal/httpevent"
+	"github.com/sustinbebustin/understudy/internal/ids"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/policydoc"
 	"github.com/sustinbebustin/understudy/internal/ref"
@@ -76,6 +77,27 @@ func EventRequest(c *kernel.Call, r *http.Request, rawPath string, body []byte) 
 		Method: r.Method, RawPath: rawPath, RawQuery: r.URL.RawQuery, Protocol: r.Proto,
 		Host: r.Host, Header: r.Header, SourceIP: source, Scheme: scheme, Port: port, Body: body,
 	}
+}
+
+// TraceHeader is the X-Amzn-Trace-Id the request event of c reports. API
+// Gateway adds one to every request: all 67 recorded proxy events carry it
+// though no client sent one, as the Root= part alone with the request's
+// time (APIGW1-16, APIGW2-07, APIGW2-08, recorded 2026-11-03;
+// apigateway-rest.md 5.1, apigateway-http.md 5.1). understudy derives it
+// from the call (ids.APIGatewayTraceIDFor). What AWS does with a header
+// the client sent, keep, extend or replace it, is unrecorded, so that one
+// is reported as sent.
+//
+// The function does not run under this trace: Lambda derives the
+// _X_AMZN_TRACE_ID of the invocation on its own, with another Root, where
+// a REST API's recorded responses show AWS's function running under the
+// event's Root (apigateway-rest.md 5.1; the data planes' coverage notes
+// declare it).
+func TraceHeader(c *kernel.Call) string {
+	if sent := c.Trace(); sent != "" {
+		return sent
+	}
+	return ids.APIGatewayTraceIDFor(c.ID(), c.Admitted().Wire().Unix())
 }
 
 // EscapedPath is the escaped path exactly as the client sent it: the

@@ -120,7 +120,9 @@ const (
 		"HTTP, HTTP_PROXY and AWS integrations, integration credentials, stage-variable uris, responseTransferMode STREAM and contentHandling answer 501; " +
 		"unrecorded: the answer to an unknown API id (APIGW1-07), which of GET and ANY serves HEAD (APIGW1-08), and whether the longer or the later-sorting of two matching selection patterns wins (APIGW1-12); " +
 		"inferred: a MOCK template with no statusCode or one outside 100..599 selects the default integration response; " +
-		"header names reach the event in canonical form (Test-Header), as AWS sent aUThorization as Authorization (APIGW1-16)"
+		"header names reach the event in canonical form (Test-Header), as AWS sent aUThorization as Authorization (APIGW1-16); " +
+		"the event's X-Amzn-Trace-Id is a client's own header as sent (unrecorded: AWS may extend or replace it), else the Root= API Gateway adds; " +
+		"the function's _X_AMZN_TRACE_ID has another Root, where AWS runs the function under the event's (APIGW1-16)"
 )
 
 // partial is a Partial mark: the base note, then note.

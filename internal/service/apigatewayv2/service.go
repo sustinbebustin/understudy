@@ -92,7 +92,9 @@ const (
 		"HEAD reaches only HEAD and ANY routes (inferred, unrecorded); " +
 		"AWS_IAM routes, CORS requests and integrations other than Lambda AWS_PROXY answer 501; " +
 		"parameter mapping, access logging and throttling are not applied; " +
-		"a 1.0 event reports header names as Go's HTTP server canonicalizes them, where AWS keeps the client's spelling"
+		"a 1.0 event reports header names as Go's HTTP server canonicalizes them, where AWS keeps the client's spelling; " +
+		"the event's x-amzn-trace-id is a client's own header as sent (unrecorded: AWS may extend or replace it), else the Root= API Gateway adds; " +
+		"the function's _X_AMZN_TRACE_ID has another Root (which Root AWS's function has is unrecorded for an HTTP API; a REST API's is the event's)"
 )
 
 // partial is a Partial mark: the base note, then note.

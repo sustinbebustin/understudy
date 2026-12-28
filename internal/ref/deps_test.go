@@ -226,11 +226,12 @@ func importRules() []importRule {
 		{"internal/service/sfn/asl/...", []string{"internal/service/sfn/asl/...", "internal/protocol/smithy/document", "internal/protocol/jsonx"}},
 		// The Lambda proxy plumbing of API Gateway's REST and HTTP APIs:
 		// the service vocabulary it shares with them, the httpevent leaf
-		// it builds the event request of, and Lambda's generated Invoke,
+		// it builds the event request of, the ids leaf it derives the
+		// request's trace header from, and Lambda's generated Invoke,
 		// never a service (ARCHITECTURE.md 2).
 		{"internal/lambdaproxy", []string{
 			"internal/api/lambdaapi", "internal/kernel", "internal/httpevent", "internal/authz", "internal/policydoc",
-			"internal/registry", "internal/aws", "internal/awserr", "internal/ref",
+			"internal/registry", "internal/aws", "internal/awserr", "internal/ref", "internal/ids",
 		}},
 		// SES is journal-only: nothing is ever sent, so it gets the service
 		// rule and nothing more, in particular never internal/egress (ses.md

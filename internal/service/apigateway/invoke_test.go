@@ -1,7 +1,10 @@
 package apigateway_test
 
 import (
+	"fmt"
+	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -162,6 +165,58 @@ func TestGreedyProxyEvent(t *testing.T) {
 		ev = calls[len(calls)-1].event(h)
 		if ev["path"] != "/proxy-value/" || obj(h, ev, "pathParameters")["proxy"] != "proxy-value" {
 			t.Errorf("trailing slash: path %v, pathParameters %v", ev["path"], ev["pathParameters"])
+		}
+	})
+}
+
+// addedTrace is the X-Amzn-Trace-Id API Gateway adds to a request: the
+// Root= part alone, Root=1-<8 hex>-<24 hex>, in all 8 recorded REST events
+// (APIGW1 15-with-permission and 16-*, recorded 2026-11-03;
+// apigateway-rest.md 5.1).
+var addedTrace = regexp.MustCompile(`^Root=1-([0-9a-f]{8})-[0-9a-f]{24}$`)
+
+// API Gateway adds X-Amzn-Trace-Id to a request whose client sent none
+// (APIGW1 16-get, recorded 2026-11-03: curl sent Host, User-Agent and
+// Accept; apigateway-rest.md 5.1). The event's header names are the
+// recorded ones, the header is in headers and multiValueHeaders alike
+// ("X-Amzn-Trace-Id": "Root=1-6aea0fd0-46b81a3245fd19c82fed097f"), and
+// its 8 hex digits are the request time in epoch seconds: 6aea0fd0 beside
+// requestTimeEpoch 1793724368550, as in every recorded event. Each request
+// gets its own.
+func TestEventCarriesTheTraceHeaderAPIGatewayAdds(t *testing.T) {
+	run(t, func(h *harness) {
+		id, _ := h.proxyAPI()
+		traces := map[string]bool{}
+		for range 2 {
+			r := h.request(http.MethodGet, pathURL(id, "/s/"), "")
+			r.Header.Set("User-Agent", "curl/8.23.0")
+			r.Header.Set("Accept", "*/*")
+			if rec := h.send(r); rec.Code != http.StatusOK {
+				t.Fatalf("GET /s/ = %d %s, want the function's 200", rec.Code, rec.Body)
+			}
+			calls := h.fn.invocations()
+			ev := calls[len(calls)-1].event(h)
+			headers := obj(h, ev, "headers")
+			want := []string{"Accept", "Host", "User-Agent", "X-Amzn-Trace-Id", "X-Forwarded-For", "X-Forwarded-Port", "X-Forwarded-Proto"}
+			if got := slices.Sorted(maps.Keys(headers)); !slices.Equal(got, want) {
+				t.Fatalf("headers names = %v, want the recorded %v", got, want)
+			}
+			trace, ok := headers["X-Amzn-Trace-Id"].(string)
+			m := addedTrace.FindStringSubmatch(trace)
+			if !ok || len(m) != 2 {
+				t.Fatalf("headers.X-Amzn-Trace-Id = %#v, want Root=1-<8 hex>-<24 hex>", headers["X-Amzn-Trace-Id"])
+			}
+			ms, ok := obj(h, ev, "requestContext")["requestTimeEpoch"].(float64)
+			if want := fmt.Sprintf("%08x", int64(ms)/1000); !ok || m[1] != want {
+				t.Errorf("X-Amzn-Trace-Id %q carries time %s, want %s: requestTimeEpoch %d in seconds", trace, m[1], want, int64(ms))
+			}
+			if got := anyStrings(obj(h, ev, "multiValueHeaders")["X-Amzn-Trace-Id"]); !slices.Equal(got, []string{trace}) {
+				t.Errorf("multiValueHeaders.X-Amzn-Trace-Id = %v, want [%s]", got, trace)
+			}
+			traces[trace] = true
+		}
+		if len(traces) != 2 {
+			t.Errorf("two requests carry %d trace ids %v, want one each", len(traces), slices.Collect(maps.Keys(traces)))
 		}
 	})
 }

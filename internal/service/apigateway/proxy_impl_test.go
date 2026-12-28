@@ -2,6 +2,7 @@ package apigateway_test
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/sustinbebustin/understudy/internal/api/apigatewayapi"
@@ -36,6 +37,30 @@ func TestSourceARNOfAnyMethodAndRoot(t *testing.T) {
 		h.allow("root", h.executionARN(id)+"/s/GET/")
 		if rec := h.get(id, "/s/"); rec.Code != http.StatusOK {
 			t.Errorf("GET /s/ with a permission for s/GET/ = %d %s, want 200", rec.Code, rec.Body)
+		}
+	})
+}
+
+// A request that sends its own X-Amzn-Trace-Id sees that value in the
+// event, as sent, in headers and multiValueHeaders. This is understudy's
+// choice, not AWS's recorded behavior: no recording sent the header
+// (APIGW1-16), so whether API Gateway keeps, extends or replaces it is
+// unknown (InvokeRestApi's coverage note says so).
+func TestClientTraceHeaderReachesTheEventAsSent(t *testing.T) {
+	const sent = "Root=1-5e5fe6fe-0123456789abcdef01234567;Sampled=1"
+	run(t, func(h *harness) {
+		id, _ := h.proxyAPI()
+		r := h.request(http.MethodGet, pathURL(id, "/s/"), "")
+		r.Header.Set("X-Amzn-Trace-Id", sent)
+		if rec := h.send(r); rec.Code != http.StatusOK {
+			t.Fatalf("GET /s/ = %d %s, want the function's 200", rec.Code, rec.Body)
+		}
+		ev := h.only().event(h)
+		if got := obj(h, ev, "headers")["X-Amzn-Trace-Id"]; got != sent {
+			t.Errorf("headers.X-Amzn-Trace-Id = %v, want the client's %s", got, sent)
+		}
+		if got := anyStrings(obj(h, ev, "multiValueHeaders")["X-Amzn-Trace-Id"]); !slices.Equal(got, []string{sent}) {
+			t.Errorf("multiValueHeaders.X-Amzn-Trace-Id = %v, want [%s]", got, sent)
 		}
 	})
 }

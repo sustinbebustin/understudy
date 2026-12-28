@@ -92,6 +92,37 @@ func TestPayloadV1Responses(t *testing.T) {
 	})
 }
 
+// A request that sends its own X-Amzn-Trace-Id sees that value in the
+// event, as sent, under the format's name. This is understudy's choice,
+// not AWS's recorded behavior: no recording sent the header (APIGW2-07,
+// APIGW2-08), so whether API Gateway keeps, extends or replaces it is
+// unknown (InvokeApi's coverage note says so).
+func TestClientTraceHeaderReachesTheEventAsSent(t *testing.T) {
+	const sent = "Root=1-5e5fe6fe-0123456789abcdef01234567;Sampled=1"
+	for version, name := range map[string]string{"2.0": "x-amzn-trace-id", "1.0": "X-Amzn-Trace-Id"} {
+		t.Run("payload "+version, func(t *testing.T) {
+			run(t, func(h *harness) {
+				id, _ := h.lambdaAPI(version, "GET /hello")
+				r := h.request(http.MethodGet, pathURL(id, "/hello"), "")
+				r.Header.Set("X-Amzn-Trace-Id", sent)
+				if rec := h.send(r); rec.Code != http.StatusOK {
+					t.Fatalf("GET /hello = %d %s, want the function's 200", rec.Code, rec.Body)
+				}
+				ev := h.only().event(h)
+				if got := strs(ev["headers"])[name]; got != sent {
+					t.Errorf("headers.%s = %q, want the client's %s", name, got, sent)
+				}
+				if version != "1.0" {
+					return
+				}
+				if mv, ok := obj(h, ev, "multiValueHeaders")[name].([]any); !ok || !slices.Equal(mv, []any{sent}) {
+					t.Errorf("multiValueHeaders.%s = %v, want [%s]", name, obj(h, ev, "multiValueHeaders")[name], sent)
+				}
+			})
+		})
+	}
+}
+
 // A 2.0 response's multiValueHeaders reach the client only when the
 // apigatewayv2.payload.unrecorded switch's V2MultiValueHeaders says so
 // (UNVERIFIED, apigateway-http.md 5.3, APIGW2-09); the format documents no
