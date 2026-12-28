@@ -8,8 +8,11 @@ import (
 	"net/url"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/ses"
 	"github.com/aws/aws-sdk-go-v2/service/sesv2"
 	"github.com/aws/aws-sdk-go-v2/service/sesv2/types"
@@ -178,22 +181,7 @@ func TestSESv2SendEmailFromAVerifiedAddressIsRecorded(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = client.DeleteEmailIdentity(context.Background(), &sesv2.DeleteEmailIdentityInput{EmailIdentity: aws.String(addr)})
 	})
-	verification := sesMessages(t, url.Values{"to": {addr}})
-	if len(verification) != 1 {
-		t.Fatalf("messages to %s = %+v, want the verification email", addr, verification)
-	}
-	link := verificationLink.FindString(verification[0].Text.Data)
-	if link == "" {
-		t.Fatalf("verification email has no link: %q", verification[0].Text.Data)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, http.NoBody)
-	ok(t, err, "GET verification link")
-	resp, err := http.DefaultClient.Do(req)
-	ok(t, err, "GET verification link")
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET %s = %d, want 200", link, resp.StatusCode)
-	}
+	clickVerificationLink(t, addr)
 
 	in := simpleV2(addr)
 	in.Content.Simple.Attachments = []types.Attachment{{FileName: aws.String("report.txt"), RawContent: []byte("attached")}}
@@ -205,6 +193,98 @@ func TestSESv2SendEmailFromAVerifiedAddressIsRecorded(t *testing.T) {
 		len(got[0].Attachments) != 1 || got[0].Attachments[0].FileName != "report.txt" || string(got[0].Attachments[0].Content) != "attached" {
 		t.Errorf("recorded %+v, want the v2 send with its attachment", got)
 	}
+}
+
+// clickVerificationLink verifies the address identity addr as its owner
+// would: it opens the link of the verification email understudy recorded
+// for it (ses.md 11.3).
+func clickVerificationLink(t *testing.T, addr string) {
+	t.Helper()
+	verification := sesMessages(t, url.Values{"to": {addr}})
+	if len(verification) != 1 {
+		t.Fatalf("messages to %s = %+v, want the verification email", addr, verification)
+	}
+	link := verificationLink.FindString(verification[0].Text.Data)
+	if link == "" {
+		t.Fatalf("verification email has no link: %q", verification[0].Text.Data)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, link, http.NoBody)
+	ok(t, err, "GET verification link")
+	resp, err := http.DefaultClient.Do(req)
+	ok(t, err, "GET verification link")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s = %d, want 200", link, resp.StatusCode)
+	}
+}
+
+// A user whose policy is the one AWS's guide gives an application,
+// ses:SendEmail on the sender's identity and on the configuration set,
+// sends through that set (iam-enforcement-surfaces.md 10.6; the guide's
+// policy lists identity/* and configuration-set/default-example_com
+// "because SES checks permission for it on every send from your domain").
+// The test guards one thing: the guide's policy is not refused. It passes
+// whether or not the set is asked about, so it does not show that a send
+// needs the grant on the set. That the same user without it is denied is
+// inferred from the guide and unrecorded (SES-34), and a server that does
+// not enforce IAM could not show it, so it is not asserted here;
+// understudy's refusal is tested in internal/server. The IAM loop
+// (conformance/iam-loop) runs this test under enforcement.
+func TestSESv2SendThroughAConfigurationSetWithTheGuidePolicy(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	client := sesv2.NewFromConfig(awsCfg)
+	iamClient := iam.NewFromConfig(awsCfg)
+	addr := name(t, "sesv2-set-sender") + "@example.com"
+	_, err := client.CreateEmailIdentity(ctx, &sesv2.CreateEmailIdentityInput{EmailIdentity: aws.String(addr)})
+	ok(t, err, "CreateEmailIdentity")
+	t.Cleanup(func() {
+		_, _ = client.DeleteEmailIdentity(context.Background(), &sesv2.DeleteEmailIdentityInput{EmailIdentity: aws.String(addr)})
+	})
+	clickVerificationLink(t, addr)
+	set := name(t, "sesv2-set")
+	_, err = client.CreateConfigurationSet(ctx, &sesv2.CreateConfigurationSetInput{ConfigurationSetName: aws.String(set)})
+	ok(t, err, "CreateConfigurationSet")
+	t.Cleanup(func() {
+		_, _ = client.DeleteConfigurationSet(context.Background(), &sesv2.DeleteConfigurationSetInput{ConfigurationSetName: aws.String(set)})
+	})
+
+	userName := name(t, "sesv2-set-sender")
+	_, err = iamClient.CreateUser(ctx, &iam.CreateUserInput{UserName: aws.String(userName)})
+	ok(t, err, "CreateUser")
+	t.Cleanup(func() {
+		_, _ = iamClient.DeleteUser(context.Background(), &iam.DeleteUserInput{UserName: aws.String(userName)})
+	})
+	arns := "arn:aws:ses:" + region() + ":" + account(t) + ":"
+	_, err = iamClient.PutUserPolicy(ctx, &iam.PutUserPolicyInput{
+		UserName: aws.String(userName), PolicyName: aws.String("send"),
+		PolicyDocument: aws.String(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendEmail","Resource":["` +
+			arns + `identity/` + addr + `","` + arns + `configuration-set/` + set + `"]}]}`),
+	})
+	ok(t, err, "PutUserPolicy")
+	t.Cleanup(func() {
+		_, _ = iamClient.DeleteUserPolicy(context.Background(), &iam.DeleteUserPolicyInput{UserName: aws.String(userName), PolicyName: aws.String("send")})
+	})
+	key, err := iamClient.CreateAccessKey(ctx, &iam.CreateAccessKeyInput{UserName: aws.String(userName)})
+	ok(t, err, "CreateAccessKey")
+	t.Cleanup(func() {
+		_, _ = iamClient.DeleteAccessKey(context.Background(), &iam.DeleteAccessKeyInput{UserName: aws.String(userName), AccessKeyId: key.AccessKey.AccessKeyId})
+	})
+
+	cfg := awsCfg.Copy()
+	cfg.Credentials = credentials.NewStaticCredentialsProvider(aws.ToString(key.AccessKey.AccessKeyId), aws.ToString(key.AccessKey.SecretAccessKey), "")
+	sender := sesv2.NewFromConfig(cfg)
+	in := simpleV2(addr)
+	in.ConfigurationSetName = aws.String(set)
+	// A new access key and its user's policy take a few seconds to reach
+	// every AWS endpoint, so the first send is retried.
+	eventually(t, 30*time.Second, time.Second, "SendEmail through the set as the user allowed on the identity and the set", func() (bool, string) {
+		out, err := sender.SendEmail(ctx, in)
+		if err != nil {
+			return false, err.Error()
+		}
+		return aws.ToString(out.MessageId) != "", "no MessageId"
+	})
 }
 
 // simpleV2 is a v2 Simple send from the given address to the mailbox

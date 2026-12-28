@@ -167,8 +167,9 @@ func (s *Service) Resources(scope aws.Scope) []kernel.Resource {
 func (s *Service) Scopes() []aws.Scope { return s.cells.Keys(store.ScopeKeys()) }
 
 // Switches lists the SES switches whose behavior is implemented, with the
-// value in effect, the condition-key derivations and the denial identity
-// (iam-enforcement-surfaces.md 12.5, 12.8).
+// value in effect, the condition-key derivations, the denial identity and
+// the resources a send is authorized on (iam-enforcement-surfaces.md
+// 10.6, 12.5, 12.8).
 func (s *Service) Switches() []fidelity.Entry {
 	return []fidelity.Entry{
 		storeSwitch(s.opts.Store).Entry(),
@@ -179,6 +180,7 @@ func (s *Service) Switches() []fidelity.Entry {
 		apiVersionV1Switch(s.bindings.AuthorizedOps(sesapi.Service())),
 		addressFormSwitch(),
 		denialSwitch(s.bindings.AuthorizedOps(sesapi.Service())),
+		configurationSetAuthorizationSwitch(),
 	}
 }
 
