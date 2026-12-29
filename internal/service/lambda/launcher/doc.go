@@ -72,14 +72,16 @@
 //     daemon (diagnose has the reasoning). With per-container waits there
 //     are no kill events, so an outside docker kill reads as an OOM kill.
 //   - An architecture mismatch is "exec format error" in the output, or
-//     exit 126 when the declared architecture differs from the daemon's;
+//     exit 126 when the Spec's architecture differs from the daemon's;
 //     exit 126 on the host's own architecture stays a plain exit (a
 //     non-executable bootstrap also exits 126). A daemon on a machine
 //     Lambda does not run (s390x, ppc64le) never yields a mismatch.
 //   - EnsureImage never replaces a local image by pulling when the pull
 //     could only come from AWS (an ECR reference) or from nowhere (a
 //     locally built image with no repository digest): both fail with a
-//     typed error naming the architectures instead.
+//     typed error naming the architectures instead. EnsureImageOrHost
+//     (lambda.architecture: host) takes the local image when it is for the
+//     daemon's architecture, asked of the daemon, which may be remote.
 //   - The runtime image table pins the multi-architecture index digest per
 //     runtime; images run as repository@digest. provided.al2023 and
 //     python3.13 are the digests the research ran against.

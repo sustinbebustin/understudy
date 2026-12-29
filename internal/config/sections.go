@@ -156,6 +156,11 @@ func (d *draft) applyLambda(l *fileLambda, where string) *Error {
 			return err
 		}
 	}
+	if l.Architecture != nil {
+		if err := choose(*l.Architecture, where+".architecture", map[string]ArchitectureMode{"strict": ArchitectureStrict, "host": ArchitectureHost}, &d.cfg.Lambda.Architecture); err != nil {
+			return err
+		}
+	}
 	for i, h := range l.HotReload {
 		m, err := d.hotReload(h, where+".hotReload["+strconv.Itoa(i)+"]")
 		if err != nil {

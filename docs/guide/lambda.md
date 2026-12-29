@@ -19,7 +19,7 @@ Zip functions run in these base images, pinned by digest. Each is pulled the fir
 understudy images pull --runtime python3.13 --runtime provided.al2023
 ```
 
-`Architectures` is honored: an `arm64` function on an `x86_64` host needs a QEMU binfmt handler, which `understudy doctor` checks for.
+`Architectures` is honored: an `arm64` function on an `x86_64` host needs a QEMU binfmt handler, which `understudy doctor` checks for. An image function can run on an image built for the host instead: see [An image built for another architecture](#an-image-built-for-another-architecture).
 
 ## A zip function
 
@@ -74,6 +74,32 @@ aws lambda wait function-active-v2 --function-name img-hello
 ```
 
 An image function is `Pending` until its image is resolved, so wait for `Active` as you would on AWS.
+
+### An image built for another architecture
+
+By default an image function runs only on an image of the architecture it declares: with `--architectures arm64` and a local image for `amd64` alone, the function becomes `Failed` and `StateReason` names both. When the Terraform you deploy says `arm64` but the machine builds `amd64`, set `lambda.architecture` to `host` in `understudy.json` rather than cross-building or editing the Terraform:
+
+```json
+{"lambda": {"architecture": "host"}}
+```
+
+A function whose image is local only for the Docker daemon's architecture then runs on that image. `Architectures` is returned as declared, so a second `terraform plan` stays empty, and each deployment that runs on another architecture journals one advisory:
+
+```sh
+aws lambda create-function --function-name img-hello --package-type Image --architectures arm64 \
+  --code ImageUri=000000000000.dkr.ecr.us-east-1.amazonaws.com/hello:latest \
+  --role arn:aws:iam::000000000000:role/worker
+aws lambda wait function-active-v2 --function-name img-hello
+understudy journal --kind advisory
+```
+
+```
+3      2026-12-29T22:18:09.112392759Z  advisory       000000000000/us-east-1 architecture-substituted: the function declares arm64 but runs as x86_64, because its image 000000000000.dkr.ecr.us-east-1.amazonaws.com/hello:latest is present locally only for x86_64; AWS would run it as arm64 (lambda.architecture: host)
+```
+
+- The architecture that counts is the Docker daemon's, not the one understudy runs on, so it also works with a remote daemon.
+- A local image for the daemon's architecture is used as it is, even when a registry has the declared one. With no local image, the declared platform is pulled.
+- Zip functions are unaffected: they run the base image of the architecture they declare.
 
 ## Layers
 

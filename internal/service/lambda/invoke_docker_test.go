@@ -117,6 +117,13 @@ type stackServices struct {
 
 func newDockerStack(t *testing.T, extra ...stackServices) *dockerStack {
 	t.Helper()
+	return newDockerStackWith(t, lambda.Options{}, extra...)
+}
+
+// newDockerStackWith is newDockerStack with the Lambda service's options,
+// whose Images it sets.
+func newDockerStackWith(t *testing.T, o lambda.Options, extra ...stackServices) *dockerStack {
+	t.Helper()
 	ctx := t.Context()
 	client := configtest.EngineClient(t)
 	top, err := new(topology.Detector).Detect(ctx, client, topology.Options{})
@@ -176,7 +183,8 @@ func newDockerStack(t *testing.T, extra ...stackServices) *dockerStack {
 		t.Fatal(err)
 	}
 	deps := kernel.ServiceDeps{Kernel: k, Binder: k.Binder(lambdaapi.Service()), Clock: clk, IDs: src, Blob: blobs, Identity: idStore, Docker: client, Log: k.Log()}
-	svc := lambda.New(deps, lambda.Options{Images: l})
+	o.Images = l
+	svc := lambda.New(deps, o)
 	x, err := lambda.NewExecution(svc, deps, lambda.ExecutionOptions{
 		Pool: p, Docker: client.Endpoint().String(), Images: l, Code: code, Logs: lambda.ContainerLogs(l),
 	})

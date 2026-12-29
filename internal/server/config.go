@@ -446,6 +446,7 @@ func (NetworkDisabled) isLambdaNetwork() {}
 // default.
 type Switches struct {
 	LambdaTransitions  LambdaTransitions
+	LambdaArchitecture LambdaArchitecture
 	SQSDeletedRecently SQSDeletedRecently
 	S3CrossRegion      S3CrossRegion
 	STSAssumeRole      STSAssumeRole
@@ -456,6 +457,8 @@ type Switches struct {
 type (
 	// LambdaTransitions is lambda.stateTransitions.
 	LambdaTransitions = lambda.StateTransitions
+	// LambdaArchitecture is lambda.architecture.
+	LambdaArchitecture = lambda.ArchitectureMode
 	// SQSDeletedRecently is sqs.queueDeletedRecently.
 	SQSDeletedRecently = sqs.DeletedRecently
 	// S3CrossRegion is s3.crossRegion.
@@ -475,6 +478,8 @@ type (
 const (
 	LambdaTransitionsFinal    = lambda.TransitionsFinal
 	LambdaTransitionsClock    = lambda.TransitionsClock
+	LambdaArchitectureStrict  = lambda.ArchitectureStrict
+	LambdaArchitectureHost    = lambda.ArchitectureHost
 	SQSDeletedRecentlyIgnore  = sqs.DeletedRecentlyIgnore
 	SQSDeletedRecentlyEnforce = sqs.DeletedRecentlyEnforce
 	S3CrossRegionAWS          = s3.CrossRegionAWS

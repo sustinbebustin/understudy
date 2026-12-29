@@ -297,6 +297,12 @@ func (f *fakeImages) EnsureImage(_ context.Context, image string, arch launcher.
 	return launcher.Image{Ref: image, Digest: "sha256:" + hex.EncodeToString(sum[:]), Kind: launcher.RepositoryDigest, Architecture: arch}, nil
 }
 
+// EnsureImageOrHost is EnsureImage: every image is present for whatever
+// architecture is asked for.
+func (f *fakeImages) EnsureImageOrHost(ctx context.Context, image string, declared launcher.Architecture, progress func(docker.Progress)) (launcher.Image, error) {
+	return f.EnsureImage(ctx, image, declared, progress)
+}
+
 func (f *fakeImages) requested() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

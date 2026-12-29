@@ -902,7 +902,10 @@ func wiredServices() []wiredService {
 			return dynamodb.NewStreams(d, c.dynamodb)
 		}},
 		{lambdaapi.Service(), func(d kernel.ServiceDeps, c *construction) serveradmin.Service {
-			c.lambda, c.lambdaDeps = lambda.New(d, lambda.Options{StateTransitions: c.switches.LambdaTransitions, Images: c.images, HotReloadRoots: c.hotReloadRoots}), d
+			c.lambda, c.lambdaDeps = lambda.New(d, lambda.Options{
+				StateTransitions: c.switches.LambdaTransitions, Architecture: c.switches.LambdaArchitecture,
+				Images: c.images, HotReloadRoots: c.hotReloadRoots,
+			}), d
 			return c.lambda
 		}},
 		// After Lambda's row: a Lambda proxy integration reads the function

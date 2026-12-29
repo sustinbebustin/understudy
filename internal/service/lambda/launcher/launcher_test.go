@@ -896,6 +896,75 @@ func TestEnsureImageNeverPullsOverALocalImageItCannotReplace(t *testing.T) {
 	}
 }
 
+// Under lambda.architecture: host an image present only for the daemon's
+// architecture is used as it is, whatever kind of reference names it, and
+// reported with its own architecture; the declared platform is pulled only
+// when no local image exists, and a local image for neither architecture
+// answers as EnsureImage does.
+func TestEnsureImageOrHost(t *testing.T) {
+	const (
+		ecr      = "123456789012.dkr.ecr.eu-west-1.amazonaws.com/app:latest"
+		registry = "registry.example/app:1"
+		built    = "my-function:dev"
+	)
+	digest := []string{"registry.example/app@sha256:e10c4765865b384b15eacc855a3f25ac61745d8dd1f510217deecf23b88fdbd5"}
+	cases := map[string]struct {
+		daemon   string // Info.Architecture
+		ref      string
+		local    *docker.Image
+		declared launcher.Architecture
+		want     launcher.Architecture // empty when it fails
+		pulls    []string
+	}{
+		"ECR image for the host":            {daemon: "x86_64", ref: ecr, local: &docker.Image{Architecture: "amd64"}, declared: launcher.ARM64, want: launcher.X86},
+		"local build for the host":          {daemon: "x86_64", ref: built, local: &docker.Image{Architecture: "amd64"}, declared: launcher.ARM64, want: launcher.X86},
+		"registry image for the host":       {daemon: "x86_64", ref: registry, local: &docker.Image{Architecture: "amd64", RepoDigests: digest}, declared: launcher.ARM64, want: launcher.X86},
+		"arm64 daemon":                      {daemon: "aarch64", ref: ecr, local: &docker.Image{Architecture: "arm64"}, declared: launcher.X86, want: launcher.ARM64},
+		"declared architecture present":     {daemon: "x86_64", ref: ecr, local: &docker.Image{Architecture: "arm64"}, declared: launcher.ARM64, want: launcher.ARM64},
+		"no local image":                    {daemon: "x86_64", ref: registry, declared: launcher.ARM64, want: launcher.ARM64, pulls: []string{"linux/arm64"}},
+		"ECR image for another machine":     {daemon: "x86_64", ref: ecr, local: &docker.Image{Architecture: "arm64"}, declared: launcher.X86},
+		"daemon on a machine Lambda is not": {daemon: "s390x", ref: ecr, local: &docker.Image{Architecture: "s390x"}, declared: launcher.X86},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			d := dockertest.New(t, dockertest.Options{Info: docker.Info{Architecture: tc.daemon}})
+			if tc.local != nil {
+				d.AddImage(tc.ref, *tc.local)
+			}
+			d.AddRemoteImage(registry, dockertest.Remote{Image: docker.Image{Architecture: "arm64"}})
+			img, err := newLauncher(t, d, bridge()).EnsureImageOrHost(t.Context(), tc.ref, tc.declared, nil)
+			if img.Architecture != tc.want || (err != nil) != (tc.want == "") {
+				t.Errorf("EnsureImageOrHost = %+v, %v; want an image for %q", img, err, tc.want)
+			}
+			if _, refused := errors.AsType[*launcher.ECRImageError](err); err != nil && !refused {
+				t.Errorf("error = %v, want EnsureImage's *ECRImageError", err)
+			}
+			var pulls []string
+			for _, r := range d.Requests() {
+				if strings.HasSuffix(r.Path, "/images/create") {
+					pulls = append(pulls, r.Query.Get("platform"))
+				}
+			}
+			if !slices.Equal(pulls, tc.pulls) {
+				t.Errorf("pulled platforms %v, want %v", pulls, tc.pulls)
+			}
+		})
+	}
+}
+
+// A daemon that cannot say what it runs on fails the resolution: the image
+// is neither refused nor replaced by a guess.
+func TestEnsureImageOrHostNeedsTheDaemonsArchitecture(t *testing.T) {
+	const ref = "my-function:dev"
+	d := dockertest.New(t, dockertest.Options{})
+	d.AddImage(ref, docker.Image{Architecture: "amd64"})
+	d.FailNext("GET /info", 500, "info is broken")
+	_, err := newLauncher(t, d, bridge()).EnsureImageOrHost(t.Context(), ref, launcher.ARM64, nil)
+	if err == nil || !strings.Contains(err.Error(), "info is broken") || !strings.Contains(err.Error(), ref) {
+		t.Errorf("EnsureImageOrHost = %v, want the daemon's error and the image", err)
+	}
+}
+
 func TestEnsureImageFailures(t *testing.T) {
 	d := dockertest.New(t, dockertest.Options{})
 	d.AddRemoteImage("registry.example/broken:1", dockertest.Remote{Error: "toomanyrequests: rate limit"})

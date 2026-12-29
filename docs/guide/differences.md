@@ -99,6 +99,7 @@ The only Kinesis recording is of its access-denial answer (`kinesis/IAM-ENF/36-k
   - `S3ObjectStorageMode REFERENCE` copies the archive as `COPY` does, the account's code-storage quota is not enforced, and layers are never signed.
   - Two layers with a file and a directory at the same path fail the invoke, since what AWS does is unrecorded.
 - A runtime's base image is pulled on a zip function's first invoke, not at `CreateFunction`; `understudy images pull` pulls them ahead.
+- Under `lambda.architecture: host`, an image function whose image is local only for the Docker daemon's architecture runs on it whatever `Architectures` it declares, where AWS runs only the declared one. `Architectures` is returned as declared, and each such deployment journals one `architecture-substituted` advisory. The default, `strict`, fails the function ([An image built for another architecture](lambda.md#an-image-built-for-another-architecture)).
 - `EphemeralStorage` is not enforced: `/tmp` is an unsized volume.
 - Data written to `/tmp` counts against the function's memory until the host writes it to disk. On a host with a slow disk, such as a GitHub-hosted runner, a function that writes a file close to or larger than its memory size without syncing can end in `Runtime.OutOfMemory` where Lambda succeeds. Syncing as it writes (`fsync`), or a larger `MemorySize`, avoids it.
 

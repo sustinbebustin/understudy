@@ -20,7 +20,8 @@
 //     settings (accounts, regions, s3, lambda, sqs, ses, iam, dynamodb,
 //     journal, faults) are file sections only. The fidelity switches are
 //     keyed by their switch names (s3.crossRegion,
-//     lambda.stateTransitions, sqs.queueDeletedRecently, iam.assumeRole).
+//     lambda.stateTransitions, lambda.architecture,
+//     sqs.queueDeletedRecently, iam.assumeRole).
 //   - sns.httpDelivery.allow is a JSON array of strings in the file and
 //     comma-separated text in its flag and variable, entries untrimmed,
 //     and an empty flag is the empty list. It is parsed at load by

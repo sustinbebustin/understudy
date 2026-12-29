@@ -128,8 +128,11 @@ type Credentials struct {
 type Spec struct {
 	Function   Function
 	Generation uint64
-	// Image is the reference to run, as EnsureImage resolved it.
-	Image        string
+	// Image is the reference to run, as EnsureImage or EnsureImageOrHost
+	// resolved it.
+	Image string
+	// Architecture is what the container runs as: the one the function
+	// declares, or its image's own where EnsureImageOrHost chose that.
 	Architecture Architecture
 	Code         Code
 	MemoryMB     int

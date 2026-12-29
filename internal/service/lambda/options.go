@@ -15,6 +15,8 @@ import (
 type Options struct {
 	// StateTransitions is the lambda.stateTransitions switch.
 	StateTransitions StateTransitions
+	// Architecture is the lambda.architecture switch.
+	Architecture ArchitectureMode
 	// Images makes container images present for image functions; a
 	// *launcher.Launcher. nil means no Docker daemon is reachable, so an
 	// image function becomes Failed with a message naming its image.
@@ -56,8 +58,53 @@ func (t StateTransitions) String() string {
 	}
 }
 
+// ArchitectureMode is the lambda.architecture switch: which local images an
+// image function may run on (ADR 0010, amendment 2026-12-29). A zip
+// function always runs on its declared architecture's base image.
+type ArchitectureMode uint8
+
+// ArchitectureMode values. The zero value is ArchitectureStrict.
+const (
+	// ArchitectureStrict runs an image function only on an image of the
+	// architecture it declares, as AWS does.
+	ArchitectureStrict ArchitectureMode = iota
+	// ArchitectureHost also runs it on a local image built for the Docker
+	// daemon's architecture, and journals an architecture-substituted
+	// Advisory once per deployment.
+	ArchitectureHost
+)
+
+// String returns the switch value as configured: "strict" or "host".
+func (m ArchitectureMode) String() string {
+	switch m {
+	case ArchitectureStrict:
+		return "strict"
+	case ArchitectureHost:
+		return "host"
+	default:
+		return "ArchitectureMode(" + strconv.Itoa(int(m)) + ")"
+	}
+}
+
 // ImageSource makes a container image present for an architecture and
-// reports its digest. *launcher.Launcher implements it.
+// reports its digest and its own architecture. *launcher.Launcher
+// implements it.
 type ImageSource interface {
+	// EnsureImage makes ref present for arch, or fails.
 	EnsureImage(ctx context.Context, ref string, arch launcher.Architecture, progress func(docker.Progress)) (launcher.Image, error)
+	// EnsureImageOrHost is EnsureImage, but takes a local image of the
+	// Docker daemon's architecture as it is.
+	EnsureImageOrHost(ctx context.Context, ref string, declared launcher.Architecture, progress func(docker.Progress)) (launcher.Image, error)
+}
+
+// ensureImage makes ref present through images under the switch, and
+// returns it with the architecture a function runs it as: the declared
+// one, unless ArchitectureHost took an image of another.
+func (m ArchitectureMode) ensureImage(ctx context.Context, images ImageSource, ref string, declared launcher.Architecture) (launcher.Image, error) {
+	if m == ArchitectureHost {
+		return images.EnsureImageOrHost(ctx, ref, declared, nil)
+	}
+	img, err := images.EnsureImage(ctx, ref, declared, nil)
+	img.Architecture = declared
+	return img, err
 }

@@ -68,6 +68,7 @@ func Defaults(p Placement) Config {
 			IdleTimeout:      DefaultIdleTimeout,
 			MaxEnvironments:  DefaultMaxEnvironments,
 			StateTransitions: TransitionsFinal,
+			Architecture:     ArchitectureStrict,
 		},
 		SQS:      SQS{DeletedRecently: DeletedRecentlyIgnore},
 		IAM:      IAM{AssumeRole: AssumeRoleStrict},

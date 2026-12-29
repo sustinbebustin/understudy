@@ -70,7 +70,7 @@ const exampleFile = `  {
     "s3": {"baseDomains": ["s3.dev.localhost"], "crossRegion": "aws"},
     "lambda": {
       "network": "auto", "startConcurrency": 16, "maxEnvironments": 64, "idleTimeout": "10m",
-      "stateTransitions": "final",
+      "stateTransitions": "final", "architecture": "strict",
       "hotReload": [{"function": "worker", "dir": "/abs/path/to/build", "account": "000000000000", "region": "us-east-1"}],
       "hotReloadRoots": ["/abs/path/to/builds"]
     },
@@ -95,6 +95,9 @@ const sectionChoices = `
   s3.crossRegion             aws or lenient
   lambda.network             auto, disabled, or bridge with "bridgeGateway": "172.17.0.1"
   lambda.stateTransitions    final or clock
+  lambda.architecture        strict or host: host runs an image function on a local image
+                             built for the Docker daemon's architecture when the function
+                             declares the other one; zip functions are unaffected
   lambda.hotReload           functions whose code is read from a host directory; account and
                              region may be left out
   lambda.hotReloadRoots      directories a binding made with 'understudy lambda hot-reload'
@@ -276,6 +279,7 @@ func serverConfig(cfg config.Config, version string) server.Config {
 		DynamoDBMemory: cfg.DynamoDB.MemoryLimit,
 		Switches: server.Switches{
 			LambdaTransitions:  server.LambdaTransitionsFinal,
+			LambdaArchitecture: server.LambdaArchitectureStrict,
 			SQSDeletedRecently: server.SQSDeletedRecentlyIgnore,
 			S3CrossRegion:      server.S3CrossRegionAWS,
 			STSAssumeRole:      server.STSAssumeRoleMustExist,
@@ -294,6 +298,9 @@ func serverConfig(cfg config.Config, version string) server.Config {
 	}
 	if cfg.Lambda.StateTransitions == config.TransitionsClock {
 		s.Switches.LambdaTransitions = server.LambdaTransitionsClock
+	}
+	if cfg.Lambda.Architecture == config.ArchitectureHost {
+		s.Switches.LambdaArchitecture = server.LambdaArchitectureHost
 	}
 	if cfg.SQS.DeletedRecently == config.DeletedRecentlyEnforce {
 		s.Switches.SQSDeletedRecently = server.SQSDeletedRecentlyEnforce

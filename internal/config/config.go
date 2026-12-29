@@ -326,6 +326,7 @@ type Lambda struct {
 	// MaxEnvironments bounds all environments.
 	MaxEnvironments  int
 	StateTransitions StateTransitions
+	Architecture     ArchitectureMode
 	HotReload        []HotReload
 	// HotReloadRoots are the absolute directories a hot-reload binding made
 	// through an API must resolve under (lambda.hotReloadRoots); nil, when
@@ -363,6 +364,19 @@ const (
 	TransitionsFinal StateTransitions = iota
 	// TransitionsClock keeps the intermediate states on the clock.
 	TransitionsClock
+)
+
+// ArchitectureMode is the lambda.architecture switch.
+type ArchitectureMode uint8
+
+// ArchitectureMode values.
+const (
+	// ArchitectureStrict runs an image function only on an image of the
+	// architecture it declares, as AWS does.
+	ArchitectureStrict ArchitectureMode = iota
+	// ArchitectureHost also runs it on a local image built for the Docker
+	// daemon's architecture.
+	ArchitectureHost
 )
 
 // HotReload binds Dir, an absolute host path, as Function's code. A zero

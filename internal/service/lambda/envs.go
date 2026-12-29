@@ -394,9 +394,13 @@ func (x *Execution) spec(ctx context.Context, t *target, s *slot, gen uint64, ov
 			return launcher.Spec{}, err
 		}
 	case ImageCode:
-		if spec.Image, err = x.pinnedImage(ctx, code, arch); err != nil {
+		img, err := x.pinnedImage(ctx, code, arch)
+		if err != nil {
 			return launcher.Spec{}, err
 		}
+		// Under lambda.architecture: host the image decides what the
+		// environment runs as, not the declared architecture.
+		spec.Image, spec.Architecture = img.Ref, img.Architecture
 		image := launcher.ImageCode{}
 		if settings := cfg.Image; settings != nil {
 			image.EntryPoint, image.Command, image.WorkingDirectory = settings.EntryPoint, settings.Command, smithy.Deref(settings.WorkingDirectory)
@@ -416,7 +420,7 @@ func (x *Execution) zipCode(ctx context.Context, spec *launcher.Spec, dir string
 	if !ok {
 		return fmt.Errorf("understudy pins no base image for the runtime %s; the runtimes it runs are listed by `understudy images pull --help`", cfg.Runtime)
 	}
-	image, err := x.resolveImage(ctx, arch, img.Ref())
+	image, err := x.resolveImage(ctx, ArchitectureStrict, arch, img.Ref())
 	if err != nil {
 		return err
 	}
@@ -426,7 +430,7 @@ func (x *Execution) zipCode(ctx context.Context, spec *launcher.Spec, dir string
 			return err
 		}
 	}
-	spec.Image, spec.Code = image, code
+	spec.Image, spec.Code = image.Ref, code
 	return nil
 }
 
@@ -449,17 +453,18 @@ func functionEnvironment(cfg Config) map[string]string {
 	return env
 }
 
-// pinnedImage is the reference of the image code's last deployment
-// recorded: its repository digest, so a local rebuild under the same tag
-// changes nothing until UpdateFunctionCode, as on AWS. An image built
-// locally under Docker's classic image store has no repository digest and
-// was recorded by its image ID, which is resolved as is: repository@<image
-// ID> is never present and, not being ECR, would be pulled. An image code
-// saved before kinds were recorded tries both, the repository digest
-// first.
-func (x *Execution) pinnedImage(ctx context.Context, code ImageCode, arch launcher.Architecture) (string, error) {
+// pinnedImage is the image the code's last deployment recorded, made
+// present for the declared architecture as the lambda.architecture switch
+// allows. It is named by its repository digest, so a local rebuild under
+// the same tag changes nothing until UpdateFunctionCode, as on AWS. An
+// image built locally under Docker's classic image store has no repository
+// digest and was recorded by its image ID, which is resolved as is:
+// repository@<image ID> is never present and, not being ECR, would be
+// pulled. An image code saved before kinds were recorded tries both, the
+// repository digest first.
+func (x *Execution) pinnedImage(ctx context.Context, code ImageCode, declared launcher.Architecture) (launcher.Image, error) {
 	if code.Digest == "" {
-		return "", fmt.Errorf("no digest is recorded for the image %s; deploy it again with UpdateFunctionCode", code.URI)
+		return launcher.Image{}, fmt.Errorf("no digest is recorded for the image %s; deploy it again with UpdateFunctionCode", code.URI)
 	}
 	byDigest := launcher.Repository(code.URI) + "@" + code.Digest
 	var refs []string
@@ -471,21 +476,21 @@ func (x *Execution) pinnedImage(ctx context.Context, code ImageCode, arch launch
 	case DigestUnrecorded:
 		refs = []string{byDigest, code.Digest}
 	default:
-		return "", fmt.Errorf("the image %s was recorded with the unknown digest kind %q; deploy it again with UpdateFunctionCode", code.URI, code.DigestKind)
+		return launcher.Image{}, fmt.Errorf("the image %s was recorded with the unknown digest kind %q; deploy it again with UpdateFunctionCode", code.URI, code.DigestKind)
 	}
-	image, err := x.resolveImage(ctx, arch, refs...)
+	image, err := x.resolveImage(ctx, x.svc.opts.Architecture, declared, refs...)
 	if err != nil {
-		return "", fmt.Errorf("the image %s as deployed (%s) is not present: %w; build or pull it again, or deploy the image now tagged %s with UpdateFunctionCode", code.URI, code.Digest, err, code.URI)
+		return launcher.Image{}, fmt.Errorf("the image %s as deployed (%s) is not present: %w; build or pull it again, or deploy the image now tagged %s with UpdateFunctionCode", code.URI, code.Digest, err, code.URI)
 	}
 	return image, nil
 }
 
-// resolveImage makes the first of refs that can be present for arch
-// present and returns the reference the daemon resolved. The answer is
+// resolveImage makes the first of refs that can be present for arch under
+// mode present and returns the image the daemon resolved. The answer is
 // remembered under the first reference, so warm invocations make no
 // Docker round trip; forgetImage drops it when a container start fails.
-func (x *Execution) resolveImage(ctx context.Context, arch launcher.Architecture, refs ...string) (string, error) {
-	key := imageRequest{ref: refs[0], arch: arch}
+func (x *Execution) resolveImage(ctx context.Context, mode ArchitectureMode, arch launcher.Architecture, refs ...string) (launcher.Image, error) {
+	key := imageRequest{ref: refs[0], arch: arch, mode: mode}
 	x.imagesMu.Lock()
 	resolved, ok := x.resolved[key]
 	x.imagesMu.Unlock()
@@ -494,30 +499,33 @@ func (x *Execution) resolveImage(ctx context.Context, arch launcher.Architecture
 	}
 	var errs []error
 	for _, r := range refs {
-		img, err := x.images.EnsureImage(ctx, r, arch, nil)
+		img, err := mode.ensureImage(ctx, x.images, r, arch)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		x.imagesMu.Lock()
-		x.resolved[key] = img.Ref
+		x.resolved[key] = img
 		x.imagesMu.Unlock()
-		return img.Ref, nil
+		return img, nil
 	}
-	return "", errors.Join(errs...)
+	return launcher.Image{}, errors.Join(errs...)
 }
 
 // forgetImage drops every remembered resolution to image.
 func (x *Execution) forgetImage(image string) {
 	x.imagesMu.Lock()
 	defer x.imagesMu.Unlock()
-	maps.DeleteFunc(x.resolved, func(_ imageRequest, ref string) bool { return ref == image })
+	maps.DeleteFunc(x.resolved, func(_ imageRequest, img launcher.Image) bool { return img.Ref == image })
 }
 
-// imageRequest is an image asked for an architecture.
+// imageRequest is an image asked for an architecture under a
+// lambda.architecture mode, which a zip function's base image and an image
+// function naming the same image do not share.
 type imageRequest struct {
 	ref  string
 	arch launcher.Architecture
+	mode ArchitectureMode
 }
 
 // PullImages makes the pinned runtime base images present for the host's

@@ -91,7 +91,8 @@ A few behaviors are file settings, because AWS's own behavior would slow tests d
 |---|---|---|
 | `s3.crossRegion` | `aws`, `lenient` | `aws` refuses a bucket request signed for another region, as AWS does; `lenient` serves it and journals a warning |
 | `lambda.stateTransitions` | `final`, `clock` | `final` makes functions `Active` before the call returns; `clock` restores `Pending` and `InProgress` on the emulator clock, for SDK waiter tests |
+| `lambda.architecture` | `strict`, `host` | `strict` runs an image function only on an image of the architecture it declares, as AWS does; `host` also runs it on a local image built for the Docker daemon's architecture, and journals an advisory once per deployment ([Lambda](lambda.md#an-image-built-for-another-architecture)) |
 | `sqs.queueDeletedRecently` | `ignore`, `enforce` | `ignore` frees a deleted queue's name at once; `enforce` refuses re-creating it for 60 seconds, as AWS does |
 | `iam.assumeRole` | `strict`, `lenient` | `strict` refuses `AssumeRole` for a role that does not exist; `lenient` allows it. Under `--iam-enforce enforce` such a role is denied whatever this says |
 
-`iam.assumeRole` is also the flag `--iam-assume-role`. `understudy coverage --switches` lists every fidelity switch, the last three above among them, with its value and the evidence behind it. `s3.crossRegion` is a configuration setting only and is not listed there.
+`iam.assumeRole` is also the flag `--iam-assume-role`. `understudy coverage --switches` lists every fidelity switch, the last four above among them, with its value and the evidence behind it. `s3.crossRegion` is a configuration setting only and is not listed there.

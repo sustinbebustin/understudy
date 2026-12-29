@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -55,8 +56,10 @@ type Image struct {
 	Ref string
 	// Digest is the repository digest the daemon recorded for Ref, or the
 	// image ID for an image built locally that has none, as Kind says.
-	Digest       string
-	Kind         DigestKind
+	Digest string
+	Kind   DigestKind
+	// Architecture is the image's own, which EnsureImageOrHost may answer
+	// with where another was asked for.
 	Architecture Architecture
 }
 
@@ -85,10 +88,22 @@ func (k DigestKind) String() string {
 	}
 }
 
+// imageKey is an image request; equal ones share one flight.
 type imageKey struct {
-	ref  string
-	arch Architecture
+	ref    string
+	arch   Architecture
+	accept acceptance
 }
+
+// acceptance is which local images answer a request.
+type acceptance uint8
+
+const (
+	// declaredOnly takes an image of the requested architecture.
+	declaredOnly acceptance = iota
+	// hostToo also takes one of the Docker daemon's architecture.
+	hostToo
+)
 
 // EnsureImage makes ref present for arch: a local image of that
 // architecture is used as is (local tags first, so `docker build -t
@@ -103,12 +118,27 @@ type imageKey struct {
 // architecture fails with *ImageArchitectureError rather than being
 // replaced by a pull. A failed pull is a *PullError.
 func (l *Launcher) EnsureImage(ctx context.Context, ref string, arch Architecture, progress func(docker.Progress)) (Image, error) {
-	return doReporting(ctx, &l.pulls, imageKey{ref: ref, arch: arch}, progress, func(ctx context.Context, report func(docker.Progress)) (Image, error) {
-		return l.ensureImage(ctx, ref, arch, report)
+	return l.shareImage(ctx, imageKey{ref: ref, arch: arch, accept: declaredOnly}, progress)
+}
+
+// EnsureImageOrHost is EnsureImage for lambda.architecture: host: a local
+// image for the Docker daemon's own architecture is used as is where
+// EnsureImage would refuse it or pull declared's platform over it, so the
+// returned Image's Architecture, not declared, is what a container of it
+// runs. With no local image declared's platform is pulled, and a local
+// image for neither architecture is answered as EnsureImage answers it.
+func (l *Launcher) EnsureImageOrHost(ctx context.Context, ref string, declared Architecture, progress func(docker.Progress)) (Image, error) {
+	return l.shareImage(ctx, imageKey{ref: ref, arch: declared, accept: hostToo}, progress)
+}
+
+func (l *Launcher) shareImage(ctx context.Context, key imageKey, progress func(docker.Progress)) (Image, error) {
+	return doReporting(ctx, &l.pulls, key, progress, func(ctx context.Context, report func(docker.Progress)) (Image, error) {
+		return l.ensureImage(ctx, key, report)
 	})
 }
 
-func (l *Launcher) ensureImage(ctx context.Context, ref string, arch Architecture, progress func(docker.Progress)) (Image, error) {
+func (l *Launcher) ensureImage(ctx context.Context, key imageKey, progress func(docker.Progress)) (Image, error) {
+	ref, arch := key.ref, key.arch
 	img, err := l.client.ImageInspect(ctx, ref)
 	switch {
 	case err != nil && !docker.IsNotFound(err):
@@ -116,7 +146,11 @@ func (l *Launcher) ensureImage(ctx context.Context, ref string, arch Architectur
 	case err != nil && isECR(ref):
 		return Image{}, &ECRImageError{Ref: ref}
 	case err == nil:
-		if got, known := machineArchitecture(img.Architecture); known && got == arch {
+		usable, err := l.accepts(ctx, key, img)
+		if err != nil {
+			return Image{}, err
+		}
+		if usable {
 			return present(ref, arch, img), nil
 		}
 		if isECR(ref) {
@@ -136,7 +170,32 @@ func (l *Launcher) ensureImage(ctx context.Context, ref string, arch Architectur
 	return present(ref, arch, img), nil
 }
 
-func present(ref string, arch Architecture, img docker.Image) Image {
+// accepts reports whether the local image img answers key.
+func (l *Launcher) accepts(ctx context.Context, key imageKey, img docker.Image) (bool, error) {
+	got, known := machineArchitecture(img.Architecture)
+	switch {
+	case !known:
+		return false, nil
+	case got == key.arch:
+		return true, nil
+	case key.accept == declaredOnly:
+		return false, nil
+	}
+	info, err := l.client.Info(ctx)
+	if err != nil {
+		return false, fmt.Errorf("image %s is present locally only for %s, and reading the Docker daemon's architecture to decide whether it can run there failed: %w", key.ref, img.Architecture, err)
+	}
+	host, known := machineArchitecture(info.Architecture)
+	return known && got == host, nil
+}
+
+// present describes img, present under ref: for its own architecture, or
+// for asked where the daemon reports none Lambda has.
+func present(ref string, asked Architecture, img docker.Image) Image {
+	arch, known := machineArchitecture(img.Architecture)
+	if !known {
+		arch = asked
+	}
 	repo := Repository(ref)
 	for _, rd := range img.RepoDigests {
 		if r, d, ok := strings.Cut(rd, "@"); ok && r == repo {

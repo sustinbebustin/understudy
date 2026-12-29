@@ -235,6 +235,16 @@ func (h *containerHost) EnsureImage(ctx context.Context, image string, arch laun
 	return run.launcher.EnsureImage(ctx, image, arch, progress)
 }
 
+// EnsureImageOrHost makes an image present, for the daemon's architecture
+// where the local image is.
+func (h *containerHost) EnsureImageOrHost(ctx context.Context, image string, declared launcher.Architecture, progress func(docker.Progress)) (launcher.Image, error) {
+	run, err := h.lambda(ctx)
+	if err != nil {
+		return launcher.Image{}, err
+	}
+	return run.launcher.EnsureImageOrHost(ctx, image, declared, progress)
+}
+
 // Follow follows a function container's output.
 func (h *containerHost) Follow(ctx context.Context, containerID string) (lambda.Output, error) {
 	run, err := h.lambda(ctx)

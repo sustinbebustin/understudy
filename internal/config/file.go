@@ -58,6 +58,7 @@ type fileLambda struct {
 	IdleTimeout      *string         `json:"idleTimeout"`
 	MaxEnvironments  *int            `json:"maxEnvironments"`
 	StateTransitions *string         `json:"stateTransitions"`
+	Architecture     *string         `json:"architecture"`
 	HotReload        []fileHotReload `json:"hotReload"`
 	HotReloadRoots   *[]string       `json:"hotReloadRoots"`
 }

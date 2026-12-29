@@ -27,6 +27,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/codestore"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/hotreload"
+	"github.com/sustinbebustin/understudy/internal/service/lambda/launcher"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/pool"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/runtimeapi"
 	"github.com/sustinbebustin/understudy/internal/store"
@@ -94,7 +95,9 @@ const invokeNote = "an alias with weighted routing always runs its primary versi
 //   - An image function runs the image its last deployment recorded: by
 //     repository digest, or by image ID for a local build without one.
 //     Resolved images are remembered until a container start fails, so a
-//     warm invocation makes no Docker round trip.
+//     warm invocation makes no Docker round trip. Under
+//     lambda.architecture: host the image resolved, not the function's
+//     Architectures, decides the architecture its environments run as.
 //   - An empty payload reaches the function as {}. A weighted alias runs
 //     its primary version. Asynchronous events keep their queue in the
 //     Execution's own cells under the shared gate, which AsyncQueue
@@ -172,7 +175,7 @@ type Execution struct {
 	queues   *store.Partitioned[aws.Scope, asyncQueue]
 
 	imagesMu sync.Mutex
-	resolved map[imageRequest]string
+	resolved map[imageRequest]launcher.Image
 
 	// noDockerLogged logs the first invocation refused for want of a pool.
 	noDockerLogged sync.Once
@@ -218,7 +221,7 @@ func NewExecution(svc *Service, d kernel.ServiceDeps, o ExecutionOptions) (*Exec
 		running:  newConcurrency(),
 		overlays: newOverlays(),
 		queues:   store.NewPartitioned(d.Kernel.Gate(), asyncCodec(), newAsyncQueue),
-		resolved: map[imageRequest]string{},
+		resolved: map[imageRequest]launcher.Image{},
 		ctx:      ctx,
 		stop:     stop,
 	}
