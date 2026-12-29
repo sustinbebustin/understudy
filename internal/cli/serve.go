@@ -87,8 +87,11 @@ const exampleFile = `  {
 // sectionChoices says what the example's sections take beyond its values.
 const sectionChoices = `
   regions                    region names understudy accepts beyond AWS's own
-  s3.baseDomains             names added to localhost and s3.localhost; each must resolve to
-                             loopback by itself (a name under localhost)
+  s3.baseDomains             names added to localhost and s3.localhost, which virtual-hosted S3
+                             (<bucket>.<name>) and execute-api hosts end in: a name that
+                             resolves to loopback by itself (one under localhost) or, when
+                             --listen is beyond loopback, any DNS name, such as a Compose
+                             service name; a browser is refused at a name of that kind
   s3.crossRegion             aws or lenient
   lambda.network             auto, disabled, or bridge with "bridgeGateway": "172.17.0.1"
   lambda.stateTransitions    final or clock

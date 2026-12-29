@@ -5,7 +5,28 @@ Every current AWS SDK and the AWS CLI v2 read `AWS_ENDPOINT_URL`, so `eval "$(un
 The one setting no variable carries is S3 path-style addressing in the Go and JS SDKs:
 
 - At the `http://127.0.0.1:4566` endpoint `understudy env` prints, both SDKs already address S3 path style, since a bucket name cannot go in front of an IP address. The setting in the snippets below changes nothing there.
-- At a host-name endpoint such as `http://localhost:4566`, the SDKs address S3 virtual-hosted (`http://my-bucket.s3.localhost:4566/`). That works only where `*.localhost` names resolve, which `understudy doctor` checks; everywhere else, set path style.
+- At a host-name endpoint such as `http://localhost:4566`, the SDKs address S3 virtual-hosted (`http://my-bucket.localhost:4566/`). That works only where `*.localhost` names resolve, which `understudy doctor` checks; everywhere else, set path style.
+- At any other host name, such as the Compose service name in `http://understudy:4566`, set path style, or [make the name a base domain](#s3-at-a-host-name).
+
+## S3 at a host name
+
+A client in another container reaches understudy by a name such as `understudy`, and an SDK left on virtual-hosted addressing then sends S3 requests to `my-bucket.understudy`. understudy reads a Host as a bucket only in front of a base domain: `localhost`, `s3.localhost` and the names `s3.baseDomains` adds in the [configuration file](../configuration.md):
+
+```json
+{"s3": {"baseDomains": ["understudy"]}}
+```
+
+With it, `my-bucket.understudy` is the bucket `my-bucket`, and `<api-id>.execute-api.understudy` an API Gateway API. Three things to know:
+
+- A name that does not resolve to loopback by itself needs a listener beyond loopback, which is the default inside a container. `serve` refuses to start otherwise. It never looks the name up.
+- Each `my-bucket.understudy` must resolve in the client's network. understudy runs no DNS server; path style needs no such name.
+- A web page is still refused at such a name. Browsers use `localhost`, a name under it, or an IP address.
+
+Without it, understudy reads the request as path style, so the bucket is taken from the path, and the call fails, typically with `NoSuchBucket` or an unknown operation. Once a client has also used `understudy` itself as the host, understudy logs a warning and journals a `host-not-base-domain` advisory, once for each such host, naming both fixes:
+
+```sh
+understudy journal --kind advisory
+```
 
 ## Go (aws-sdk-go-v2)
 

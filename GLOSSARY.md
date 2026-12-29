@@ -68,6 +68,12 @@ _Avoid_: known bug, contradicted switch (contradicted is the coverage page's ver
 A metric an AWS service publishes about itself under an `AWS/*` namespace, with no client putting it. understudy publishes one only from what it holds or did: a sample of its state, or a count of events it carried out; never an invented value.
 _Avoid_: service metric, built-in metric, synthetic metric
 
+### Addressing
+
+**Base domain**:
+A name that virtual-hosted S3 addresses and `execute-api` hosts end in. A base domain is configured, never guessed from a request's Host.
+_Avoid_: host suffix, endpoint domain, S3 domain
+
 ### Causality
 
 **Journal**:

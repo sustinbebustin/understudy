@@ -153,8 +153,9 @@
 //   - A web page must not drive the emulator. Before anything else the
 //     edge refuses, with a plain-text 403, a Host the listener does not
 //     answer (Options.Hosts): under LocalHosts only an IP literal,
-//     localhost and names under it, and the S3 base domains, which defeats
-//     DNS rebinding, since a rebound page still sends its own name; under
+//     localhost and names under it, and the base domains that resolve to
+//     loopback by themselves (Options.LocalBaseDomains), which defeats DNS
+//     rebinding, since a rebound page still sends its own name; under
 //     NetworkHosts, for an exposed listener, any Host from a client that
 //     is not a browser and the LocalHosts names from one. An IP literal is
 //     safe because no page can make a browser send another site's address
@@ -173,6 +174,13 @@
 //     with a text/plain POST, and a page understudy served itself (an
 //     uploaded S3 object, a function URL response) cannot read secrets or
 //     objects with same-origin requests, which no signature check stops.
+//   - A path-style S3 request whose Host puts one label that could name a
+//     bucket in front of a name the listener was addressed by (SeenHosts)
+//     looks virtual-hosted under a name that is not a base domain. It is
+//     routed as sent, with one warning and one advisory per Host, and its
+//     error says so when no path-style operation matches (ADR 0013,
+//     amendment 2026-12-29). A dotted bucket in front of the name is not
+//     detected, nor a request that comes before the name itself was used.
 //   - x-amz-id-2 on S3 answers is the base64 SHA-256 of the request id: S3
 //     clients log the host id and never interpret it.
 package edge

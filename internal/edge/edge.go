@@ -60,8 +60,13 @@ type Options struct {
 	// BucketExists tells an unsigned Lambda date path from an S3 path-style
 	// request naming a bucket (rule 8); nil means no bucket exists.
 	BucketExists func(name string) bool
-	// S3BaseDomains are the hosts virtual-hosted S3 addresses end in.
+	// S3BaseDomains are the base domains requests are routed on: the names
+	// virtual-hosted S3 addresses and execute-api hosts end in.
 	S3BaseDomains []string
+	// LocalBaseDomains are the S3BaseDomains that resolve to loopback by
+	// themselves, which Hosts takes for local names; one left out is
+	// refused to browsers, and to everyone under LocalHosts.
+	LocalBaseDomains []string
 	// S3Control renders the errors of the S3 Control tag operations rule 3
 	// claims: restXml with wrapped errors (<ErrorResponse><Error>), which
 	// the SDKs' s3control clients read, unlike S3's bare <Error>. nil
@@ -80,6 +85,10 @@ type Options struct {
 	// any of them; Server adds each listener h serves. nil gives the
 	// handler a set of its own, which covers only the listeners it serves.
 	Served *ServedPorts
+	// SeenHosts is the names this listener has been addressed by, which the
+	// caller empties on a reset and a snapshot load. Each listener has its
+	// own; nil gives the handler one nothing empties.
+	SeenHosts *SeenHosts
 	// Timeline is the emulator clock's history that places a presigned
 	// URL's signing on the emulator timeline under Verify, shared by the
 	// handlers of one server, since only the main listener serves the clock
@@ -138,6 +147,8 @@ type Handler struct {
 	log  *slog.Logger
 	// served is opts.Served, or the handler's own set when that is nil.
 	served *ServedPorts
+	// seen is opts.SeenHosts, or the handler's own set when that is nil.
+	seen *SeenHosts
 	// timeline is opts.Timeline, or the handler's own when that is nil.
 	timeline *ClockTimeline
 	// warned dedupes the edge's warnings about a recurring problem.
@@ -175,6 +186,10 @@ func New(o Options) (*Handler, error) {
 	if served == nil {
 		served = &ServedPorts{}
 	}
+	seen := o.SeenHosts
+	if seen == nil {
+		seen = &SeenHosts{}
+	}
 	timeline := o.Timeline
 	if timeline == nil {
 		timeline = &ClockTimeline{}
@@ -185,7 +200,7 @@ func New(o Options) (*Handler, error) {
 		names[i] = string(svc.ID)
 	}
 	return &Handler{
-		opts: o, log: log, served: served, timeline: timeline,
+		opts: o, log: log, served: served, seen: seen, timeline: timeline,
 		warned:   &warnings{seen: map[string]struct{}{}},
 		emulated: strings.Join(names, ", "),
 	}, nil
@@ -232,6 +247,8 @@ type exchange struct {
 	// protocol is the claimed request's protocol, empty until claimed;
 	// restXml answers carry S3's request id headers.
 	protocol ref.ProtocolID
+	// lookalike is set once the request is claimed, when it is one.
+	lookalike *lookalike
 }
 
 // ServeHTTP admits a request (step 1), refusing a Host the listener does
@@ -253,6 +270,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.write(ctx, x, refuseHost(r.Host))
 		return
 	}
+	if name, ok := h.unconfiguredHost(r.Host); ok {
+		h.seen.add(name)
+	}
 	if r.Body != nil && r.Body != http.NoBody {
 		r.Body = &progressBody{rc: r.Body, ctrl: http.NewResponseController(dw), wall: k.Clock().Wall}
 	}
@@ -267,6 +287,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.refusedPage(ctx, x, rt) {
 		return
 	}
+	x.lookalike = h.lookalikeOf(rt, r.Host)
 	switch rt := rt.(type) {
 	case toAdmin:
 		if h.opts.Verify {
@@ -297,11 +318,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// here.
 		x.r = rt.req
 		id := ref.OperationID{Service: rt.svc.ID, Name: rt.name}
-		rejected, own := h.unmatchedRoute(rt)
-		if !own {
-			h.noteUnknown(ctx, x, rt.svc.ModelSource, id)
-			rejected = h.unknownOperation(rt.svc, rt.codec.Protocol(), rt.name)
-		}
+		rejected := h.rejectUnknown(ctx, x, rt, id)
 		h.dispatch(ctx, x, unknownAnswer{Codec: rt.codec, rejected: rejected}, id, a, h.resolve(ctx, a), nil, func() kernel.Decoded {
 			return kernel.Rejected{Err: rejected}
 		})
@@ -395,7 +412,9 @@ func (h *Handler) dispatch(ctx context.Context, x *exchange, codec Codec, op ref
 	c := h.call(x, op, codec.Protocol(), a, who, verified)
 	d := decode()
 	svc, _ := h.opts.Registry.Service(op.Service)
-	switch res := h.opts.Kernel.Dispatch(ctx, c, d).(type) {
+	res := h.opts.Kernel.Dispatch(ctx, c, d)
+	h.adviseLookalike(ctx, x, c)
+	switch res := res.(type) {
 	case kernel.Output:
 		h.writeOutput(ctx, x, codec, c, svc, res)
 	case kernel.Failure:

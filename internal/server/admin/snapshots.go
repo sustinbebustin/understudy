@@ -287,6 +287,7 @@ func (h *Handler) snapshotLoad(w http.ResponseWriter, r *http.Request, _ []strin
 	}
 	replaced, aerr := h.loadState(r.Context(), a)
 	if replaced {
+		h.o.ForgetHosts()
 		// The admin action is the load's one signal: its clock restore
 		// journals no clock change of its own.
 		h.journalAction(r.Context(), journal.SnapshotLoad{Path: target})

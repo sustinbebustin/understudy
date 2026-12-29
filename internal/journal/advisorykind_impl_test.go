@@ -22,6 +22,14 @@ var advisoryKindNames = []struct {
 	{AdvisoryScheduleFiresSkipped, "schedule-fires-skipped"},
 	{AdvisoryRecordResponseOmitted, "record-response-omitted"},
 	{AdvisoryAsyncEventAbandoned, "async-event-abandoned"},
+	{AdvisoryAccessDenied, "access-denied"},
+	{AdvisoryAccessWouldDeny, "access-would-deny"},
+	{AdvisoryAccessUnevaluated, "access-unevaluated"},
+	{AdvisoryConditionKeyUnsupplied, "condition-key-unsupplied"},
+	{AdvisoryCheckNotRun, "check-not-run"},
+	{AdvisoryAlarmActionNotRun, "alarm-action-not-run"},
+	{AdvisoryAlarmNotEvaluated, "alarm-not-evaluated"},
+	{AdvisoryHostNotBaseDomain, "host-not-base-domain"},
 }
 
 // declaredAdvisoryKinds walks the kinds from the first until String falls

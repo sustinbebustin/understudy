@@ -11,8 +11,8 @@ import (
 
 // draft is a configuration being loaded: the defaults with each setting
 // applied, plus the settings that only resolve together (the listener and
-// its auth, TLS, persistence, DynamoDB, Docker and the clock), kept with
-// where they came from until finish.
+// its auth, the S3 base domains, TLS, persistence, DynamoDB, Docker and the
+// clock), kept with where they came from until finish.
 type draft struct {
 	placement Placement
 	cfg       Config
@@ -45,6 +45,8 @@ type draft struct {
 	frozenAt string
 	scale    *float64
 	scaleAt  string
+	// networkBase is nil when every base domain resolves to loopback.
+	networkBase *networkBaseDomain
 }
 
 // authChoice is an explicit listenAuth.
@@ -309,6 +311,9 @@ func (d *draft) setLogLevel(v value) *Error {
 // configuration.
 func (d *draft) finish() (Config, *Error) {
 	if err := d.resolveListen(); err != nil {
+		return Config{}, err
+	}
+	if err := d.resolveBaseDomains(); err != nil {
 		return Config{}, err
 	}
 	if err := d.resolveTLS(); err != nil {

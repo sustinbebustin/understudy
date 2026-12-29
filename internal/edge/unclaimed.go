@@ -47,6 +47,25 @@ func (h *Handler) unknownOperation(svc *registry.Service, p ref.ProtocolID, name
 	return e
 }
 
+// rejectUnknown is the answer to rt, a request naming no operation of its
+// service, whose id carries the name it gave: the service's own answer when
+// it has one, else its unknown operation, which is warned about. For a
+// lookalike either one says that instead: its addressing style, not its
+// operation, is what the client got wrong.
+func (h *Handler) rejectUnknown(ctx context.Context, x *exchange, rt toUnknown, id ref.OperationID) *awserr.Error {
+	rejected, own := h.unmatchedRoute(rt)
+	if !own {
+		rejected = h.unknownOperation(rt.svc, rt.codec.Protocol(), rt.name)
+	}
+	switch {
+	case x.lookalike != nil:
+		return x.lookalike.explain(rejected)
+	case !own:
+		h.noteUnknown(ctx, x, rt.svc.ModelSource, id)
+	}
+	return rejected
+}
+
 // unmatchedRoute is the service's own answer to rt, a request naming no
 // operation of it, from Options.UnmatchedRoute; false when the service
 // gives none and the request is its unknown operation.

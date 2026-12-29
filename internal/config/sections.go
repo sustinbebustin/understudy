@@ -120,15 +120,8 @@ func (d *draft) applyS3(s *fileS3, where string) *Error {
 	if s == nil {
 		return nil
 	}
-	for i, domain := range s.BaseDomains {
-		if !allowedBaseDomain(domain) {
-			return &Error{
-				Where:  where + ".baseDomains[" + strconv.Itoa(i) + "]",
-				Reason: quote(domain) + " does not resolve to loopback by itself",
-				Hint:   "use a name under localhost, such as s3.dev.localhost, or localhost.localstack.cloud for LocalStack migrations",
-			}
-		}
-		d.cfg.S3.BaseDomains = append(d.cfg.S3.BaseDomains, domain)
+	if err := d.applyBaseDomains(s.BaseDomains, where+".baseDomains"); err != nil {
+		return err
 	}
 	if s.CrossRegion != nil {
 		if err := choose(*s.CrossRegion, where+".crossRegion", map[string]CrossRegion{"aws": CrossRegionAWS, "lenient": CrossRegionLenient}, &d.cfg.S3.CrossRegion); err != nil {
@@ -136,30 +129,6 @@ func (d *draft) applyS3(s *fileS3, where string) *Error {
 		}
 	}
 	return nil
-}
-
-// allowedBaseDomain reports whether domain is localhost, a name under it
-// (RFC 6761 resolves both to loopback), or localhost.localstack.cloud,
-// LocalStack's public name for 127.0.0.1 (ADR 0013).
-func allowedBaseDomain(domain string) bool {
-	if domain == "localhost.localstack.cloud" || domain == "localhost" {
-		return true
-	}
-	labels, ok := strings.CutSuffix(domain, ".localhost")
-	if !ok || labels == "" {
-		return false
-	}
-	for label := range strings.SplitSeq(labels, ".") {
-		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
-			return false
-		}
-		for _, r := range label {
-			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 func (d *draft) applyLambda(l *fileLambda, where string) *Error {

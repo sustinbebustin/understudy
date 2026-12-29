@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -122,6 +123,9 @@ type wiring struct {
 	// containerEdge serves the container listener: the AWS API and only
 	// health and clock from the admin prefix.
 	containerEdge *edge.Handler
+	// seen and containerSeen are the names clients addressed edge and
+	// containerEdge by.
+	seen, containerSeen edge.SeenHosts
 	// clockFrom is what set the clock serve starts with, which the banner
 	// names.
 	clockFrom clockOrigin
@@ -251,6 +255,10 @@ func wire(cfg Config, log *slog.Logger) (w *wiring, err error) {
 		Components:       components{host: w.host, local: w.local},
 		Log:              log,
 		HotReloadRoots:   cfg.HotReloadRoots,
+		ForgetHosts: func() {
+			w.seen.Forget()
+			w.containerSeen.Forget()
+		},
 
 		Drainer:       w.lambda,
 		Pollers:       w.lambda,
@@ -635,32 +643,38 @@ func (w *wiring) edges(cfg Config, k *kernel.Kernel, reg *registry.Registry, idS
 	if domains == nil {
 		domains = config.DefaultBaseDomains()
 	}
+	// The configuration gives a loopback listener only base domains that
+	// resolve to loopback; an exposed one's other names are not local.
 	var hosts edge.HostPolicy = edge.LocalHosts{}
+	local := domains
 	if !cfg.Listen.Addr().IsLoopback() {
 		hosts = edge.NetworkHosts{}
+		local = slices.DeleteFunc(slices.Clone(domains), func(d string) bool { return !config.ResolvesToLoopback(d) })
 	}
 	page, err := ui.New(ui.Assets())
 	if err != nil {
 		return err
 	}
 	o := edge.Options{
-		Hosts:         hosts,
-		Kernel:        k,
-		Registry:      reg,
-		Identity:      idStore,
-		Regions:       regions,
-		Codecs:        Codecs(),
-		BucketExists:  bucketExists,
-		S3BaseDomains: domains,
-		S3Control:     S3ControlCodec(),
-		Listener:      ref.ListenerMain,
-		Served:        &edge.ServedPorts{},
-		Timeline:      &edge.ClockTimeline{},
-		Admin:         ui.Mount(page, w.admin),
-		Unclaimed:     ref.AWSJSON10,
-		LegacyQuery:   []ref.ServiceID{ssmapi.Service().ID},
-		ExecuteAPI:    fronts,
-		Log:           log,
+		Hosts:            hosts,
+		Kernel:           k,
+		Registry:         reg,
+		Identity:         idStore,
+		Regions:          regions,
+		Codecs:           Codecs(),
+		BucketExists:     bucketExists,
+		S3BaseDomains:    domains,
+		LocalBaseDomains: local,
+		S3Control:        S3ControlCodec(),
+		Listener:         ref.ListenerMain,
+		Served:           &edge.ServedPorts{},
+		SeenHosts:        &w.seen,
+		Timeline:         &edge.ClockTimeline{},
+		Admin:            ui.Mount(page, w.admin),
+		Unclaimed:        ref.AWSJSON10,
+		LegacyQuery:      []ref.ServiceID{ssmapi.Service().ID},
+		ExecuteAPI:       fronts,
+		Log:              log,
 	}
 	vocabulary, refuse := s3.AuthDialect()
 	o.ServiceAuth = map[ref.ServiceID]edge.ServiceAuth{s3api.Service().ID: {Vocabulary: vocabulary, ParseError: refuse, Payload: edge.ServiceChecksPayload}}
@@ -672,6 +686,7 @@ func (w *wiring) edges(cfg Config, k *kernel.Kernel, reg *registry.Registry, idS
 		return err
 	}
 	o.Listener, o.Admin, o.Hosts = ref.ListenerContainer, w.admin.Container(), edge.LocalHosts{}
+	o.SeenHosts = &w.containerSeen
 	w.containerEdge, err = edge.New(o)
 	return err
 }

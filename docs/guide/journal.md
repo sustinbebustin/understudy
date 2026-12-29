@@ -42,7 +42,7 @@ showing the newest 2 matching events; raise --limit, narrow with --since, --serv
 | `state-change` | A resource changes state |
 | `fault-injected` | A [fault rule](faults.md) fires |
 | `clock-changed` | The [clock](clock.md) is frozen, resumed, scaled, advanced or set, or a reset returns it to how `serve` started it; `op` in the detail says which |
-| `advisory` | Something AWS would do differently, such as deny a delivery its resource policy does not allow |
+| `advisory` | Something AWS would do differently, such as deny a delivery its resource policy does not allow, or a request that is probably not what the client meant, such as an S3 one that looks [virtual-hosted under a name that is not a base domain](sdks.md#s3-at-a-host-name) |
 | `unclaimed` | A request no service claimed, with why each routing rule declined it |
 | `gap` | A stream consumer missed events: it fell behind, or resumed with `?after=` past events the journal has since dropped |
 | `admin-action` | An admin call changed state: a reset, a snapshot saved or loaded, a [fault rule](faults.md) added or removed; `op` in the detail says which |

@@ -95,13 +95,15 @@ func (h *Handler) resetState(ctx context.Context, in admin.ResetRequest, selecte
 	} else {
 		h.rebuildTimers()
 	}
-	// The fault rules and the access record do not depend on the clock,
-	// so they are reset as asked even when restoring the clock failed.
+	// The fault rules, the access record and the Hosts seen do not depend
+	// on the clock, so they are reset as asked even when restoring the
+	// clock failed.
 	if in.Faults {
 		res.Faults = h.o.Faults.Clear()
 	}
 	if len(in.Services) == 0 && whole(scope) {
 		h.o.Access.Reset()
+		h.o.ForgetHosts()
 	}
 	return res, true, afterReset(names, clockErr, releaseErr)
 }

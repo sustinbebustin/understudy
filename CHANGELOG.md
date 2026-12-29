@@ -6,6 +6,8 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ### Added
 
+- `s3.baseDomains` takes any DNS name when the main listener is beyond loopback, as it is by default inside a container, so with a Compose service name in it (`{"s3": {"baseDomains": ["understudy"]}}`) virtual-hosted S3 requests to `<bucket>.understudy` act on the bucket and `<api-id>.execute-api.understudy` reaches API Gateway. The name is not looked up. A request from a browser is still refused at such a name. Under a loopback listener the names that resolve to loopback by themselves remain the only ones accepted, and the refusal says a listener beyond loopback is what another name needs.
+- An S3 request that looks virtual-hosted under a name that is not a base domain, such as `reports.understudy` once a client has used `understudy` as the host, is logged as a warning and journaled as a `host-not-base-domain` advisory, once per host, naming the two fixes: `s3.baseDomains` or path-style addressing. It is still served as path style. When no path-style operation matches it, as for `PUT /`, the error's message says the same instead of naming an unknown operation.
 - CloudWatch alarms on a queue's depth evaluate. Each evaluation of an alarm on `AWS/SQS` `ApproximateNumberOfMessagesVisible`, `ApproximateNumberOfMessagesNotVisible` or `ApproximateNumberOfMessagesDelayed`, by `QueueName`, samples the queue at that minute and stores the count as an ordinary datapoint, so an alarm on a dead-letter queue goes to `ALARM` with a message in the queue and back to `OK` once it is gone, during `understudy clock advance` too. Such alarms read only missing data before. A queue no alarm names has no data, and every other `AWS/*` metric still has none.
 
 ### Fixed

@@ -43,9 +43,10 @@
 //     for the state it replaces; services therefore do not release blob
 //     references in Reset themselves. Every reset then clears the scheduler
 //     and rearms every service, so no timer of dropped state survives it.
-//     An unfiltered reset also forgets the access record. "clock": true
-//     also restores the clock to how serve started it; "faults": true
-//     clears the rules.
+//     An unfiltered reset also forgets the access record and, as a snapshot
+//     load does, the Hosts each listener was addressed by
+//     (Options.ForgetHosts). "clock": true also restores the clock to how
+//     serve started it; "faults": true clears the rules.
 //   - Reset, snapshot save and snapshot load are serialized by one handler
 //     lock, held from the drain or cut through the late steps, so a reset's
 //     late reset cannot land between a save's cut and its late exports, or

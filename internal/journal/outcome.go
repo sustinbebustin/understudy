@@ -248,6 +248,10 @@ const (
 	// AdvisoryAlarmNotEvaluated: a metric alarm of a kind understudy cannot
 	// evaluate, stored and never evaluated (cloudwatch-alarms.md 12.7).
 	AdvisoryAlarmNotEvaluated
+	// AdvisoryHostNotBaseDomain: a path-style S3 request whose Host looks
+	// virtual-hosted under a name that is not a base domain, so the bucket
+	// the client meant is probably the Host's first label (ADR 0013).
+	AdvisoryHostNotBaseDomain
 
 	// endAdvisoryKind follows the last value and is no advisory kind:
 	// ParseAdvisoryKind, MarshalText and the AdvisoryKindError text count
@@ -288,6 +292,8 @@ func (k AdvisoryKind) String() string {
 		return "alarm-action-not-run"
 	case AdvisoryAlarmNotEvaluated:
 		return "alarm-not-evaluated"
+	case AdvisoryHostNotBaseDomain:
+		return "host-not-base-domain"
 	default:
 		return fmt.Sprintf("AdvisoryKind(%d)", uint8(k))
 	}
