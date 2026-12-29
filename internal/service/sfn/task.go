@@ -86,8 +86,13 @@ func taskKey(exec executionRef, task asl.TaskID) string {
 // onInvoke starts the invocation a TimerInvoke names, as tracked work
 // parented to the timer's call (ADR 0007), and
 // applies its result to the execution. A task no longer in flight, because
-// it timed out or its execution ended or is gone, is not invoked.
+// it timed out or its execution ended or is gone, is not invoked. Nor is
+// one that falls due while understudy stops, since Lambda would refuse it
+// or cut it short: it stays in flight for the next start.
 func (s *Service) onInvoke(c *kernel.Call, key clock.TimerKey, _ clock.Instant) {
+	if s.k.Stopping() {
+		return
+	}
 	exec, n, ok := timerOf(key.ID)
 	if !ok {
 		s.k.Log().LogAttrs(context.Background(), slog.LevelError, "a Step Functions invoke timer has a malformed ID and was dropped; this is a bug in understudy",
@@ -131,11 +136,14 @@ func (s *Service) onInvoke(c *kernel.Call, key clock.TimerKey, _ clock.Instant) 
 	requestID := string(s.ids.RequestID())
 	s.k.Go(kernel.InvocationRunning, func(ctx context.Context) {
 		defer s.running.release(id, claim)
-		answer := s.invokeTask(ctx, c, exec, got.role, got.invoke, requestID)
-		if ctx.Err() != nil {
-			// The kernel is stopping: the invocation was cut short, not
-			// answered. The task stays in flight, so the final checkpoint
-			// saves it and a load invokes it again.
+		answer, failed := s.invokeTask(ctx, c, exec, got.role, got.invoke, requestID)
+		if failed && s.k.Stopping() {
+			// understudy is stopping: the invocation was cut short or
+			// refused, or the function failed on a call understudy no
+			// longer serves, which its answer does not tell from an error
+			// of its own. The task stays in flight, so the final
+			// checkpoint saves it and a load invokes it again. A result is
+			// the function's own whenever it arrives, and is kept.
 			return
 		}
 		if _, ok := s.cells.Lookup(exec.machine.scope); !ok {
@@ -159,17 +167,18 @@ func (s *Service) onInvoke(c *kernel.Call, key clock.TimerKey, _ clock.Instant) 
 // invokeTask invokes inv's function as the execution role, synchronously
 // or, for InvocationType Event, through Lambda's asynchronous invoke, whose
 // acceptance is the result (SFN-13), and returns the engine event for its
-// result, given the instant the result is applied at. A Lambda service error is
-// named by switch sfn.integration.lambda-error; a function error by the
-// payload's errorType with the payload as cause (stepfunctions-asl.md 8.1).
-func (s *Service) invokeTask(ctx context.Context, c *kernel.Call, exec executionRef, role string, inv asl.InvokeLambda, requestID string) func(at time.Time) asl.Event {
-	failed := func(e asl.StateError) func(time.Time) asl.Event {
-		return func(at time.Time) asl.Event { return asl.LambdaFailed{At: at, Task: inv.Task, Err: e} }
+// result, given the instant the result is applied at, and whether that is a
+// failure. A Lambda service error is named by switch
+// sfn.integration.lambda-error; a function error by the payload's errorType
+// with the payload as cause (stepfunctions-asl.md 8.1).
+func (s *Service) invokeTask(ctx context.Context, c *kernel.Call, exec executionRef, role string, inv asl.InvokeLambda, requestID string) (answer func(at time.Time) asl.Event, failed bool) {
+	fail := func(e asl.StateError) (func(time.Time) asl.Event, bool) {
+		return func(at time.Time) asl.Event { return asl.LambdaFailed{At: at, Task: inv.Task, Err: e} }, true
 	}
 	roleARN, perr := aws.ParseARN(role)
 	if perr != nil {
 		// CreateStateMachine checked the role ARN's syntax, so this is a bug.
-		return failed(LambdaTaskError(LambdaError().Value, inv.Resource, awserr.Internalf(perr), requestID))
+		return fail(LambdaTaskError(LambdaError().Value, inv.Resource, awserr.Internalf(perr), requestID))
 	}
 	mode := lambdaapi.InvocationTypeRequestResponse
 	if inv.Invocation == asl.AsyncInvocation {
@@ -183,9 +192,9 @@ func (s *Service) invokeTask(ctx context.Context, c *kernel.Call, exec execution
 	out, err := kernel.Invoke(ctx, s.k, c, lambdaapi.OpInvoke, target, in)
 	switch {
 	case err != nil:
-		return failed(LambdaTaskError(LambdaError().Value, inv.Resource, err, requestID))
+		return fail(LambdaTaskError(LambdaError().Value, inv.Resource, err, requestID))
 	case out.FunctionError != nil:
-		return failed(functionError(out.Payload))
+		return fail(functionError(out.Payload))
 	}
 	payload := payloadValue(out.Payload)
 	return func(at time.Time) asl.Event {
@@ -197,7 +206,7 @@ func (s *Service) invokeTask(ctx context.Context, c *kernel.Call, exec execution
 			result = invokeResult(out, payload, requestID, at)
 		}
 		return asl.LambdaSucceeded{At: at, Task: inv.Task, Output: result}
-	}
+	}, false
 }
 
 // functionScope is the account and region of the function fn names: a

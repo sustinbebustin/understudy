@@ -160,8 +160,9 @@ type Kernel struct {
 	work     *tracker
 	orders   *orders
 
-	wg      sync.WaitGroup
-	running atomic.Bool
+	wg       sync.WaitGroup
+	running  atomic.Bool
+	stopping atomic.Bool
 
 	mu       sync.Mutex
 	stopped  bool
@@ -292,6 +293,7 @@ func (k *Kernel) Run(ctx context.Context) error {
 	}
 	k.wg.Go(func() { k.clock.Run(ctx) })
 	<-ctx.Done()
+	k.BeginStop()
 	k.mu.Lock()
 	k.stopped = true
 	for cancel := range k.cancels {
@@ -301,6 +303,17 @@ func (k *Kernel) Run(ctx context.Context) error {
 	k.wg.Wait()
 	return nil
 }
+
+// BeginStop marks the kernel as stopping, which Stopping then reports. It
+// stops nothing itself: at shutdown the listeners close and the Lambda
+// environments end while the kernel still runs, so the server calls it
+// before either. Run calls it when its context ends.
+func (k *Kernel) BeginStop() { k.stopping.Store(true) }
+
+// Stopping reports whether the kernel is stopping. A failure of a function
+// then may be the stop's doing, so work that would save it as the
+// function's own leaves its state as it was, for Rearm to start again.
+func (k *Kernel) Stopping() bool { return k.stopping.Load() }
 
 // recordBindErr keeps a bind mistake for BindErr.
 func (k *Kernel) recordBindErr(err error) {
