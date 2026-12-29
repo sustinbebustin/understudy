@@ -11,7 +11,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -644,38 +643,33 @@ func (w *wiring) edges(cfg Config, k *kernel.Kernel, reg *registry.Registry, idS
 	if domains == nil {
 		domains = config.DefaultBaseDomains()
 	}
-	// The configuration gives a loopback listener only base domains that
-	// resolve to loopback; an exposed one's other names are not local.
 	var hosts edge.HostPolicy = edge.LocalHosts{}
-	local := domains
 	if !cfg.Listen.Addr().IsLoopback() {
 		hosts = edge.NetworkHosts{}
-		local = slices.DeleteFunc(slices.Clone(domains), func(d string) bool { return !config.ResolvesToLoopback(d) })
 	}
 	page, err := ui.New(ui.Assets())
 	if err != nil {
 		return err
 	}
 	o := edge.Options{
-		Hosts:            hosts,
-		Kernel:           k,
-		Registry:         reg,
-		Identity:         idStore,
-		Regions:          regions,
-		Codecs:           Codecs(),
-		BucketExists:     bucketExists,
-		S3BaseDomains:    domains,
-		LocalBaseDomains: local,
-		S3Control:        S3ControlCodec(),
-		Listener:         ref.ListenerMain,
-		Served:           &edge.ServedPorts{},
-		SeenHosts:        &w.seen,
-		Timeline:         &edge.ClockTimeline{},
-		Admin:            ui.Mount(page, w.admin),
-		Unclaimed:        ref.AWSJSON10,
-		LegacyQuery:      []ref.ServiceID{ssmapi.Service().ID},
-		ExecuteAPI:       fronts,
-		Log:              log,
+		Hosts:         hosts,
+		Kernel:        k,
+		Registry:      reg,
+		Identity:      idStore,
+		Regions:       regions,
+		Codecs:        Codecs(),
+		BucketExists:  bucketExists,
+		S3BaseDomains: domains,
+		S3Control:     S3ControlCodec(),
+		Listener:      ref.ListenerMain,
+		Served:        &edge.ServedPorts{},
+		SeenHosts:     &w.seen,
+		Timeline:      &edge.ClockTimeline{},
+		Admin:         ui.Mount(page, w.admin),
+		Unclaimed:     ref.AWSJSON10,
+		LegacyQuery:   []ref.ServiceID{ssmapi.Service().ID},
+		ExecuteAPI:    fronts,
+		Log:           log,
 	}
 	vocabulary, refuse := s3.AuthDialect()
 	o.ServiceAuth = map[ref.ServiceID]edge.ServiceAuth{s3api.Service().ID: {Vocabulary: vocabulary, ParseError: refuse, Payload: edge.ServiceChecksPayload}}
@@ -949,7 +943,7 @@ func wiredServices() []wiredService {
 		// After SQS's row: an alarm evaluation samples the queues of the
 		// SQS service built above (cloudwatch-alarms.md 3.9).
 		{cloudwatchapi.Service(), func(d kernel.ServiceDeps, c *construction) serveradmin.Service {
-			c.cloudwatch = cloudwatch.New(d, cloudwatch.Options{Queues: queueCounts{svc: c.sqs}})
+			c.cloudwatch = cloudwatch.New(d, cloudwatch.Options{Queues: queueSampler{svc: c.sqs}})
 			return c.cloudwatch
 		}},
 		{sfnapi.Service(), func(d kernel.ServiceDeps, _ *construction) serveradmin.Service {
@@ -1083,6 +1077,7 @@ func (c *construction) build(deps func(*registry.Service) kernel.ServiceDeps) ([
 		unbuilt bool
 		id      ref.ServiceID
 	}{
+		{c.sqs == nil, sqsapi.Service().ID},
 		{c.s3 == nil, s3api.Service().ID},
 		{c.dynamodb == nil, dynamodbapi.Service().ID},
 		{c.sns == nil, snsapi.Service().ID},
@@ -1100,9 +1095,9 @@ func (c *construction) build(deps func(*registry.Service) kernel.ServiceDeps) ([
 	return built, nil
 }
 
-// UnbuiltServiceError names services that the front door, an admin hook or
-// the Lambda execution layer takes by type and no row of the wiring table
-// built. It is a bug in wire.go; nothing is served.
+// UnbuiltServiceError names services that the front door, an admin hook,
+// the Lambda execution layer or another service takes by type and no row of
+// the wiring table built. It is a bug in wire.go; nothing is served.
 type UnbuiltServiceError struct{ Services []ref.ServiceID }
 
 func (e *UnbuiltServiceError) Error() string {
@@ -1110,7 +1105,7 @@ func (e *UnbuiltServiceError) Error() string {
 	for i, s := range e.Services {
 		names[i] = string(s)
 	}
-	return "server: the services " + strings.Join(names, ", ") + " are not built, but the front door, the admin hooks or the Lambda execution layer need them; " +
+	return "server: the services " + strings.Join(names, ", ") + " are not built, but the front door, the admin hooks, the Lambda execution layer or other services need them; " +
 		"this is a bug in understudy's wiring: keep each one's row in wiredServices in wire.go, recording the service in its construction field"
 }
 

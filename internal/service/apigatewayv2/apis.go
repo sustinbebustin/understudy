@@ -13,6 +13,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/awserr"
 	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/kernel"
+	"github.com/sustinbebustin/understudy/internal/lambdaproxy"
 	"github.com/sustinbebustin/understudy/internal/store"
 )
 
@@ -339,28 +340,18 @@ func apiEndpoint(e kernel.Endpoint, scope aws.Scope, id string) string {
 	if scheme == "" {
 		scheme = "http"
 	}
-	host := apiHost(scope, id)
+	host := lambdaproxy.ExecuteAPIHost(scope, id)
 	if _, port, err := net.SplitHostPort(e.Host); err == nil && port != "" {
 		host = net.JoinHostPort(host, port)
 	}
 	return scheme + "://" + host
 }
 
-// apiHost is the execute-api host of the API id, which scope holds, under
-// localhost.
-func apiHost(scope aws.Scope, id string) string {
-	return id + ".execute-api." + scope.Region.String() + ".localhost"
-}
-
 // MintedNames returns the execute-api hosts of scope's APIs, in no order,
 // for the host entries of Lambda's function containers (ADR 0011).
 func (s *Service) MintedNames(scope aws.Scope) []string {
 	return store.View(s.cells, scope, func(st *State) []string {
-		hosts := make([]string, 0, len(st.APIs))
-		for id := range st.APIs {
-			hosts = append(hosts, apiHost(scope, id))
-		}
-		return hosts
+		return lambdaproxy.ExecuteAPIHosts(scope, maps.Keys(st.APIs))
 	})
 }
 

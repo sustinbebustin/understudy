@@ -12,6 +12,7 @@ import (
 
 	"github.com/sustinbebustin/understudy/internal/auth"
 	"github.com/sustinbebustin/understudy/internal/aws"
+	"github.com/sustinbebustin/understudy/internal/basedomain"
 	"github.com/sustinbebustin/understudy/internal/edge"
 	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/server"
@@ -28,7 +29,7 @@ func (h *harness) wire(method, target, body string) (status int, answer string) 
 	})
 	e, err := edge.New(edge.Options{
 		Kernel: h.Kernel, Registry: h.Kernel.Registry(), Identity: h.Identity, Regions: aws.KnownRegions(),
-		Codecs: server.Codecs(), S3BaseDomains: []string{"localhost"}, Listener: ref.ListenerMain, Admin: admin,
+		Codecs: server.Codecs(), S3BaseDomains: []basedomain.Domain{{Name: "localhost", Loopback: true}}, Listener: ref.ListenerMain, Admin: admin,
 	})
 	if err != nil {
 		h.Fatal(err)

@@ -837,7 +837,7 @@ func TestEnsureImageUsesALocalImageAndRecordsItsDigest(t *testing.T) {
 		RepoDigests:  []string{"public.ecr.aws/lambda/provided@sha256:e10c4765865b384b15eacc855a3f25ac61745d8dd1f510217deecf23b88fdbd5"},
 	})
 	l := newLauncher(t, d, bridge())
-	img, err := l.EnsureImage(t.Context(), "public.ecr.aws/lambda/provided:al2023", launcher.X86, nil)
+	img, err := l.EnsureImage(t.Context(), "public.ecr.aws/lambda/provided:al2023", launcher.X86, launcher.DeclaredOnly, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -867,7 +867,7 @@ func TestEnsureImageRecordsALocalBuildByItsImageID(t *testing.T) {
 	d.AddImage(retag, docker.Image{Architecture: "amd64", ID: id, RepoDigests: []string{digest}})
 	l := newLauncher(t, d, bridge())
 	for _, ref := range []string{built, retag} {
-		img, err := l.EnsureImage(t.Context(), ref, launcher.X86, nil)
+		img, err := l.EnsureImage(t.Context(), ref, launcher.X86, launcher.DeclaredOnly, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -886,7 +886,7 @@ func TestEnsureImagePullsOnceForConcurrentCallers(t *testing.T) {
 	errs := make(chan error, 8)
 	for range 8 {
 		wg.Go(func() {
-			_, err := l.EnsureImage(t.Context(), ref, launcher.ARM64, nil)
+			_, err := l.EnsureImage(t.Context(), ref, launcher.ARM64, launcher.DeclaredOnly, nil)
 			errs <- err
 		})
 	}
@@ -926,11 +926,11 @@ func TestEnsureImageNeverPullsOverALocalImageItCannotReplace(t *testing.T) {
 	d.AddImage(localRef, docker.Image{Architecture: "arm64"})
 	l := newLauncher(t, d, bridge())
 
-	_, err := l.EnsureImage(t.Context(), ecrRef, launcher.X86, nil)
+	_, err := l.EnsureImage(t.Context(), ecrRef, launcher.X86, launcher.DeclaredOnly, nil)
 	if ecr, ok := errors.AsType[*launcher.ECRImageError](err); !ok || ecr.LocalArchitecture != "arm64" || !strings.Contains(ecr.Error(), "only for arm64") {
 		t.Errorf("EnsureImage of an ECR image present for arm64 only = %v, want *ECRImageError naming arm64", err)
 	}
-	_, err = l.EnsureImage(t.Context(), localRef, launcher.X86, nil)
+	_, err = l.EnsureImage(t.Context(), localRef, launcher.X86, launcher.DeclaredOnly, nil)
 	if arch, ok := errors.AsType[*launcher.ImageArchitectureError](err); !ok || arch.Declared != launcher.X86 || arch.Present != "arm64" {
 		t.Errorf("EnsureImage of a locally built arm64 image for x86_64 = %v, want *ImageArchitectureError", err)
 	}
@@ -939,17 +939,17 @@ func TestEnsureImageNeverPullsOverALocalImageItCannotReplace(t *testing.T) {
 			t.Errorf("pulled %s; want no pull", r.Query.Get("fromImage"))
 		}
 	}
-	if img, err := l.EnsureImage(t.Context(), localRef, launcher.ARM64, nil); err != nil || img.Architecture != launcher.ARM64 {
+	if img, err := l.EnsureImage(t.Context(), localRef, launcher.ARM64, launcher.DeclaredOnly, nil); err != nil || img.Architecture != launcher.ARM64 {
 		t.Errorf("EnsureImage for the image's own architecture = %+v, %v; want it used as is", img, err)
 	}
 }
 
-// Under lambda.architecture: host an image present only for the daemon's
-// architecture is used as it is, whatever kind of reference names it, and
-// reported with its own architecture; the declared platform is pulled only
-// when no local image exists, and a local image for neither architecture
-// answers as EnsureImage does.
-func TestEnsureImageOrHost(t *testing.T) {
+// Under HostToo (lambda.architecture: host) an image present only for the
+// daemon's architecture is used as it is, whatever kind of reference names
+// it, and reported with its own architecture; the declared platform is
+// pulled only when no local image exists, and a local image for neither
+// architecture answers as under DeclaredOnly.
+func TestEnsureImageTakesTheHostsArchitectureToo(t *testing.T) {
 	const (
 		ecr      = "123456789012.dkr.ecr.eu-west-1.amazonaws.com/app:latest"
 		registry = "registry.example/app:1"
@@ -980,12 +980,12 @@ func TestEnsureImageOrHost(t *testing.T) {
 				d.AddImage(tc.ref, *tc.local)
 			}
 			d.AddRemoteImage(registry, dockertest.Remote{Image: docker.Image{Architecture: "arm64"}})
-			img, err := newLauncher(t, d, bridge()).EnsureImageOrHost(t.Context(), tc.ref, tc.declared, nil)
+			img, err := newLauncher(t, d, bridge()).EnsureImage(t.Context(), tc.ref, tc.declared, launcher.HostToo, nil)
 			if img.Architecture != tc.want || (err != nil) != (tc.want == "") {
-				t.Errorf("EnsureImageOrHost = %+v, %v; want an image for %q", img, err, tc.want)
+				t.Errorf("EnsureImage under HostToo = %+v, %v; want an image for %q", img, err, tc.want)
 			}
 			if _, refused := errors.AsType[*launcher.ECRImageError](err); err != nil && !refused {
-				t.Errorf("error = %v, want EnsureImage's *ECRImageError", err)
+				t.Errorf("error = %v, want DeclaredOnly's *ECRImageError", err)
 			}
 			var pulls []string
 			for _, r := range d.Requests() {
@@ -1002,14 +1002,14 @@ func TestEnsureImageOrHost(t *testing.T) {
 
 // A daemon that cannot say what it runs on fails the resolution: the image
 // is neither refused nor replaced by a guess.
-func TestEnsureImageOrHostNeedsTheDaemonsArchitecture(t *testing.T) {
+func TestTakingTheHostsArchitectureNeedsTheDaemons(t *testing.T) {
 	const ref = "my-function:dev"
 	d := dockertest.New(t, dockertest.Options{})
 	d.AddImage(ref, docker.Image{Architecture: "amd64"})
 	d.FailNext("GET /info", 500, "info is broken")
-	_, err := newLauncher(t, d, bridge()).EnsureImageOrHost(t.Context(), ref, launcher.ARM64, nil)
+	_, err := newLauncher(t, d, bridge()).EnsureImage(t.Context(), ref, launcher.ARM64, launcher.HostToo, nil)
 	if err == nil || !strings.Contains(err.Error(), "info is broken") || !strings.Contains(err.Error(), ref) {
-		t.Errorf("EnsureImageOrHost = %v, want the daemon's error and the image", err)
+		t.Errorf("EnsureImage under HostToo = %v, want the daemon's error and the image", err)
 	}
 }
 
@@ -1017,11 +1017,11 @@ func TestEnsureImageFailures(t *testing.T) {
 	d := dockertest.New(t, dockertest.Options{})
 	d.AddRemoteImage("registry.example/broken:1", dockertest.Remote{Error: "toomanyrequests: rate limit"})
 	l := newLauncher(t, d, bridge())
-	_, err := l.EnsureImage(t.Context(), "123456789012.dkr.ecr.eu-west-1.amazonaws.com/app:latest", launcher.X86, nil)
+	_, err := l.EnsureImage(t.Context(), "123456789012.dkr.ecr.eu-west-1.amazonaws.com/app:latest", launcher.X86, launcher.DeclaredOnly, nil)
 	if ecr, ok := errors.AsType[*launcher.ECRImageError](err); !ok || !strings.Contains(ecr.Error(), "ECR is not emulated") {
 		t.Errorf("EnsureImage of an absent ECR image = %v, want *ECRImageError", err)
 	}
-	_, err = l.EnsureImage(t.Context(), "registry.example/broken:1", launcher.X86, nil)
+	_, err = l.EnsureImage(t.Context(), "registry.example/broken:1", launcher.X86, launcher.DeclaredOnly, nil)
 	if pull, ok := errors.AsType[*launcher.PullError](err); !ok || !strings.Contains(pull.Error(), "rate limit") || !strings.Contains(pull.Error(), "registry.example/broken:1") {
 		t.Errorf("EnsureImage of a failing pull = %v, want *PullError naming the image and the registry error", err)
 	}

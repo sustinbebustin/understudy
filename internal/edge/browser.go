@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/sustinbebustin/understudy/internal/basedomain"
 )
 
 // HostPolicy is which Host headers a listener answers: the defence against
@@ -23,7 +25,7 @@ type HostPolicy interface{ isHostPolicy() }
 // listener: none at all (HTTP/1.0), an IP literal, localhost and names
 // under it, which browsers resolve to loopback themselves (RFC 6761 6.3),
 // and the base domains that resolve to loopback by themselves
-// (Options.LocalBaseDomains) and names under them. It suits a loopback
+// (Options.S3BaseDomains) and names under them. It suits a loopback
 // listener and the container listener, whose clients address it by IP
 // literal.
 type LocalHosts struct{}
@@ -56,7 +58,7 @@ func (h *Handler) hostAllowed(r *http.Request) bool {
 		}
 	case LocalHosts, nil:
 	}
-	return localHost(r.Host, h.opts.LocalBaseDomains)
+	return localHost(r.Host, h.opts.S3BaseDomains)
 }
 
 // fromBrowser reports whether r carries a header only browsers set.
@@ -67,8 +69,8 @@ func fromBrowser(r *http.Request) bool {
 
 // localHost reports whether host is a name no outside DNS server can point
 // at the listener: none, an IP literal, localhost or a name under it, or
-// one of localBaseDomains or a name under one.
-func localHost(host string, localBaseDomains []string) bool {
+// one of bases that resolves to loopback by itself or a name under one.
+func localHost(host string, bases []basedomain.Domain) bool {
 	name := hostName(host)
 	if name == "" || isLocalhost(name) {
 		return true
@@ -76,19 +78,11 @@ func localHost(host string, localBaseDomains []string) bool {
 	if _, err := netip.ParseAddr(name); err == nil {
 		return true
 	}
-	return underBaseDomain(name, localBaseDomains)
+	return slices.ContainsFunc(bases, func(base basedomain.Domain) bool { return base.Loopback && base.Covers(name) })
 }
 
 // hostName is hostname without the final dot of a fully qualified name.
 func hostName(host string) string { return strings.TrimSuffix(hostname(host), ".") }
-
-// underBaseDomain reports whether name, as hostName returns it, is one of
-// bases or a name under one.
-func underBaseDomain(name string, bases []string) bool {
-	return slices.ContainsFunc(bases, func(base string) bool {
-		return name == base || strings.HasSuffix(name, "."+base)
-	})
-}
 
 // refuseHost is the answer to a Host the listener does not answer.
 func refuseHost(host string) Response {

@@ -26,13 +26,12 @@ type hostFront struct {
 	seen edge.SeenHosts
 }
 
-func newHostFront(t *testing.T, baseDomains ...string) *hostFront {
+func newHostFront(t *testing.T, network ...string) *hostFront {
 	t.Helper()
 	f := &hostFront{}
 	f.front = newFrontWith(t, server.Codecs(), func(o *edge.Options) {
 		o.Hosts = edge.NetworkHosts{}
-		o.S3BaseDomains = append([]string{"localhost", "s3.localhost"}, baseDomains...)
-		o.LocalBaseDomains = []string{"localhost", "s3.localhost"}
+		o.S3BaseDomains = baseDomains([]string{"localhost", "s3.localhost"}, network)
 		o.SeenHosts = &f.seen
 		o.UnmatchedRoute = map[ref.ServiceID]func(*http.Request) (*awserr.Error, bool){"s3": s3svc.UnmatchedRoute}
 		o.Log = slog.New(slog.NewJSONHandler(&f.logs, nil))
@@ -177,9 +176,8 @@ func TestOtherServicesAreNotAdvised(t *testing.T) {
 }
 
 // A lookalike that matches no path-style operation, such as CreateBucket's
-// PUT /, is told about addressing style each time, where the answer was
-// message-less, and the log does not blame the client's version. Any other
-// unmatched request keeps its answer.
+// PUT /, is told about addressing style each time, and the log does not
+// blame the client's version. Any other unmatched request keeps its answer.
 func TestUnmatchedVirtualHostLookalikeNamesAddressingStyle(t *testing.T) {
 	f := newHostFront(t)
 	put := func(host string) *httptest.ResponseRecorder {

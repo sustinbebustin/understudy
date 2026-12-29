@@ -48,14 +48,9 @@ func newDaemonImages(t *testing.T) daemonImages {
 	return daemonImages{Launcher: l, daemon: d, client: client}
 }
 
-func (i daemonImages) EnsureImage(ctx context.Context, ref string, arch launcher.Architecture, progress func(docker.Progress)) (launcher.Image, error) {
+func (i daemonImages) EnsureImage(ctx context.Context, ref string, arch launcher.Architecture, accept launcher.Acceptance, progress func(docker.Progress)) (launcher.Image, error) {
 	defer i.client.Close()
-	return i.Launcher.EnsureImage(ctx, ref, arch, progress)
-}
-
-func (i daemonImages) EnsureImageOrHost(ctx context.Context, ref string, declared launcher.Architecture, progress func(docker.Progress)) (launcher.Image, error) {
-	defer i.client.Close()
-	return i.Launcher.EnsureImageOrHost(ctx, ref, declared, progress)
+	return i.Launcher.EnsureImage(ctx, ref, arch, accept, progress)
 }
 
 // pulls are the "<image> <platform>" pulls the daemon served.

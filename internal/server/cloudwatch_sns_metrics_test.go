@@ -174,8 +174,9 @@ func TestAlarmNotificationThatFailsCounts(t *testing.T) {
 	wantFailures(t, endpoint, "alerts", "1")
 }
 
-// A delivered message and one a filter policy leaves out store nothing,
-// not a 0.
+// A delivered message and one a filter policy leaves out store nothing. That
+// is understudy's choice: whether AWS reports a 0 for a topic with no
+// failure is UNVERIFIED (cloudwatch-alarms.md 3.9).
 func TestDeliveredAndFilteredNotificationsStoreNothing(t *testing.T) {
 	c, endpoint := adminServer(t, server.Config{})
 	mustSQS(t, endpoint, "CreateQueue", `{"QueueName":"inbox"}`)

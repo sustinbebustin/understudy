@@ -13,6 +13,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/ids"
 	"github.com/sustinbebustin/understudy/internal/kernel"
+	"github.com/sustinbebustin/understudy/internal/lambdaproxy"
 	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/registry"
 	"github.com/sustinbebustin/understudy/internal/store"
@@ -336,11 +337,7 @@ func (s *Service) OwnsExecuteAPI(id string) bool {
 // order, for the host entries of Lambda's function containers (ADR 0011).
 func (s *Service) MintedNames(scope aws.Scope) []string {
 	return store.View(s.cells, scope, func(st *State) []string {
-		hosts := make([]string, 0, len(st.APIs))
-		for id := range st.APIs {
-			hosts = append(hosts, apiHost(scope, id))
-		}
-		return hosts
+		return lambdaproxy.ExecuteAPIHosts(scope, maps.Keys(st.APIs))
 	})
 }
 

@@ -90,11 +90,9 @@ func (m ArchitectureMode) String() string {
 // reports its digest and its own architecture. *launcher.Launcher
 // implements it.
 type ImageSource interface {
-	// EnsureImage makes ref present for arch, or fails.
-	EnsureImage(ctx context.Context, ref string, arch launcher.Architecture, progress func(docker.Progress)) (launcher.Image, error)
-	// EnsureImageOrHost is EnsureImage, but takes a local image of the
-	// Docker daemon's architecture as it is.
-	EnsureImageOrHost(ctx context.Context, ref string, declared launcher.Architecture, progress func(docker.Progress)) (launcher.Image, error)
+	// EnsureImage makes ref present for arch, taking a local image accept
+	// takes as it is, or fails.
+	EnsureImage(ctx context.Context, ref string, arch launcher.Architecture, accept launcher.Acceptance, progress func(docker.Progress)) (launcher.Image, error)
 }
 
 // ensureImage makes ref present through images under the switch, and
@@ -102,9 +100,9 @@ type ImageSource interface {
 // one, unless ArchitectureHost took an image of another.
 func (m ArchitectureMode) ensureImage(ctx context.Context, images ImageSource, ref string, declared launcher.Architecture) (launcher.Image, error) {
 	if m == ArchitectureHost {
-		return images.EnsureImageOrHost(ctx, ref, declared, nil)
+		return images.EnsureImage(ctx, ref, declared, launcher.HostToo, nil)
 	}
-	img, err := images.EnsureImage(ctx, ref, declared, nil)
+	img, err := images.EnsureImage(ctx, ref, declared, launcher.DeclaredOnly, nil)
 	img.Architecture = declared
 	return img, err
 }

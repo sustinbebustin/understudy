@@ -4,6 +4,8 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+
+	"github.com/sustinbebustin/understudy/internal/basedomain"
 )
 
 // localStackDomain is LocalStack's public name for 127.0.0.1, the one
@@ -26,10 +28,11 @@ func (d *draft) applyBaseDomains(domains []string, where string) *Error {
 		if reason := baseDomainReason(domain); reason != "" {
 			return &Error{Where: at, Reason: quote(domain) + " " + reason, Hint: "write the DNS name clients put a bucket in front of, without a scheme or port, such as s3.dev.localhost"}
 		}
-		if d.networkBase == nil && !ResolvesToLoopback(domain) {
+		base := newBaseDomain(domain)
+		if d.networkBase == nil && !base.Loopback {
 			d.networkBase = &networkBaseDomain{name: domain, where: at}
 		}
-		d.cfg.S3.BaseDomains = append(d.cfg.S3.BaseDomains, domain)
+		d.cfg.S3.BaseDomains = append(d.cfg.S3.BaseDomains, base)
 	}
 	return nil
 }
@@ -54,12 +57,14 @@ func (d *draft) resolveBaseDomains() *Error {
 	}
 }
 
-// ResolvesToLoopback reports whether the base domain resolves to loopback
-// by itself, wherever it is looked up: localhost, a name under it (RFC 6761
-// 6.3), or localhost.localstack.cloud. No outside DNS server can point one
-// elsewhere, so a browser may use it as a Host (ADR 0013).
-func ResolvesToLoopback(domain string) bool {
-	return domain == "localhost" || strings.HasSuffix(domain, ".localhost") || domain == localStackDomain
+// newBaseDomain is the base domain name. It resolves to loopback by itself
+// when it is localhost, a name under it (RFC 6761 6.3), or
+// localhost.localstack.cloud (ADR 0013).
+func newBaseDomain(name string) basedomain.Domain {
+	return basedomain.Domain{
+		Name:     name,
+		Loopback: name == "localhost" || strings.HasSuffix(name, ".localhost") || name == localStackDomain,
+	}
 }
 
 // baseDomainReason says why domain cannot be a base domain on any listener;

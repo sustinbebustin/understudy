@@ -46,8 +46,8 @@ func TestWiringTableBuildsEachRowsService(t *testing.T) {
 				k.Errorf("row %d built %s for descriptor %s, want %s for %s", i, b.svc.Name(), b.desc.ID, ServiceIDs()[i], ServiceIDs()[i])
 			}
 		}
-		if c.s3 == nil || c.dynamodb == nil || c.sns == nil || c.lambda == nil {
-			k.Errorf("construction = %+v, want S3, DynamoDB, SNS and Lambda recorded", c)
+		if c.sqs == nil || c.s3 == nil || c.dynamodb == nil || c.sns == nil || c.lambda == nil {
+			k.Errorf("construction = %+v, want SQS, S3, DynamoDB, SNS and Lambda recorded", c)
 		}
 	})
 }

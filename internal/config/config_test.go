@@ -16,6 +16,7 @@ import (
 	"pgregory.net/rapid"
 
 	"github.com/sustinbebustin/understudy/internal/aws"
+	"github.com/sustinbebustin/understudy/internal/basedomain"
 	"github.com/sustinbebustin/understudy/internal/config"
 )
 
@@ -477,7 +478,12 @@ func TestFileSections(t *testing.T) {
 		{"default account", cfg.Accounts.Default.String(), "111111111111"},
 		{"key account", cfg.Accounts.Keys[0].Account.String(), "222222222222"},
 		{"regions", cfg.Regions[0].String(), "local-1"},
-		{"base domains", cfg.S3.BaseDomains, []string{"localhost", "s3.localhost", "localhost.localstack.cloud", "s3.dev.localhost"}},
+		{"base domains", cfg.S3.BaseDomains, []basedomain.Domain{
+			{Name: "localhost", Loopback: true},
+			{Name: "s3.localhost", Loopback: true},
+			{Name: "localhost.localstack.cloud", Loopback: true},
+			{Name: "s3.dev.localhost", Loopback: true},
+		}},
 		{"cross region", cfg.S3.CrossRegion, config.CrossRegionLenient},
 		{"network", cfg.Lambda.Network, config.NetworkBridge{Gateway: netip.MustParseAddr("172.17.0.1")}},
 		{"idle", cfg.Lambda.IdleTimeout, 2 * time.Minute},

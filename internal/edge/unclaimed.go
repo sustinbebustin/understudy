@@ -49,9 +49,9 @@ func (h *Handler) unknownOperation(svc *registry.Service, p ref.ProtocolID, name
 
 // rejectUnknown is the answer to rt, a request naming no operation of its
 // service, whose id carries the name it gave: the service's own answer when
-// it has one, else its unknown operation, which is warned about. For a
-// lookalike either one says that instead: its addressing style, not its
-// operation, is what the client got wrong.
+// it has one, else its unknown operation, which is warned about. A
+// lookalike's answer names its addressing style instead, which is what the
+// client got wrong, and is not warned about here.
 func (h *Handler) rejectUnknown(ctx context.Context, x *exchange, rt toUnknown, id ref.OperationID) *awserr.Error {
 	rejected, own := h.unmatchedRoute(rt)
 	if !own {

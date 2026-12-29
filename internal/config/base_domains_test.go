@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sustinbebustin/understudy/internal/basedomain"
 	"github.com/sustinbebustin/understudy/internal/config"
 )
 
@@ -24,8 +25,9 @@ func TestExposedListenerTakesAnyBaseDomain(t *testing.T) {
 		f := inContainer()
 		f[config.DefaultConfigFile] = baseDomainFile(name)
 		cfg := load(t, nil, nil, f)
-		if want := []string{"localhost", "s3.localhost", name}; !slices.Equal(cfg.S3.BaseDomains, want) {
-			t.Errorf("base domains with %q on an exposed listener = %q, want %q", name, cfg.S3.BaseDomains, want)
+		want := []basedomain.Domain{{Name: "localhost", Loopback: true}, {Name: "s3.localhost", Loopback: true}, {Name: name}}
+		if !slices.Equal(cfg.S3.BaseDomains, want) {
+			t.Errorf("base domains with %q on an exposed listener = %+v, want %+v", name, cfg.S3.BaseDomains, want)
 		}
 	}
 }

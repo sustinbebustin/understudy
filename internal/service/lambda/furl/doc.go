@@ -47,9 +47,9 @@
 //     response's rules, so without a Content-Type the answer is
 //     application/json (inferred) and without a statusCode it is a 502
 //     (AWS's answer is unrecorded). A streamed body with no prelude is
-//     read as a buffered response, so it is a 502 unless it is JSON. A
-//     BUFFERED URL finds the format malformed; AWS's answer there is
-//     unrecorded.
+//     read as a buffered response, so it is a 502 unless it is JSON; a
+//     BUFFERED URL finds the format malformed, also a 502. AWS's answers
+//     to both are unrecorded (lambda-events.md 7.4).
 //   - A CORS preflight is answered with 200; configured CORS headers
 //     replace any the function set, and a request without Origin gets
 //     none. The preflight is answered before the auth type applies, since

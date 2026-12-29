@@ -127,13 +127,7 @@ func (a address) domain(owner aws.Scope) string {
 	if a.host != "" {
 		return a.host
 	}
-	return apiHost(owner, a.apiID)
-}
-
-// apiHost is the execute-api host of the REST API id, which scope holds,
-// under localhost.
-func apiHost(scope aws.Scope, id string) string {
-	return id + ".execute-api." + scope.Region.String() + ".localhost"
+	return lambdaproxy.ExecuteAPIHost(owner, a.apiID)
 }
 
 // selection is what a request selects in the state, copied out of it.

@@ -80,9 +80,9 @@
 //   - EnsureImage never replaces a local image by pulling when the pull
 //     could only come from AWS (an ECR reference) or from nowhere (a
 //     locally built image with no repository digest): both fail with a
-//     typed error naming the architectures instead. EnsureImageOrHost
-//     (lambda.architecture: host) takes the local image when it is for the
-//     daemon's architecture, asked of the daemon, which may be remote.
+//     typed error naming the architectures instead. Under HostToo
+//     (lambda.architecture: host) it takes the local image when it is for
+//     the daemon's architecture, asked of the daemon, which may be remote.
 //   - The runtime image table pins the multi-architecture index digest per
 //     runtime; images run as repository@digest. provided.al2023 and
 //     python3.13 are the digests the research ran against.

@@ -18,6 +18,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/auth"
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awserr"
+	"github.com/sustinbebustin/understudy/internal/basedomain"
 	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/identity"
 	"github.com/sustinbebustin/understudy/internal/ids"
@@ -61,12 +62,11 @@ type Options struct {
 	// request naming a bucket (rule 8); nil means no bucket exists.
 	BucketExists func(name string) bool
 	// S3BaseDomains are the base domains requests are routed on: the names
-	// virtual-hosted S3 addresses and execute-api hosts end in.
-	S3BaseDomains []string
-	// LocalBaseDomains are the S3BaseDomains that resolve to loopback by
-	// themselves, which Hosts takes for local names; one left out is
-	// refused to browsers, and to everyone under LocalHosts.
-	LocalBaseDomains []string
+	// virtual-hosted S3 addresses and execute-api hosts end in. Hosts takes
+	// the ones that resolve to loopback by themselves (Domain.Loopback) for
+	// local names; any other is refused to browsers, and to everyone under
+	// LocalHosts.
+	S3BaseDomains []basedomain.Domain
 	// S3Control renders the errors of the S3 Control tag operations rule 3
 	// claims: restXml with wrapped errors (<ErrorResponse><Error>), which
 	// the SDKs' s3control clients read, unlike S3's bare <Error>. nil

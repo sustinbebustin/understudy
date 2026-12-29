@@ -154,7 +154,7 @@
 //     edge refuses, with a plain-text 403, a Host the listener does not
 //     answer (Options.Hosts): under LocalHosts only an IP literal,
 //     localhost and names under it, and the base domains that resolve to
-//     loopback by themselves (Options.LocalBaseDomains), which defeats DNS
+//     loopback by themselves (Options.S3BaseDomains), which defeats DNS
 //     rebinding, since a rebound page still sends its own name; under
 //     NetworkHosts, for an exposed listener, any Host from a client that
 //     is not a browser and the LocalHosts names from one. An IP literal is

@@ -124,7 +124,7 @@ func newFrontWith(t *testing.T, codecs map[ref.ProtocolID]edge.Codec, adjust fun
 	admin := &recorder{}
 	o := edge.Options{
 		Kernel: k, Registry: reg, Identity: idStore, Regions: aws.KnownRegions(), Codecs: codecs,
-		S3BaseDomains: []string{"localhost"}, Listener: ref.ListenerMain, Admin: admin, Unclaimed: ref.AWSJSON10,
+		S3BaseDomains: baseDomains([]string{"localhost"}, nil), Listener: ref.ListenerMain, Admin: admin, Unclaimed: ref.AWSJSON10,
 	}
 	adjust(&o)
 	h, err := edge.New(o)

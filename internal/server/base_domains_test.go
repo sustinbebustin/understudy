@@ -14,16 +14,17 @@ import (
 
 	"github.com/sustinbebustin/understudy/admin"
 	"github.com/sustinbebustin/understudy/internal/auth"
+	"github.com/sustinbebustin/understudy/internal/basedomain"
 	"github.com/sustinbebustin/understudy/internal/server"
 )
 
 // exposedServer is a server whose main listener is beyond loopback, with
-// the network base domains after the default ones. It is never served: ask
+// the base domains more after the default ones. It is never served: ask
 // sends it requests, so no test opens a port to the network.
-func exposedServer(t *testing.T, cfg server.Config, network ...string) *server.Server {
+func exposedServer(t *testing.T, cfg server.Config, more ...basedomain.Domain) *server.Server {
 	t.Helper()
 	cfg.Listen, cfg.AdminToken, cfg.AWSAPI = netip.MustParseAddrPort("0.0.0.0:0"), "s3cret", server.AWSAPIUnauthenticated{}
-	cfg.S3BaseDomains = append([]string{"localhost", "s3.localhost"}, network...)
+	cfg.S3BaseDomains = append([]basedomain.Domain{{Name: "localhost", Loopback: true}, {Name: "s3.localhost", Loopback: true}}, more...)
 	if cfg.LogOutput == nil {
 		cfg.LogOutput = io.Discard
 	}
@@ -46,7 +47,7 @@ func ask(t *testing.T, srv *server.Server, service, method, host, target, body s
 // requests an SDK addresses to <bucket>.<name> act on that bucket, as they
 // do under localhost (ADR 0013, amendment 2026-12-29).
 func TestVirtualHostedS3UnderANetworkBaseDomain(t *testing.T) {
-	srv := exposedServer(t, server.Config{}, "understudy")
+	srv := exposedServer(t, server.Config{}, basedomain.Domain{Name: "understudy"})
 	const bucket = "reports.understudy:4566"
 	steps := []struct {
 		name, method, host, target, body string
@@ -76,7 +77,7 @@ func TestVirtualHostedS3UnderANetworkBaseDomain(t *testing.T) {
 // The network base domain serves no browser, whichever header marks one
 // (DNS rebinding, ADR 0013); a loopback base domain still does.
 func TestNetworkBaseDomainRefusesBrowsers(t *testing.T) {
-	srv := exposedServer(t, server.Config{}, "understudy", "localhost.localstack.cloud")
+	srv := exposedServer(t, server.Config{}, basedomain.Domain{Name: "understudy"}, basedomain.Domain{Name: "localhost.localstack.cloud", Loopback: true})
 	for _, header := range []http.Header{{"Origin": {"http://localhost:3000"}}, {"Sec-Fetch-Site": {"none"}}} {
 		if rec := ask(t, srv, "s3", http.MethodPut, "reports.understudy:4566", "/", "", header); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "DNS rebinding") {
 			t.Errorf("CreateBucket on reports.understudy with %v = %d %s, want 403 naming DNS rebinding", header, rec.Code, rec.Body)
@@ -151,7 +152,7 @@ func TestResetAndSnapshotLoadForgetSeenHosts(t *testing.T) {
 // <api-id>.execute-api.<name> is the API's data plane under a network base
 // domain: the API answers its own 404 for a route it does not have.
 func TestExecuteAPIUnderANetworkBaseDomain(t *testing.T) {
-	srv := exposedServer(t, server.Config{}, "understudy")
+	srv := exposedServer(t, server.Config{}, basedomain.Domain{Name: "understudy"})
 	created := ask(t, srv, "apigateway", http.MethodPost, "understudy:4566", "/v2/apis", `{"name":"pets","protocolType":"HTTP"}`, http.Header{"Content-Type": {"application/json"}})
 	var api struct {
 		ID string `json:"apiId"`

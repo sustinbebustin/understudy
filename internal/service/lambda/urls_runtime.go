@@ -25,7 +25,11 @@ import (
 	"github.com/sustinbebustin/understudy/internal/store"
 )
 
-const urlNote = "every response is buffered whole and never streamed; a RESPONSE_STREAM URL answers the HTTP integration streaming format (a JSON prelude, eight NUL bytes, the body), a streamed body without a prelude answers 502, and a response is capped at 6,291,556 bytes in either InvokeMode, where AWS streams up to 200 MB; AWS_IAM requires a SigV4 signature, verified under sigv4 verify, and no identity or resource policy is evaluated for it under any iam.enforce mode"
+// streamingNote is what the coverage notes of function URLs say about the
+// parts of the streaming format no recording covers (lambda-events.md 7.4).
+const streamingNote = "a prelude without a Content-Type answers application/json (inferred); a prelude without a statusCode, the format on a BUFFERED URL, and a streamed body with no prelude that is not JSON answer 502 (AWS's answers are unrecorded)"
+
+const urlNote = "every response is buffered whole and never streamed; a RESPONSE_STREAM URL answers the HTTP integration streaming format (a JSON prelude, eight NUL bytes, the body); " + streamingNote + "; a response is capped at 6,291,556 bytes in either InvokeMode, where AWS streams up to 200 MB; AWS_IAM requires a SigV4 signature, verified under sigv4 verify, and no identity or resource policy is evaluated for it under any iam.enforce mode"
 
 // functionURL is the URL a function URL configuration answers on:
 // http://<url-id>.lambda-url.<region>.localhost:<port>/, on the port the

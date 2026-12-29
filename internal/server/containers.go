@@ -227,22 +227,12 @@ func (h *containerHost) Open(ctx context.Context) (pool.Endpoint, error) {
 }
 
 // EnsureImage makes an image present.
-func (h *containerHost) EnsureImage(ctx context.Context, image string, arch launcher.Architecture, progress func(docker.Progress)) (launcher.Image, error) {
+func (h *containerHost) EnsureImage(ctx context.Context, image string, arch launcher.Architecture, accept launcher.Acceptance, progress func(docker.Progress)) (launcher.Image, error) {
 	run, err := h.lambda(ctx)
 	if err != nil {
 		return launcher.Image{}, err
 	}
-	return run.launcher.EnsureImage(ctx, image, arch, progress)
-}
-
-// EnsureImageOrHost makes an image present, for the daemon's architecture
-// where the local image is.
-func (h *containerHost) EnsureImageOrHost(ctx context.Context, image string, declared launcher.Architecture, progress func(docker.Progress)) (launcher.Image, error) {
-	run, err := h.lambda(ctx)
-	if err != nil {
-		return launcher.Image{}, err
-	}
-	return run.launcher.EnsureImageOrHost(ctx, image, declared, progress)
+	return run.launcher.EnsureImage(ctx, image, arch, accept, progress)
 }
 
 // Follow follows a function container's output.

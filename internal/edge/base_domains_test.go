@@ -5,9 +5,23 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sustinbebustin/understudy/internal/basedomain"
 	"github.com/sustinbebustin/understudy/internal/edge"
 	"github.com/sustinbebustin/understudy/internal/ref"
 )
+
+// baseDomains are loopback, names that resolve to loopback by themselves,
+// then network, names other machines reach understudy by.
+func baseDomains(loopback, network []string) []basedomain.Domain {
+	out := make([]basedomain.Domain, 0, len(loopback)+len(network))
+	for _, name := range loopback {
+		out = append(out, basedomain.Domain{Name: name, Loopback: true})
+	}
+	for _, name := range network {
+		out = append(out, basedomain.Domain{Name: name})
+	}
+	return out
+}
 
 // networkFront is s3Front on an exposed listener, whose base domains are
 // localhost, LocalStack's loopback name and network, names other machines
@@ -16,8 +30,7 @@ func networkFront(t *testing.T, network ...string) *front {
 	t.Helper()
 	return newFrontWith(t, map[ref.ProtocolID]edge.Codec{ref.RESTXML: xmlCodec{}}, func(o *edge.Options) {
 		o.Hosts = edge.NetworkHosts{}
-		o.S3BaseDomains = append([]string{"localhost", "localhost.localstack.cloud"}, network...)
-		o.LocalBaseDomains = []string{"localhost", "localhost.localstack.cloud"}
+		o.S3BaseDomains = baseDomains([]string{"localhost", "localhost.localstack.cloud"}, network)
 	}, s3())
 }
 
@@ -57,7 +70,7 @@ func TestNetworkBaseDomainsAreNotLocalNames(t *testing.T) {
 // not take a network base domain for a local name either.
 func TestLocalHostsRefusesANetworkBaseDomain(t *testing.T) {
 	f := newFrontWith(t, map[ref.ProtocolID]edge.Codec{ref.RESTXML: xmlCodec{}}, func(o *edge.Options) {
-		o.S3BaseDomains = []string{"localhost", "understudy"}
+		o.S3BaseDomains = baseDomains([]string{"localhost"}, []string{"understudy"})
 	}, s3())
 	r := request(t, http.MethodGet, "/", nil, "", "")
 	r.Host = "reports.understudy:4566"

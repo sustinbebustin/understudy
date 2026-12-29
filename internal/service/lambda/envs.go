@@ -559,7 +559,7 @@ func (x *Execution) PullImages(ctx context.Context, runtimes []string) ([]string
 	}
 	pulled := make([]string, 0, len(pins))
 	for _, img := range pins {
-		if _, err := x.images.EnsureImage(ctx, img.Ref(), arch, nil); err != nil {
+		if _, err := x.images.EnsureImage(ctx, img.Ref(), arch, launcher.DeclaredOnly, nil); err != nil {
 			return pulled, fmt.Errorf("pull the %s image %s: %w", img.Runtime, img.Ref(), err)
 		}
 		pulled = append(pulled, img.Ref())

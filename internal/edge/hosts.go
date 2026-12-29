@@ -4,11 +4,13 @@ import (
 	"context"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/sustinbebustin/understudy/internal/awserr"
+	"github.com/sustinbebustin/understudy/internal/basedomain"
 	"github.com/sustinbebustin/understudy/internal/journal"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 )
@@ -82,7 +84,8 @@ func (s *SeenHosts) advise(name string) bool {
 // under it, or a base domain or a name under one.
 func (h *Handler) unconfiguredHost(host string) (string, bool) {
 	name := hostName(host)
-	if name == "" || isLocalhost(name) || underBaseDomain(name, h.opts.S3BaseDomains) {
+	underBase := func(base basedomain.Domain) bool { return base.Covers(name) }
+	if name == "" || isLocalhost(name) || slices.ContainsFunc(h.opts.S3BaseDomains, underBase) {
 		return "", false
 	}
 	if _, err := netip.ParseAddr(name); err == nil {

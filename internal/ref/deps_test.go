@@ -87,6 +87,9 @@ func importRules() []importRule {
 		// Leaves.
 		{"internal/aws", nil},
 		{"internal/evidence", nil},
+		// The configuration classifies base domains for the edge, which
+		// never imports config (ADR 0013).
+		{"internal/basedomain", nil},
 		{"internal/clock", nil},
 		{"internal/blob", nil},
 		{"internal/checksum", nil},
@@ -265,6 +268,8 @@ func importRules() []importRule {
 			// Kinesis's CBOR refusal is written in CBOR, so the AWS SDK for
 			// Java can parse it (kinesis.md 13.4 item 2, 13.9).
 			"internal/protocol/cbor",
+			// The names requests are routed on and Hosts are screened by.
+			"internal/basedomain",
 		}},
 		{"internal/server", []string{"internal/...", "admin"}},
 		// The web UI's static files and session secret: standard library
@@ -283,10 +288,11 @@ func importRules() []importRule {
 			"internal/service/lambda/hotreload",
 		}},
 		// Config parses and validates the default account and the regions
-		// through aws, carries the fault rules to preload as fault.Rule, and
-		// parses sns.httpDelivery.allow with egress at load, so a bad entry
-		// stops serve (ADR 0015 amendment).
-		{"internal/config", []string{"internal/aws", "internal/fault", "internal/egress", "internal/containermarker"}},
+		// through aws, classifies s3.baseDomains as basedomain.Domain,
+		// carries the fault rules to preload as fault.Rule, and parses
+		// sns.httpDelivery.allow with egress at load, so a bad entry stops
+		// serve (ADR 0015 amendment).
+		{"internal/config", []string{"internal/aws", "internal/basedomain", "internal/fault", "internal/egress", "internal/containermarker"}},
 		// Docker-tagged tests reach the daemon serve would use, resolved by
 		// config; only test files import it.
 		{"internal/config/configtest", []string{"internal/config", "internal/docker"}},

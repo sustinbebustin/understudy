@@ -58,8 +58,8 @@ type Image struct {
 	// image ID for an image built locally that has none, as Kind says.
 	Digest string
 	Kind   DigestKind
-	// Architecture is the image's own, which EnsureImageOrHost may answer
-	// with where another was asked for.
+	// Architecture is the image's own, which under HostToo may be another
+	// than the one asked for.
 	Architecture Architecture
 }
 
@@ -92,46 +92,35 @@ func (k DigestKind) String() string {
 type imageKey struct {
 	ref    string
 	arch   Architecture
-	accept acceptance
+	accept Acceptance
 }
 
-// acceptance is which local images answer a request.
-type acceptance uint8
+// Acceptance is which local images EnsureImage uses as they are.
+type Acceptance uint8
 
 const (
-	// declaredOnly takes an image of the requested architecture.
-	declaredOnly acceptance = iota
-	// hostToo also takes one of the Docker daemon's architecture.
-	hostToo
+	// DeclaredOnly takes an image of the requested architecture.
+	DeclaredOnly Acceptance = iota
+	// HostToo also takes one of the Docker daemon's own architecture, as
+	// lambda.architecture: host does.
+	HostToo
 )
 
-// EnsureImage makes ref present for arch: a local image of that
-// architecture is used as is (local tags first, so `docker build -t
-// <ImageUri>` works), anything else is pulled for the architecture's
-// platform. Concurrent calls for one image share a single pull, which
-// reports progress to the caller that started it until that caller
-// returns; each caller stops waiting when its own ctx ends, and the pull
-// is cancelled once no caller waits for it. progress is never called
-// after EnsureImage returns. Nothing is ever pulled from Amazon ECR: an
-// ECR reference not present for arch fails with *ECRImageError. An image
-// built locally (no repository digest) that is present only for another
-// architecture fails with *ImageArchitectureError rather than being
-// replaced by a pull. A failed pull is a *PullError.
-func (l *Launcher) EnsureImage(ctx context.Context, ref string, arch Architecture, progress func(docker.Progress)) (Image, error) {
-	return l.shareImage(ctx, imageKey{ref: ref, arch: arch, accept: declaredOnly}, progress)
-}
-
-// EnsureImageOrHost is EnsureImage for lambda.architecture: host: a local
-// image for the Docker daemon's own architecture is used as is where
-// EnsureImage would refuse it or pull declared's platform over it, so the
-// returned Image's Architecture, not declared, is what a container of it
-// runs. With no local image declared's platform is pulled, and a local
-// image for neither architecture is answered as EnsureImage answers it.
-func (l *Launcher) EnsureImageOrHost(ctx context.Context, ref string, declared Architecture, progress func(docker.Progress)) (Image, error) {
-	return l.shareImage(ctx, imageKey{ref: ref, arch: declared, accept: hostToo}, progress)
-}
-
-func (l *Launcher) shareImage(ctx context.Context, key imageKey, progress func(docker.Progress)) (Image, error) {
+// EnsureImage makes ref present for arch: a local image that accept takes
+// is used as is (local tags first, so `docker build -t <ImageUri>` works),
+// anything else is pulled for arch's platform. Under HostToo the returned
+// Image's Architecture, not arch, is what a container of it runs.
+// Concurrent calls for one image share a single pull, which reports
+// progress to the caller that started it until that caller returns; each
+// caller stops waiting when its own ctx ends, and the pull is cancelled
+// once no caller waits for it. progress is never called after EnsureImage
+// returns. Nothing is ever pulled from Amazon ECR: an ECR reference with
+// no local image accept takes fails with *ECRImageError. An image built locally (no repository digest) that is
+// present only for an architecture accept does not take fails with
+// *ImageArchitectureError rather than being replaced by a pull. A failed
+// pull is a *PullError.
+func (l *Launcher) EnsureImage(ctx context.Context, ref string, arch Architecture, accept Acceptance, progress func(docker.Progress)) (Image, error) {
+	key := imageKey{ref: ref, arch: arch, accept: accept}
 	return doReporting(ctx, &l.pulls, key, progress, func(ctx context.Context, report func(docker.Progress)) (Image, error) {
 		return l.ensureImage(ctx, key, report)
 	})
@@ -178,7 +167,7 @@ func (l *Launcher) accepts(ctx context.Context, key imageKey, img docker.Image) 
 		return false, nil
 	case got == key.arch:
 		return true, nil
-	case key.accept == declaredOnly:
+	case key.accept == DeclaredOnly:
 		return false, nil
 	}
 	info, err := l.client.Info(ctx)

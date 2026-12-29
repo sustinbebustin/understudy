@@ -268,8 +268,9 @@ func (h *execHarness) started() []launcher.Spec {
 	return specs
 }
 
-// fakeImages makes every image present at once, by a repository digest
-// derived from its reference, and counts the requests. The images in
+// fakeImages makes every image present at once, for whatever architecture
+// is asked for, by a repository digest derived from its reference, and
+// counts the requests. The images in
 // built are local builds instead, present by tag and by image ID only: as
 // with the launcher (ARCHITECTURE.md 14.3), repository@<image ID> is not
 // present, so asking for it pulls, which fails, and is counted.
@@ -280,7 +281,7 @@ type fakeImages struct {
 	pulls []string
 }
 
-func (f *fakeImages) EnsureImage(_ context.Context, image string, arch launcher.Architecture, _ func(docker.Progress)) (launcher.Image, error) {
+func (f *fakeImages) EnsureImage(_ context.Context, image string, arch launcher.Architecture, _ launcher.Acceptance, _ func(docker.Progress)) (launcher.Image, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.refs = append(f.refs, image)
@@ -295,12 +296,6 @@ func (f *fakeImages) EnsureImage(_ context.Context, image string, arch launcher.
 	}
 	sum := sha256.Sum256([]byte(image))
 	return launcher.Image{Ref: image, Digest: "sha256:" + hex.EncodeToString(sum[:]), Kind: launcher.RepositoryDigest, Architecture: arch}, nil
-}
-
-// EnsureImageOrHost is EnsureImage: every image is present for whatever
-// architecture is asked for.
-func (f *fakeImages) EnsureImageOrHost(ctx context.Context, image string, declared launcher.Architecture, progress func(docker.Progress)) (launcher.Image, error) {
-	return f.EnsureImage(ctx, image, declared, progress)
 }
 
 func (f *fakeImages) requested() []string {

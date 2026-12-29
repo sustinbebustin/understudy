@@ -16,6 +16,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awserr"
+	"github.com/sustinbebustin/understudy/internal/basedomain"
 	"github.com/sustinbebustin/understudy/internal/blob"
 	"github.com/sustinbebustin/understudy/internal/edge"
 	"github.com/sustinbebustin/understudy/internal/kernel"
@@ -62,7 +63,7 @@ func run(t *testing.T, fn func(h *harness), opts ...kerneltest.Option) {
 		})
 		e, err := edge.New(edge.Options{
 			Kernel: k.Kernel, Registry: k.Kernel.Registry(), Identity: k.Identity, Regions: aws.KnownRegions(),
-			Codecs: server.Codecs(), S3BaseDomains: []string{"localhost"}, Listener: ref.ListenerMain, Admin: admin,
+			Codecs: server.Codecs(), S3BaseDomains: []basedomain.Domain{{Name: "localhost", Loopback: true}}, Listener: ref.ListenerMain, Admin: admin,
 		})
 		if err != nil {
 			k.Fatal(err)

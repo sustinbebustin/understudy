@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sustinbebustin/understudy/internal/aws"
+	"github.com/sustinbebustin/understudy/internal/basedomain"
 	"github.com/sustinbebustin/understudy/internal/egress"
 	"github.com/sustinbebustin/understudy/internal/fault"
 )
@@ -299,9 +300,9 @@ func (DockerFromDefault) isDockerOrigin() {}
 // S3 holds the S3 settings.
 type S3 struct {
 	// BaseDomains are the names virtual-hosted S3 and execute-api hosts end
-	// in. One that does not resolve to loopback by itself
-	// (ResolvesToLoopback) appears only with a Listen beyond loopback.
-	BaseDomains []string
+	// in. One that does not resolve to loopback by itself (Loopback false)
+	// appears only with a Listen beyond loopback.
+	BaseDomains []basedomain.Domain
 	CrossRegion CrossRegion
 }
 

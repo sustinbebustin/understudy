@@ -30,8 +30,9 @@
 //     Metric reads never sample. AWS/SNS NumberOfNotificationsFailed has a
 //     point for every failed delivery the outbox reports
 //     (Service.NotificationFailed), whether or not an alarm names the
-//     topic. Every other AWS/* metric has no data (cloudwatch-alarms.md
-//     12.7).
+//     topic. A topic with no failure has none; whether AWS reports a 0 for
+//     it is UNVERIFIED. Every other AWS/* metric has no data
+//     (cloudwatch-alarms.md 12.7).
 //   - SNS and Lambda actions are outbox deliveries (CloudWatchToSNS,
 //     CloudWatchToLambda) as cloudwatch.amazonaws.com and
 //     lambda.alarms.cloudwatch.amazonaws.com, attempted once with no retry
