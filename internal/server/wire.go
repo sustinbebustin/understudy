@@ -866,7 +866,8 @@ type wiredService struct {
 func wiredServices() []wiredService {
 	return []wiredService{
 		{sqsapi.Service(), func(d kernel.ServiceDeps, c *construction) serveradmin.Service {
-			return sqs.New(d, sqs.Options{DeletedRecently: c.switches.SQSDeletedRecently})
+			c.sqs = sqs.New(d, sqs.Options{DeletedRecently: c.switches.SQSDeletedRecently})
+			return c.sqs
 		}},
 		{snsapi.Service(), func(d kernel.ServiceDeps, c *construction) serveradmin.Service {
 			c.sns = sns.New(d, sns.Options{TLSPort: c.tlsPort, AWSName: egress.IsAWSName})
@@ -926,8 +927,10 @@ func wiredServices() []wiredService {
 		{eventbridgeapi.Service(), func(d kernel.ServiceDeps, _ *construction) serveradmin.Service {
 			return events.New(d, events.Options{})
 		}},
+		// After SQS's row: an alarm evaluation samples the queue counts of
+		// the SQS service built above (cloudwatch-alarms.md 3.9).
 		{cloudwatchapi.Service(), func(d kernel.ServiceDeps, c *construction) serveradmin.Service {
-			c.cloudwatch = cloudwatch.New(d, cloudwatch.Options{})
+			c.cloudwatch = cloudwatch.New(d, cloudwatch.Options{Queues: queueCounts{svc: c.sqs}})
 			return c.cloudwatch
 		}},
 		{sfnapi.Service(), func(d kernel.ServiceDeps, _ *construction) serveradmin.Service {
@@ -996,6 +999,8 @@ type construction struct {
 	// policy they do not evaluate.
 	apigatewayEnforce apigateway.EnforceMode
 
+	// sqs answers the queue counts CloudWatch's alarm evaluations sample.
+	sqs        *sqs.Service
 	s3         *s3.Service
 	dynamodb   *dynamodb.Service
 	sns        *sns.Service

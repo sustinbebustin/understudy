@@ -4,6 +4,10 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Added
+
+- CloudWatch alarms on a queue's depth evaluate. Each evaluation of an alarm on `AWS/SQS` `ApproximateNumberOfMessagesVisible`, `ApproximateNumberOfMessagesNotVisible` or `ApproximateNumberOfMessagesDelayed`, by `QueueName`, samples the queue at that minute and stores the count as an ordinary datapoint, so an alarm on a dead-letter queue goes to `ALARM` with a message in the queue and back to `OK` once it is gone, during `understudy clock advance` too. Such alarms read only missing data before. A queue no alarm names has no data, and every other `AWS/*` metric still has none.
+
 ### Fixed
 
 - A request signed for `ec2`, which understudy does not emulate, answers its 501 in EC2's own error shape (`<Response><Errors><Error>...`), so aws-sdk-go-v2 and Terraform show `NotImplemented` and the message naming the service, where they showed `api error UnknownError: UnknownError`. Other services that are not emulated keep their envelope.

@@ -326,7 +326,7 @@ Scheduler calls these APIs with the assumed execution role (section 9); the guid
   - `ERROR_MESSAGE` for a missing queue is "The specified queue does not exist." (no "for this wsdl version"); `AccessDenied` names the action in lower case (`sqs:sendmessage`);
   - the dead letter is sent as the execution role, so a deleted role loses the event entirely.
   The body for Lambda, SNS, Step Functions and EventBridge targets, and `EXECUTION_ID` across retries, are UNVERIFIED.
-- Metrics: `InvocationAttemptCount`, `TargetErrorCount`, `TargetErrorThrottledCount`, `InvocationThrottleCount`, `InvocationDroppedCount`, `InvocationsSentToDeadLetterCount`, `InvocationsFailedToBeSentToDeadLetterCount`, `InvocationsFailedToBeSentToDeadLetterCount_<error_code>`, `InvocationsSentToDeadLetterCount_Truncated_MessageSizeExceeded`, namespace `AWS/Scheduler`, dimension `ScheduleGroup` (aws-doc monitoring-cloudwatch). understudy publishes no vended metrics ([cloudwatch-alarms.md](cloudwatch-alarms.md) section 12.1).
+- Metrics: `InvocationAttemptCount`, `TargetErrorCount`, `TargetErrorThrottledCount`, `InvocationThrottleCount`, `InvocationDroppedCount`, `InvocationsSentToDeadLetterCount`, `InvocationsFailedToBeSentToDeadLetterCount`, `InvocationsFailedToBeSentToDeadLetterCount_<error_code>`, `InvocationsSentToDeadLetterCount_Truncated_MessageSizeExceeded`, namespace `AWS/Scheduler`, dimension `ScheduleGroup` (aws-doc monitoring-cloudwatch). understudy publishes none of them ([cloudwatch-alarms.md](cloudwatch-alarms.md) section 3.9).
 
 ## 8. ActionAfterCompletion
 

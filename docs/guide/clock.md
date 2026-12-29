@@ -140,9 +140,36 @@ aws cloudwatch describe-alarm-history --alarm-name high-load --history-item-type
 
 An alarm with `--extended-statistic`, `--metrics`, a threshold metric, evaluation criteria or a wall-clock window is stored and never evaluated, and the journal says so with an `alarm-not-evaluated` advisory.
 
-Two things differ from an alarm on AWS:
+### Alarms on a queue's depth
 
-- understudy publishes no `AWS/*` metrics of its own. An alarm on `AWS/SQS` `NumberOfMessagesSent` sees only missing data, so with `--treat-missing-data breaching` it goes to `ALARM` at its first evaluation: `Threshold Crossed: no datapoints were received for 1 period and 1 missing datapoint was treated as [Breaching].` Put the data an alarm watches with `put-metric-data`.
+An alarm on a queue's `ApproximateNumberOfMessagesVisible`, `ApproximateNumberOfMessagesNotVisible` or `ApproximateNumberOfMessagesDelayed` needs no data put: each evaluation samples the queue as it stands at that minute, during an advance too. On a clock frozen at 2026-12-29T12:00:00Z:
+
+```sh
+aws sqs create-queue --queue-name orders-dlq
+aws cloudwatch put-metric-alarm --alarm-name orders-dlq-has-messages \
+  --namespace AWS/SQS --metric-name ApproximateNumberOfMessagesVisible \
+  --dimensions Name=QueueName,Value=orders-dlq --statistic Maximum --period 60 \
+  --evaluation-periods 1 --threshold 0 --comparison-operator GreaterThanThreshold \
+  --treat-missing-data notBreaching
+aws sqs send-message --queue-url http://127.0.0.1:4566/000000000000/orders-dlq --message-body stuck
+understudy clock advance 10m --settle
+aws cloudwatch describe-alarms --alarm-names orders-dlq-has-messages \
+  --query 'MetricAlarms[0].[StateValue,StateReason,StateTransitionedTimestamp]'
+```
+
+```
+[
+    "ALARM",
+    "Threshold Crossed: 1 datapoint [1.0 (29/12/26 12:00:00)] was greater than the threshold (0.0).",
+    "2026-12-29T12:01:00+00:00"
+]
+```
+
+The samples are ordinary data, one a minute, which `get-metric-data`, `get-metric-statistics` and `list-metrics` return. Reading a metric never samples it, so a queue no alarm names has no `AWS/SQS` data.
+
+### What differs from AWS
+
+- Those three are the only `AWS/*` metrics understudy publishes. An alarm on another, such as `AWS/SQS` `NumberOfMessagesSent`, sees only missing data, so with `--treat-missing-data breaching` it goes to `ALARM` at its first evaluation: `Threshold Crossed: no datapoints were received for 1 period and 1 missing datapoint was treated as [Breaching].` `put-metric-data` refuses `AWS/` namespaces, so test what such an alarm notifies with `set-alarm-state`.
 - Data put without `--timestamp` is stamped with emulator time and always lines up with the alarm's windows. Data stamped with wall time does not when the clock is frozen, set or scaled: with the clock at 12:07 a point put with `--timestamp 2026-10-30T00:38:06Z` falls outside the window, and an alarm with `--treat-missing-data notBreaching` on that metric goes to `OK` over a value of 20 against a threshold of 10.
 
 ## Starting frozen

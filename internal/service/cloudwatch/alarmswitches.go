@@ -68,6 +68,15 @@ func alarmSwitches() []fidelity.Entry {
 			Settles: unreplayed("CWA-01 recorded the 60 and 300 second ranges; other periods are unrecorded"),
 		},
 		{
+			// AWS documents the metrics, their unit and dimension; it
+			// publishes them every minute for every active queue, where
+			// understudy samples a queue as an alarm on it is evaluated.
+			Name: "cloudwatch.alarm.vended-metrics", Value: "sqs-queue-counts,sampled-by-evaluations",
+			Label: evidence.AWSDoc, Ref: alarmResearch + "#39-vended-metrics",
+			Ops:     append(alarmEvaluationOps(), "cloudwatch.GetMetricData", "cloudwatch.GetMetricStatistics", "cloudwatch.ListMetrics"),
+			Settles: fidelity.NoScenario{Reason: "unrecorded: no recording holds AWS/SQS metric data"},
+		},
+		{
 			Name: "cloudwatch.alarm.unaged-breach", Value: "alarm-if-aged-in-range-else-retain",
 			Label: evidence.AWSRecorded, Ref: alarmResearch + "#35-missing-data-the-algorithm", Record: "CWA-04", Ops: alarmEvaluationOps(),
 			Settles: unreplayed("CWA-04 recorded"),

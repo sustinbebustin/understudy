@@ -1,0 +1,19 @@
+package server
+
+import (
+	"github.com/sustinbebustin/understudy/internal/aws"
+	"github.com/sustinbebustin/understudy/internal/clock"
+	"github.com/sustinbebustin/understudy/internal/service/cloudwatch"
+	"github.com/sustinbebustin/understudy/internal/service/sqs"
+)
+
+// queueCounts answers CloudWatch's alarm evaluations from the SQS service,
+// as services do not import each other (ADR 0015 amendment of 2026-12-29).
+type queueCounts struct{ svc *sqs.Service }
+
+var _ cloudwatch.QueueSampler = queueCounts{}
+
+func (q queueCounts) QueueCounts(scope aws.Scope, queue string, at clock.Instant) (cloudwatch.QueueCounts, bool) {
+	counts, ok := q.svc.QueueCounts(scope, queue, at)
+	return cloudwatch.QueueCounts(counts), ok
+}

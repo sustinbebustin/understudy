@@ -141,9 +141,9 @@ func TestAlarmBinsUnits(t *testing.T) {
 }
 
 // A bin whose statistic has no value, the Average of a statistic set of no
-// samples, is Missing (as GetMetricData leaves it out); a
-// metric nothing was put to reads only Missing bins (cloudwatch-alarms.md
-// 12.7).
+// samples, is Missing (as GetMetricData leaves it out); a metric with no
+// points, such as an AWS/* one understudy does not vend, reads only Missing
+// bins (cloudwatch-alarms.md 12.7).
 func TestAlarmBinsMissing(t *testing.T) {
 	st := binsState(Point{At: at(t, "2023-08-04T12:30:00Z"), Unit: "None", Stats: Stats{}})
 	got := binsOf(t, binsAlarm(60, cloudwatchapi.StatisticAverage, nil), st, "2023-08-04T12:31:00Z")
@@ -151,10 +151,10 @@ func TestAlarmBinsMissing(t *testing.T) {
 		t.Errorf("Average of no samples: d1 = %+v, want Missing", got[0])
 	}
 	other := binsAlarm(60, cloudwatchapi.StatisticSum, nil)
-	other.Namespace = new("AWS/SQS")
+	other.Namespace = new("AWS/Lambda")
 	for k, b := range binsOf(t, other, st, "2023-08-04T12:31:00Z") {
 		if _, ok := b.(alarm.Missing); !ok {
-			t.Errorf("AWS/SQS d%d = %+v, want Missing", k+1, b)
+			t.Errorf("AWS/Lambda d%d = %+v, want Missing", k+1, b)
 		}
 	}
 }

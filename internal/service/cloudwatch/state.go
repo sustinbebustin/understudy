@@ -93,8 +93,9 @@ type AlarmState struct {
 	Transitioned clock.Instant `json:"transitioned"`
 }
 
-// Series is one metric: a namespace, a name and a dimension set, with the
-// data points PutMetricData stored for it in arrival order.
+// Series is one metric: a namespace, a name and a dimension set, with its
+// data points in the order they were stored, by PutMetricData or, for a
+// vended metric, by alarm evaluations (sampleFor).
 type Series struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
@@ -102,9 +103,24 @@ type Series struct {
 	// whatever order a request lists it in.
 	Dimensions []Dimension `json:"dimensions,omitempty"`
 	Points     []Point     `json:"points,omitempty"`
-	// LastPut is when PutMetricData last stored a point, which ListMetrics
-	// reads for its two-week span and RecentlyActive.
+	// LastPut is when a point was last stored, which ListMetrics reads for
+	// its two-week span and RecentlyActive.
 	LastPut clock.Instant `json:"lastPut"`
+}
+
+// addPoint stores p at now in the series a namespace, name and sorted
+// dimension set name, starting the series with its first point.
+func (s *State) addPoint(namespace, name string, dims []Dimension, p Point, now clock.Instant) {
+	key := seriesKey(namespace, name, dims)
+	series, ok := s.Series[key]
+	if !ok {
+		series = Series{Namespace: namespace, Name: name, Dimensions: dims}
+	}
+	// Appending never writes an element an earlier slice header of the
+	// series can read, so a value read before stays intact.
+	series.Points = append(series.Points, p)
+	series.LastPut = now
+	s.Series[key] = series
 }
 
 // Dimension is one name and value of a series.

@@ -31,14 +31,17 @@ type Service struct {
 	evaluation kernel.HandledKind
 	// events are the alarm events not sent yet, in commit order.
 	events *serviceevent.Queue
+	// queues is Options.Queues.
+	queues QueueSampler
 }
 
 // New binds the CloudWatch operations understudy implements and registers
 // the alarm evaluation timer. Every other operation stays unbound and
 // answers 501 in CloudWatch's own error format.
-func New(d kernel.ServiceDeps, _ Options) *Service {
+func New(d kernel.ServiceDeps, o Options) *Service {
 	s := &Service{
 		k:       d.Kernel,
+		queues:  o.Queues,
 		cells:   store.NewPartitioned(d.Kernel.Gate(), stateCodec(), newState),
 		history: store.NewPartitioned(d.Kernel.Gate(), stateCodec(), newHistory),
 	}

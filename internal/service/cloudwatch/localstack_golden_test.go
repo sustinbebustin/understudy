@@ -25,8 +25,8 @@ import (
 // test_get_metric_statistics and test_multiple_dimensions_statistics
 // (alarmreads_test.go), test_describe_minimal_metric_alarm, test_delete_alarm
 // and test_set_alarm_invalid_input (alarms_test.go). TestSQSMetrics'
-// test_alarm_number_of_messages_sent needs a vended AWS/SQS metric, which
-// understudy never publishes (cwa 12.7).
+// test_alarm_number_of_messages_sent needs AWS/SQS NumberOfMessagesSent, a
+// vended metric understudy does not publish (cwa 3.9).
 
 // goldenTopic is the ARN of an SNS topic of the harness's scope.
 func (h *harness) goldenTopic(name string) string {

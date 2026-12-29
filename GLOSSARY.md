@@ -64,6 +64,10 @@ _Avoid_: playback, parity test
 A behavior where a recording shows AWS doing otherwise and understudy keeps its own, on purpose or for now. It is a fidelity switch, labelled by the evidence for understudy's value and never aws-recorded, whose reason opens "AWS contradicts it:", or a coverage note citing the recording.
 _Avoid_: known bug, contradicted switch (contradicted is the coverage page's verdict on a replayed step)
 
+**Vended metric**:
+A metric an AWS service publishes about itself under an `AWS/*` namespace, with no client putting it. understudy publishes one only from what it holds or did: a sample of its state, or a count of events it carried out; never an invented value.
+_Avoid_: service metric, built-in metric, synthetic metric
+
 ### Causality
 
 **Journal**:

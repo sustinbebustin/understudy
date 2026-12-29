@@ -195,6 +195,16 @@ When an evaluation yields a state different from the current one: `StateValue`, 
 
 An evaluation that yields the current state (or "retain") changes nothing: a `missing` alarm on a metric with no data, which computes `INSUFFICIENT_DATA` every minute, kept `Unchecked: Initial alarm creation`, its `StateUpdatedTimestamp` and no `StateUpdate` item after 240 seconds (CWA-05, recorded 2026-11-03). Switch `cloudwatch.alarm.unchanged-state` `no-update`.
 
+### 3.9 Vended metrics
+
+AWS services publish metrics about themselves under `AWS/*` namespaces. understudy publishes one only from what it holds or did, never as an invented value (12.7), and today only three of SQS's. Retrieved 2026-12-29; no recording holds `AWS/SQS` metric data, so everything here is aws-doc unless marked.
+
+- The metrics: `ApproximateNumberOfMessagesVisible`, "The number of messages currently available for retrieval and processing"; `ApproximateNumberOfMessagesNotVisible`, "The number of in-flight messages that have been received but not yet deleted or expired"; `ApproximateNumberOfMessagesDelayed`, "The number of messages in the queue that are delayed and not immediately available for retrieval". Unit `Count`; "a single dimension: `QueueName`" ([sqs-available-cloudwatch-metrics](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-available-cloudwatch-metrics.html)). They count what `GetQueueAttributes` reports as `ApproximateNumberOfMessages`, `ApproximateNumberOfMessagesNotVisible` and `ApproximateNumberOfMessagesDelayed`, which understudy samples (inferred from the matching descriptions).
+- AWS pushes them "at one-minute intervals" for active queues, and "considers a queue to be active for up to six hours if it contains any messages, or if any action accesses it"; an inactive queue's metrics stop, and "A delay of up to 15 minutes occurs in CloudWatch metrics when a queue is activated from an inactive state" ([monitoring-using-cloudwatch](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/monitoring-using-cloudwatch.html)). The first page lists `NotVisible` as reported "if in-flight messages exist" and `Delayed` "if delayed messages exist in the queue".
+- understudy samples a queue only as an alarm on one of the three is evaluated, at the evaluation's due instant (switch `cloudwatch.alarm.vended-metrics` `sqs-queue-counts,sampled-by-evaluations`). The point is stamped in the minute before the evaluation, since an evaluation at T0 reads up to and not including T0 (3.2), and a series takes one point a minute however many alarms watch it. So a queue no alarm names has no data; an idle queue keeps reporting 0, with no six-hour cutoff and no activation delay; a count of 0 is reported for all three; and an alarm evaluated once an hour (3.1) adds one point an hour.
+- A queue that does not exist in the alarm's account and Region yields no point, so its datapoints are missing.
+- Metric reads never sample. Every other `AWS/SQS` metric and every other `AWS/*` namespace has no data, and `PutMetricData` refuses `AWS/` namespaces (3.7).
+
 ## 4. StateReason and StateReasonData
 
 ### 4.1 StateReason texts
@@ -435,20 +445,21 @@ From the model docs of `com.amazonaws.cloudwatch#GetMetricStatisticsInput`, iden
 
 | Operation | Status | Coverage note |
 |---|---|---|
-| `PutMetricAlarm` | Partial | `alarms on a Statistic with a sliding window are evaluated on the emulator clock; alarms on an ExtendedStatistic, Metrics, a ThresholdMetricId or EvaluationCriteria, or with a WallClockWindow, are stored and never evaluated; SNS and Lambda actions run, and EC2, Auto Scaling, Systems Manager and investigation actions are journaled and never run; EvaluationState is never reported` |
+| `PutMetricAlarm` | Partial | `alarms on a Statistic with a sliding window are evaluated on the emulator clock; each evaluation of an alarm on AWS/SQS ApproximateNumberOfMessagesVisible, ApproximateNumberOfMessagesNotVisible or ApproximateNumberOfMessagesDelayed by QueueName samples the queue, and any other AWS/* metric has no data; alarms on an ExtendedStatistic, Metrics, a ThresholdMetricId or EvaluationCriteria, or with a WallClockWindow, are stored and never evaluated; SNS and Lambda actions run, and EC2, Auto Scaling, Systems Manager and investigation actions are journaled and never run; EvaluationState is never reported` |
 | `SetAlarmState` | Partial | `the state is set and its actions run when it changes; the next evaluation re-derives it, except on alarms that are never evaluated (see PutMetricAlarm)` |
 | `EnableAlarmActions`, `DisableAlarmActions` | Full (from StoredOnly) | they now gate actions; EventBridge events are sent either way (6.2) |
 | `DescribeAlarms` | Partial, note unchanged | `StateReasonData` is now filled by evaluation |
 | `DescribeAlarmHistory` | Partial | `StateUpdate, ConfigurationUpdate and SNS actions' Action items, kept 30 days on the emulator clock and after the alarm is deleted; Lambda actions write no Action item, since no recording shows one, and AlarmContributorId selects nothing; inferred: EnableAlarmActions writes an update item as DisableAlarmActions does, the item's alarm object carries alarmDescription, unit, datapointsToAlarm, evaluateLowSampleCountPercentile and thresholdMetricId only when set and leaves out Metrics, EvaluationCriteria, EvaluationWindow, EvaluationInterval and WarmUpConfiguration, and an Action item's email text shows a description, dimensions, a unit, an ExtendedStatistic and DatapointsToAlarm in unrecorded forms` (8.3) |
 | `DescribeAlarmsForMetric` | Full | exact namespace, name and dimension match, optional statistic, period and unit filters (9.4) |
-| `GetMetricStatistics` | Partial | `Statistics only: ExtendedStatistics answers 501; points are kept until reset, not aged out by resolution` |
+| `GetMetricStatistics` | Partial | `Statistics only: ExtendedStatistics answers 501; points are kept until reset, not aged out by resolution; of the AWS/* namespaces only the three AWS/SQS queue counts an alarm watches hold data (see PutMetricAlarm)` |
+| `GetMetricData`, `ListMetrics` | Partial | their notes end with the same vended metrics clause as `GetMetricStatistics` (3.9) |
 | `PutCompositeAlarm`, `PutAlarmMuteRule` and the other mute rule operations, `PutAnomalyDetector`, `PutLogAlarm` | unbound (501) | composite alarms, mute rules, anomaly bands and log alarms are not evaluated, so binding them would fake behavior |
 
-The guide (`docs/guide/`) must say that understudy publishes no vended `AWS/*` metrics: an alarm on `AWS/SQS NumberOfMessagesSent` sees only missing data, so under `breaching` it goes to ALARM.
+The guide (`docs/guide/`) must say which vended `AWS/*` metrics understudy publishes and when (3.9), and that an alarm on any other, such as `AWS/SQS NumberOfMessagesSent`, sees only missing data, so under `breaching` it goes to ALARM.
 
 ### 12.2 Fidelity switches
 
-Recorded 2026-11-03: every alarm switch's item was recorded; the labels and defaults below are the recorded ones. None is replayed: the alarm items wait on evaluations or read the queues deliveries filled, which `internal/parity` cannot drive (CWA-19 and CWA-20 are replayed but differ on the JSON wire form, 9.3).
+Recorded 2026-11-03: every alarm switch's item but `cloudwatch.alarm.vended-metrics`, added 2026-12-29, was recorded; the labels and defaults below are the recorded ones. None is replayed: the alarm items wait on evaluations or read the queues deliveries filled, which `internal/parity` cannot drive (CWA-19 and CWA-20 are replayed but differ on the JSON wire form, 9.3).
 
 | Switch | Default | Label | Grounded in | Settled by |
 |---|---|---|---|---|
@@ -458,6 +469,7 @@ Recorded 2026-11-03: every alarm switch's item was recorded; the labels and defa
 | `cloudwatch.alarm.window-anchor` | `evaluation-minute` | aws-doc | 3.2 | CWA-02 recorded sub-minute periods reading a lagged window, which understudy does not (follow-up) |
 | `cloudwatch.alarm.mixed-units` | `first-unit-by-name` | inferred | 3.3 | AWS documents it as undefined |
 | `cloudwatch.alarm.evaluation-range` | `n-plus-5-for-60s,n-plus-2-otherwise` | inferred (recorded at 60 and 300 s) | 3.4 | CWA-01 |
+| `cloudwatch.alarm.vended-metrics` | `sqs-queue-counts,sampled-by-evaluations` | aws-doc | 3.9 | no recording holds `AWS/SQS` metric data |
 | `cloudwatch.alarm.unaged-breach` | `alarm-if-aged-in-range-else-retain` | aws-recorded | 3.5 | CWA-04 |
 | `cloudwatch.alarm.unchanged-state` | `no-update` | aws-recorded | 3.8 | CWA-05 |
 | `cloudwatch.alarm.set-same-state` | `no-change` | aws-recorded | 2.3 | CWA-17 |
@@ -482,7 +494,7 @@ Recorded 2026-11-03: every alarm switch's item was recorded; the labels and defa
 1. A pure function in `internal/service/cloudwatch`, `evaluate(cfg, bins, current) -> Outcome`, where `bins` is newest first and each bin is a sum type `missing | value(Stats)`, and `Outcome` is `transition{to, reason, reasonData} | retain`. No clock, no store. The 40 cells of 3.6 and the two extra vectors (x1, x2) are table tests; the extra vectors and every switch-dependent case name their switch.
 2. Properties (`rapid`): with at least N real bins the treatment has no effect; if `missing` yields ALARM then `breaching` yields ALARM; `notBreaching` yields ALARM only with at least M real breaching bins; `ignore` yields either what `missing` yields or `retain`, and never INSUFFICIENT_DATA; the outcome depends only on bins d1..dR.
 3. Bins come from the existing series store with the bucketing `query` in `metricdata.go` already does, started at T0 - R x Period (3.2), so `GetMetricData`, `GetMetricStatistics` and alarms share one aggregation. `GetMetricStatistics` must not reuse `oneUnit` (9.2).
-4. Scheduling: one emulator-clock timer per evaluable alarm, due at its next boundary (3.1), armed by `PutMetricAlarm`, disarmed by `DeleteAlarms`, re-armed by `Rearm` after a snapshot import (today `Rearm` is a no-op in `internal/service/cloudwatch/stateful.go`). `understudy clock advance 5m` then runs five evaluations in order, so tests are deterministic; a day of advance is 1440 evaluations per alarm. Each evaluation is the kernel's `TimerFired` journal event and draws one seeded request id, as every timer does; evaluations that change nothing write nothing and emit no further journal event; a transition adds a `StateChange` event whose cause is the evaluation timer, and its deliveries are children.
+4. Scheduling: one emulator-clock timer per evaluable alarm, due at its next boundary (3.1), armed by `PutMetricAlarm`, disarmed by `DeleteAlarms`, re-armed by `Rearm` after a snapshot import. `understudy clock advance 5m` then runs five evaluations in order, so tests are deterministic; a day of advance is 1440 evaluations per alarm. Each evaluation is the kernel's `TimerFired` journal event and draws one seeded request id, as every timer does; evaluations that change nothing write nothing but the sample of a vended metric (3.9) and emit no further journal event; a transition adds a `StateChange` event whose cause is the evaluation timer, and its deliveries are children.
 5. The clock caveat: `PutMetricData` accepts a timestamp inside its window by wall time or by emulator time (`cloudwatch.put-metric-data.timestamp-window`), but alarms read bins on the emulator clock. Data an application stamps with wall time while the emulator clock is frozen or advanced far away lands outside every alarm window. Data put without a `Timestamp` is stamped with the emulator clock and always lines up. The guide must say so.
 6. `AlarmState` gains nothing new beyond filling `ReasonData`; the comment "understudy never evaluates an alarm" on `AlarmState` in `internal/service/cloudwatch/state.go` must go. History needs its own store keyed by scope and alarm name that outlives the alarm, pruned at 30 days on the emulator clock.
 7. Warm-up: honor `WarmUpConfiguration` as 2.4 describes, ending early with the flag false per `cloudwatch.alarm.warm-up-end`; report no `EvaluationState` (absent from the pin).
@@ -512,7 +524,7 @@ Evaluation writes only state fields and never `Config`, `ActionsEnabled` or `Ala
 - No action reported as run when understudy cannot run it: EC2, Auto Scaling, Systems Manager and investigation ARNs are journaled as not run, with no success `Action` history item.
 - No state computed for alarm kinds understudy cannot evaluate (percentiles, math, Metrics Insights, anomaly bands, PromQL, wall clock windows): they keep the state `PutMetricAlarm` or `SetAlarmState` gave them, and the coverage note says so. A `PutMetricAlarm` for one journals an `Advisory` naming why it will not be evaluated.
 - No percentiles from statistic sets (`ExtendedStatistics` answers 501).
-- No vended `AWS/*` metrics invented to make alarms on them work.
+- No invented value in a vended `AWS/*` metric: understudy publishes one only from what it holds or did, a sample of its state or a count of events it carried out (3.9), and an alarm on any other reads missing data. Until 2026-12-29 the rule was no vended metric at all.
 - No `StateReasonData` values that did not come from stored data, and no `ConfigurationUpdate` or `Action` history items in an invented shape.
 
 ## 13. Recording queue
