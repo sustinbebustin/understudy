@@ -10,7 +10,7 @@ Functions were first planned to run in AWS's official Lambda base images with th
 
 understudy serves the Runtime API (`2018-06-01`) itself, one `net/http` listener per execution environment on an ephemeral port bound to the container-facing address, and sets `AWS_LAMBDA_RUNTIME_API` so the official entrypoint execs the official runtime interface client. The RIE is not on any execution path.
 
-- Contract: always `Content-Type: application/json` on `/next`; `Lambda-Runtime-Deadline-Ms` is wall epoch ms (`dispatch + Timeout`); `/response` and `/error` answer 202 and read chunked bodies and trailers; every `/error` maps to `X-Amz-Function-Error: Unhandled`; `/init/error`, exit before the first `/next`, `die` and `oom` events map to AWS-shaped payloads; late replies get `400 InvalidInvocationId`.
+- Contract: always `Content-Type: application/json` on `/next`; `Lambda-Runtime-Deadline-Ms` is wall epoch ms (`dispatch + Timeout`); `/response` and `/error` answer 202 and read chunked bodies and trailers; every `/error` maps to `X-Amz-Function-Error: Unhandled`; `/init/error`, exit before the first `/next`, `die` and `oom` events map to AWS-shaped payloads; late replies get `400 InvalidInvocationId`. (Narrowed by the second amendment of 2026-12-28.)
 - Concurrency: one in-flight invocation per environment, and more environments for more concurrency. The pool key hashes every spec-affecting field and updates bump a generation.
 - Time: timeouts, durations and idle reaping use monotonic time. A timeout kills the container and the next invoke is cold.
 - Logs: START, END and REPORT lines are synthesized with a settle barrier after `/response`.
