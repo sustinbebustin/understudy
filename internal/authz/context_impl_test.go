@@ -117,3 +117,24 @@ func TestBuildContextResourceAccountUnknown(t *testing.T) {
 	in := contextInput(userOf("111122223333", "ana", "AIDAANAEXAMPLE000001"), "sqs:ListQueues", authz.AnyResource{})
 	checkKeys(t, "no account", authz.BuildContext(in), map[string]presence{"aws:ResourceAccount": unsupplied})
 }
+
+// s3:ResourceAccount is the bucket owner's account for an s3 action, whoever
+// calls (iam-enforcement-surfaces.md 9.2, aws-doc), Unsupplied when the
+// owner is not known; another service's action does not carry it.
+func TestBuildContextS3ResourceAccount(t *testing.T) {
+	user := userOf("111122223333", "ana", "AIDAANAEXAMPLE000001")
+	for _, tc := range []struct {
+		name     string
+		action   string
+		resource authz.Resource
+		want     presence
+	}{
+		{"object in another account's bucket", "s3:GetObject", on("arn:aws:s3:::b/k", "444455556666"), present("444455556666")},
+		{"bucket", "s3:ListBucket", on("arn:aws:s3:::b", "444455556666"), present("444455556666")},
+		{"no resource", "s3:ListAllMyBuckets", anyIn("111122223333"), present("111122223333")},
+		{"unknown owner", "s3:GetObject", authz.OnResource{ARN: arnOf("arn:aws:s3:::b/k")}, unsupplied},
+		{"another service's action", "sqs:SendMessage", on(implQueue, "111122223333"), absent},
+	} {
+		checkKeys(t, tc.name, authz.BuildContext(contextInput(user, tc.action, tc.resource)), map[string]presence{"s3:ResourceAccount": tc.want})
+	}
+}
