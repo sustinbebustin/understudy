@@ -66,7 +66,7 @@ func readAge(q QueueSampler, scope aws.Scope, queue string, at clock.Instant) (f
 }
 
 // queueMetricOf is the queue metric an alarm watches; ok is false for any
-// other metric, which nothing but PutMetricData adds points to.
+// other metric, which an evaluation adds no points to.
 func queueMetricOf(in *cloudwatchapi.PutMetricAlarmInput) (m queueMetric, ok bool) {
 	if in.Namespace == nil || *in.Namespace != sqsNamespace || in.MetricName == nil ||
 		len(in.Dimensions) != 1 || in.Dimensions[0].Name != queueNameDimension {

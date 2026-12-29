@@ -79,7 +79,7 @@ func (e *engine) onAttempt(c *kernel.Call, key clock.TimerKey, due clock.Instant
 	if entry == nil {
 		return
 	}
-	a := &attempt{e: e, c: c, cell: cell, scope: scope, entry: *entry, due: due, decision: e.evaluateFaults(scope, entry)}
+	a := &attempt{e: e, c: c, cell: cell, scope: scope, entry: *entry, due: due, ended: due, decision: e.evaluateFaults(scope, entry)}
 	switch {
 	case a.blocks():
 		e.k.Go(kernel.DeliveryAttempt, a.do)
@@ -149,6 +149,9 @@ type attempt struct {
 	// dropped.
 	took     time.Duration
 	exchange *journal.HTTPExchange
+	// ended is the emulator instant the attempt ended: due, or later for an
+	// HTTP attempt whose exchange took time (attemptEnd).
+	ended clock.Instant
 	// failure is how the attempt failed when it ended the delivery
 	// undelivered (deadLetter); nil otherwise.
 	failure failure
@@ -192,7 +195,33 @@ func (a *attempt) do(ctx context.Context) {
 	defer a.release()
 	if outcome, ok := a.run(ctx); ok && a.finish(ctx, a.counted(outcome)) {
 		a.report(ctx, outcome)
+		if a.e.notifications != nil && a.countsAsFailed(outcome) {
+			a.e.notifications.NotificationFailed(ctx, a.c, a.entry.Request.Source, a.ended)
+		}
 	}
+}
+
+// countsAsFailed reports whether the attempt, which ended as outcome, adds
+// one to the NumberOfNotificationsFailed of the topic it came from
+// (cloudwatch-alarms.md 3.9): every failed attempt at an HTTP endpoint does
+// (SNSH-05), and at any other endpoint only the one SNS stops at, whether
+// the message is then dead-lettered (IAM-ENF-18) or discarded. A failed
+// confirmation message counts as a notification does, which is inferred. A
+// request egress refused adds none: understudy chose not to send it, and a
+// refusal is never reported as an AWS failure (sns-http-delivery.md 7.3).
+func (a *attempt) countsAsFailed(outcome journal.DeliveryOutcome) bool {
+	m := a.entry.Request.Mechanism
+	if m.Via() != ref.SNSDelivery {
+		return false
+	}
+	switch outcome.(type) {
+	case journal.Dropped, journal.DeadLettered:
+		return true
+	case journal.Retrying:
+		return m == delivery.SNSToHTTP
+	case journal.Delivered, journal.Refused, journal.Filtered:
+	}
+	return false
 }
 
 // report tells Options.Alarms how a delivery that carries an AlarmAction
@@ -437,6 +466,10 @@ func (a *attempt) permanent(ctx context.Context, f failure) (journal.DeliveryOut
 // is kept for the attempt's Delivery event.
 func (a *attempt) endHTTP(ctx context.Context, r httpResult, waited time.Duration) (journal.DeliveryOutcome, bool) {
 	a.exchange = exchangeOf(r, a.took)
+	a.ended = a.due
+	if waited > 0 {
+		a.ended = attemptEnd(a.e.k.Clock().Mode(), a.due, waited)
+	}
 	if ctx.Err() != nil {
 		return nil, false
 	}
@@ -444,11 +477,7 @@ func (a *attempt) endHTTP(ctx context.Context, r httpResult, waited time.Duratio
 	case httpAccepted:
 		return journal.Delivered{}, true
 	case httpRetry:
-		ended := a.due
-		if waited > 0 {
-			ended = attemptEnd(a.e.k.Clock().Mode(), a.due, waited)
-		}
-		return a.retry(ctx, endpointError{reason: r.reason}, ended)
+		return a.retry(ctx, endpointError{reason: r.reason}, a.ended)
 	case httpRefused:
 		return journal.Refused{Reason: r.reason}, true
 	}

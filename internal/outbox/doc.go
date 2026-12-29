@@ -62,6 +62,10 @@
 //     after the write that removed its entry, so CloudWatch can write its
 //     Action history item (AlarmReporter; ADR 0015 amendment of
 //     2026-11-13).
+//  7. A failed SNS delivery is reported to Options.Notifications, after the
+//     write that recorded the attempt, so CloudWatch can count it: each
+//     failed attempt at an HTTP endpoint, and the last at any other
+//     (NotificationReporter; ADR 0015, second amendment of 2026-12-29).
 //
 // # Decisions the architecture leaves open
 //

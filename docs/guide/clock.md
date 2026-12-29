@@ -191,9 +191,42 @@ The age counts seconds from when a message entered the queue it is in, so it res
 
 The samples are ordinary data, one a minute, which `get-metric-data`, `get-metric-statistics` and `list-metrics` return. Reading a metric never samples it, so a queue no alarm names has no `AWS/SQS` data.
 
+### Alarms on failed SNS deliveries
+
+`AWS/SNS` `NumberOfNotificationsFailed` counts the deliveries of a topic that failed, as they fail. Here the subscribed queue does not exist, on a clock frozen at 2026-12-29T12:00:00Z:
+
+```sh
+aws sns create-topic --name orders
+aws sns subscribe --topic-arn arn:aws:sns:us-east-1:000000000000:orders --protocol sqs \
+  --notification-endpoint arn:aws:sqs:us-east-1:000000000000:orders-inbox
+aws cloudwatch put-metric-alarm --alarm-name orders-not-delivered \
+  --namespace AWS/SNS --metric-name NumberOfNotificationsFailed \
+  --dimensions Name=TopicName,Value=orders --statistic Sum --period 60 \
+  --evaluation-periods 1 --threshold 1 --comparison-operator GreaterThanOrEqualToThreshold \
+  --treat-missing-data notBreaching
+aws sns publish --topic-arn arn:aws:sns:us-east-1:000000000000:orders --message order-1
+understudy clock advance 1m --settle
+aws cloudwatch describe-alarms --alarm-names orders-not-delivered \
+  --query 'MetricAlarms[0].[StateValue,StateReason,StateTransitionedTimestamp]'
+```
+
+```
+[
+    "ALARM",
+    "Threshold Crossed: 1 datapoint [1.0 (29/12/26 12:00:00)] was greater than or equal to the threshold (1.0).",
+    "2026-12-29T12:01:00+00:00"
+]
+```
+
+The failure leaves the alarm's evaluation range after six periods, so `understudy clock advance 6m` brings the alarm back to `OK` at 12:07.
+
+As on AWS, a delivery to an http or https endpoint counts every failed attempt, retries included, and one to a queue or function counts once, whether or not its message then reaches the subscription's dead-letter queue. A message a filter policy leaves out is no failure, and neither is a delivery to a host `sns.httpDelivery.allow` does not list, which understudy never sends. Every topic is counted, with or without an alarm; a topic with no failure has no data.
+
+A retry that comes due inside an advance is made once the advance has reached its target. Its failure is stamped with the minute it was due, but the evaluations inside that advance have already passed. To see an alarm follow retries, advance in steps of a minute or less with `--settle`.
+
 ### What differs from AWS
 
-- Those four are the only `AWS/*` metrics understudy publishes. An alarm on another, such as `AWS/SQS` `NumberOfMessagesSent`, sees only missing data, so with `--treat-missing-data breaching` it goes to `ALARM` at its first evaluation: `Threshold Crossed: no datapoints were received for 1 period and 1 missing datapoint was treated as [Breaching].` `put-metric-data` refuses `AWS/` namespaces, so test what such an alarm notifies with `set-alarm-state`.
+- Those five are the only `AWS/*` metrics understudy publishes. An alarm on another, such as `AWS/SQS` `NumberOfMessagesSent`, sees only missing data, so with `--treat-missing-data breaching` it goes to `ALARM` at its first evaluation: `Threshold Crossed: no datapoints were received for 1 period and 1 missing datapoint was treated as [Breaching].` `put-metric-data` refuses `AWS/` namespaces, so test what such an alarm notifies with `set-alarm-state`.
 - Data put without `--timestamp` is stamped with emulator time and always lines up with the alarm's windows. Data stamped with wall time does not when the clock is frozen, set or scaled: with the clock at 12:07 a point put with `--timestamp 2026-10-30T00:38:06Z` falls outside the window, and an alarm with `--treat-missing-data notBreaching` on that metric goes to `OK` over a value of 20 against a threshold of 10.
 
 ## Starting frozen

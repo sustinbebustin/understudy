@@ -69,12 +69,21 @@ func alarmSwitches() []fidelity.Entry {
 		},
 		{
 			// AWS documents the metrics, their unit and dimension; it
-			// publishes them every minute for every active queue, where
+			// publishes SQS's every minute for every active queue, where
 			// understudy samples a queue as an alarm on it is evaluated.
-			Name: "cloudwatch.alarm.vended-metrics", Value: "sqs-queue-counts-and-oldest-message-age,sampled-by-evaluations",
+			// What counts as a failed notification is the next switch's.
+			Name: "cloudwatch.alarm.vended-metrics", Value: "sqs-queue-counts-and-oldest-message-age-sampled-by-evaluations,sns-failed-notifications-counted",
 			Label: evidence.AWSDoc, Ref: alarmResearch + "#39-vended-metrics",
 			Ops:     append(alarmEvaluationOps(), "cloudwatch.GetMetricData", "cloudwatch.GetMetricStatistics", "cloudwatch.ListMetrics"),
 			Settles: fidelity.NoScenario{Reason: "unrecorded: no recording holds AWS/SQS metric data"},
+		},
+		{
+			// Recorded for a refused SQS delivery (IAM-ENF-18) and for HTTP
+			// attempts (SNSH-05); once for a function is documented only.
+			Name: "cloudwatch.alarm.failed-notifications", Value: "every-attempt-over-http,once-elsewhere",
+			Label: evidence.AWSDoc, Ref: alarmResearch + "#39-vended-metrics", Record: "IAM-ENF-18, SNSH-05",
+			Ops:     append(alarmEvaluationOps(), "cloudwatch.GetMetricData", "cloudwatch.GetMetricStatistics", "cloudwatch.ListMetrics"),
+			Settles: fidelity.NoScenario{Reason: "IAM-ENF-18 recorded an SQS endpoint and SNSH-05 HTTP ones (testdata/parity), and no recording holds a Lambda endpoint's count; not replayed: the counts are of deliveries between services, which the replay cannot send"},
 		},
 		{
 			// What AWS's pages leave open about the age: its value with no

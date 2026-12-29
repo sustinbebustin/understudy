@@ -95,7 +95,8 @@ type AlarmState struct {
 
 // Series is one metric: a namespace, a name and a dimension set, with its
 // data points in the order they were stored, by PutMetricData or, for a
-// vended metric, by alarm evaluations (sampleFor).
+// vended metric, by alarm evaluations (sampleFor) or failed SNS deliveries
+// (Service.NotificationFailed).
 type Series struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`

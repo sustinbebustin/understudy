@@ -344,7 +344,8 @@ func (w *wiring) images() lambda.ImageSource {
 // and enforce step 8 decides each delivery call instead, so the advisory,
 // which assumes the clauses it cannot evaluate hold, is not journaled
 // beside it. CloudWatch hears how each alarm notification ended, for its
-// Action history item (cloudwatch-alarms.md 8.3).
+// Action history item (cloudwatch-alarms.md 8.3), and each failed SNS
+// delivery, for AWS/SNS NumberOfNotificationsFailed (3.9).
 func bindPolicies(a *enforce.Authorizer, box *outbox.Outbox, k *kernel.Kernel, faults *fault.Store, c *construction, delivery SNSHTTPDelivery, own *ownAddrs, built []wiredBuilt) error {
 	policies, err := policyProviders(built)
 	if err != nil {
@@ -359,7 +360,7 @@ func bindPolicies(a *enforce.Authorizer, box *outbox.Outbox, k *kernel.Kernel, f
 	}
 	o := outbox.Options{Faults: faults, Egress: out}
 	if c.cloudwatch != nil {
-		o.Alarms = c.cloudwatch
+		o.Alarms, o.Notifications = c.cloudwatch, c.cloudwatch
 	}
 	if a.Mode() == enforce.Off {
 		o.Policies = policies
@@ -1031,7 +1032,8 @@ type construction struct {
 	// ses is the store SES v2's view shares.
 	ses *ses.Service
 	// cloudwatch hears how each alarm notification the outbox delivers
-	// ended, for its Action history item.
+	// ended, for its Action history item, and each SNS delivery that
+	// failed, for the topic's metric.
 	cloudwatch *cloudwatch.Service
 	// apigatewayv2 and apigateway own the execute-api API ids the edge
 	// resolves (ADR 0019).
