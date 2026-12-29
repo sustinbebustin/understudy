@@ -61,7 +61,8 @@ type DrainReason uint8
 const (
 	// IdleExpired: idle longer than the idle timeout.
 	IdleExpired DrainReason = iota + 1
-	// NewGeneration: the function's code or configuration changed.
+	// NewGeneration: the function's code or configuration changed, or the
+	// minted names of its account and region did.
 	NewGeneration
 	// Evicted: over the per-function idle cap, or making room under the
 	// global cap.
@@ -203,6 +204,7 @@ func specHash(spec launcher.Spec) [32]byte {
 	}
 	cred := spec.Credentials
 	e.strings(string(cred.AccessKeyID), string(cred.SecretAccessKey), string(cred.SessionToken), spec.LogGroup)
+	e.list(spec.HostNames)
 	return sha256.Sum256(e.b)
 }
 

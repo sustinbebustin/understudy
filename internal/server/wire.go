@@ -216,7 +216,7 @@ func wire(cfg Config, log *slog.Logger) (w *wiring, err error) {
 	if err != nil {
 		return w, err
 	}
-	if err := w.execution(cfg, account, regions, c.lambda, c.lambdaDeps, c.images); err != nil {
+	if err := w.execution(cfg, account, c); err != nil {
 		return w, err
 	}
 	link.set(w.lambda)
@@ -560,27 +560,27 @@ func (w *wiring) containers(cfg Config, instance string, clk *clock.Clock, log *
 
 // execution builds the Lambda data plane: Invoke, the asynchronous queue,
 // function logs, hot reload, function URLs and, from Serve, the pollers.
-func (w *wiring) execution(cfg Config, account aws.AccountID, regions aws.Regions, svc *lambda.Service, d kernel.ServiceDeps, images lambda.ImageSource) error {
-	bindings, err := hotReloads(cfg.HotReload, account, regions)
+func (w *wiring) execution(cfg Config, account aws.AccountID, c *construction) error {
+	bindings, err := hotReloads(cfg.HotReload, account, c.regions)
 	if err != nil {
 		return err
 	}
-	o := lambda.ExecutionOptions{HotReload: bindings}
+	o := lambda.ExecutionOptions{HotReload: bindings, Names: c.mintedNames()}
 	if w.host.client != nil {
 		// Named even without a pool, so Invoke's error names the daemon
 		// that is missing.
 		o.Docker = w.host.endpoint.String()
 	}
 	if w.pool != nil {
-		o.Pool, o.Images, o.Code, o.Logs = w.pool, images, w.code, w.host
+		o.Pool, o.Images, o.Code, o.Logs = w.pool, c.images, w.code, w.host
 	} else if w.host.client == nil {
 		// Disabled by configuration: starting Docker would not help.
 		o.NoPool = w.host.missing()
 	}
-	if w.lambda, err = lambda.NewExecution(svc, d, o); err != nil {
+	if w.lambda, err = lambda.NewExecution(c.lambda, c.lambdaDeps, o); err != nil {
 		return unwatchable(cfg.HotReload, err)
 	}
-	w.lambda.BindFunctionURLs(d, lambda.FunctionURLOptions{Regions: regions})
+	w.lambda.BindFunctionURLs(c.lambdaDeps, lambda.FunctionURLOptions{Regions: c.regions})
 	return nil
 }
 
@@ -1051,6 +1051,20 @@ func (c *construction) executeAPIFronts() []edge.ExecuteAPIService {
 		fronts = append(fronts, edge.ExecuteAPIService{Op: ref.OperationID{Service: apigatewayapi.Service().ID, Name: "InvokeRestApi"}, Owner: c.apigateway})
 	}
 	return fronts
+}
+
+// mintedNames are the services besides Lambda that mint names function
+// containers get host entries for (ADR 0011, amendment 2026-12-29); a
+// service the table did not build is left out.
+func (c *construction) mintedNames() []lambda.MintedNames {
+	var names []lambda.MintedNames
+	if c.apigatewayv2 != nil {
+		names = append(names, c.apigatewayv2)
+	}
+	if c.apigateway != nil {
+		names = append(names, c.apigateway)
+	}
+	return names
 }
 
 // build constructs every row of the wiring table in order. A table whose

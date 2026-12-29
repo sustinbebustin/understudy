@@ -332,6 +332,18 @@ func (s *Service) OwnsExecuteAPI(id string) bool {
 	return ok
 }
 
+// MintedNames returns the execute-api hosts of scope's REST APIs, in no
+// order, for the host entries of Lambda's function containers (ADR 0011).
+func (s *Service) MintedNames(scope aws.Scope) []string {
+	return store.View(s.cells, scope, func(st *State) []string {
+		hosts := make([]string, 0, len(st.APIs))
+		for id := range st.APIs {
+			hosts = append(hosts, apiHost(scope, id))
+		}
+		return hosts
+	})
+}
+
 // reindex rebuilds the API id index from the cells' sections, without
 // taking the gate; the caller holds its exclusive side. A failure is a bug
 // in this package, and the index is then left as it was.

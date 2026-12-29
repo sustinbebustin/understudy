@@ -29,7 +29,8 @@ type Addresses struct {
 	FunctionEndpointHost netip.Addr
 	// ExtraHosts are added to every function container. On Linux and Podman
 	// localhost:host-gateway makes localhost:<port> URLs minted on the host
-	// reachable from functions (ADR 0011).
+	// reachable from functions (ADR 0011). The Lambda launcher adds an
+	// entry per minted name on every topology.
 	ExtraHosts []string
 	// NeedsContainerListener reports whether understudy must open an extra
 	// listener on ListenerBind at its main port, because the main listener

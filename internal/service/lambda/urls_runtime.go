@@ -32,7 +32,7 @@ const urlNote = "every response is buffered whole and never streamed; a RESPONSE
 // client addressed (ARCHITECTURE.md 14.7). The edge routes the host form
 // to InvokeFunctionUrl, which BindFunctionURLs binds.
 func functionURL(e kernel.Endpoint, scope aws.Scope, id string) string {
-	host := id + ".lambda-url." + scope.Region.String() + ".localhost"
+	host := furl.Host(id, scope.Region.String())
 	if _, port, err := net.SplitHostPort(e.Host); err == nil && port != "" {
 		host = net.JoinHostPort(host, port)
 	}

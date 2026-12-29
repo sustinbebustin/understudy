@@ -52,8 +52,9 @@ func (v fnVersion) arn() aws.ARN {
 
 // generations is what a function version's execution generation is made
 // of: the function's code generation and its hot-reload overlay's. exec
-// rises whenever either changes, so the pool drains environments of the
-// code they no longer run (ARCHITECTURE.md 14.2).
+// rises whenever either changes, or the minted names of the function's
+// scope do (versionSlots.names), so the pool drains environments of code
+// they no longer run or names they do not know (ARCHITECTURE.md 14.2).
 type generations struct {
 	code, overlay, exec uint64
 }
@@ -104,6 +105,9 @@ type versionSlots struct {
 	// the function's Incarnation it was started for.
 	trees       []treeKey
 	incarnation string
+	// names are the minted names the generation's environments have host
+	// entries for.
+	names []string
 	// live is false before the first lease and after a drop: the next
 	// lease starts a new execution generation.
 	live  bool
@@ -115,6 +119,7 @@ type leaseFor struct {
 	code, overlay uint64
 	trees         []treeKey
 	incarnation   string
+	names         []string
 	role          aws.ARN
 	cause         ref.Cause
 }
@@ -145,10 +150,10 @@ func newEnvironments(store *identity.Store, clk *clock.Clock, trees *codeTrees) 
 
 // lease takes a free slot of v's current generation for an invocation,
 // minting a new one when every slot is busy. A code or overlay generation,
-// trees or incarnation other than the last one seen, or the first lease
-// after a drop, starts a new execution generation, whose number lease
-// returns, and retires the older slots. The incarnation tells a function
-// deleted and created again apart, whose generations start over.
+// trees, incarnation or minted names other than the last ones seen, or the
+// first lease after a drop, starts a new execution generation, whose number
+// lease returns, and retires the older slots. The incarnation tells a
+// function deleted and created again apart, whose generations start over.
 func (e *environments) lease(v fnVersion, w leaseFor) (*slot, uint64, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -157,10 +162,10 @@ func (e *environments) lease(v fnVersion, w leaseFor) (*slot, uint64, error) {
 		vs = &versionSlots{}
 		e.versions[v] = vs
 	}
-	if !vs.live || vs.gen.code != w.code || vs.gen.overlay != w.overlay || !slices.Equal(vs.trees, w.trees) || vs.incarnation != w.incarnation {
+	if !vs.live || vs.gen.code != w.code || vs.gen.overlay != w.overlay || !slices.Equal(vs.trees, w.trees) || vs.incarnation != w.incarnation || !slices.Equal(vs.names, w.names) {
 		e.retireLocked(vs)
 		vs.gen = generations{code: w.code, overlay: w.overlay, exec: vs.gen.exec + 1}
-		vs.trees, vs.incarnation, vs.live = w.trees, w.incarnation, true
+		vs.trees, vs.incarnation, vs.names, vs.live = w.trees, w.incarnation, w.names, true
 	}
 	for _, s := range vs.slots {
 		if s.running == nil {

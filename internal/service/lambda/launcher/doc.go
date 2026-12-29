@@ -9,7 +9,8 @@
 // same way; memory equal to memory plus swap, PidsLimit and nofile at
 // Lambda's 1024, json-file logs with rotation, every capability dropped,
 // no-new-privileges, the ownership labels of containers.md 9.1, the
-// topology's extra hosts and network, and the platform of the function's
+// topology's extra hosts and network, a host entry per minted name (ADR
+// 0011, amendment 2026-12-29), and the platform of the function's
 // architecture. Exits come from one events subscription with per-container
 // waits as the fallback; Logs follows output as timestamped lines;
 // EnsureImage pulls once per image and records its digest; Sweep removes an

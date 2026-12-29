@@ -27,7 +27,7 @@ The order follows from what understudy is for: fast, deterministic, free tests o
 - A write-ahead log for persistence, in place of whole-state checkpoints.
 - A TLS certificate that is reused under `--persist`.
 - An admin-token boundary between function containers and the admin API when understudy runs in a container.
-- Wildcard DNS for function containers.
+- Wildcard DNS for function containers, for the names no host entry covers: virtual-hosted S3 bucket names. Function URLs and `execute-api` endpoints already resolve there.
 
 [ARCHITECTURE.md section 21](ARCHITECTURE.md#21-extension-points) names the seam each of these plugs into.
 

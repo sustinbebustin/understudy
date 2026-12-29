@@ -160,7 +160,7 @@ Options and evidence:
 3. Add **D** on Linux and Podman: `ExtraHosts: ["localhost:host-gateway"]` plus a listener on the bridge gateway address at the emulator's main port. It repairs the cross-boundary case without touching user data. Do not add it on Docker Desktop until verified.
 4. Do **not** implement C in phase 1; offer it later as an opt-in only if D proves insufficient.
 5. Tell users in the docs: JS SQS inside a function should construct the client with `endpoint` (or `useQueueUrlAsEndpoint: false`) when the QueueUrl comes from outside the container.
-6. Function URLs and virtual-hosted S3 URLs carry names (`<id>.lambda-url.<region>.localhost`, `bkt.localhost`) that no `/etc/hosts` alias can cover (5.2). Either wildcard DNS via `HostConfig.Dns` (as LocalStack does, `containers.md` 8.5) or documented IP-literal use. That is an ADR item; this research neither implemented nor tested a DNS responder.
+6. Function URLs and virtual-hosted S3 URLs carry names (`<id>.lambda-url.<region>.localhost`, `bkt.localhost`) that no `/etc/hosts` alias can cover (5.2). Either wildcard DNS via `HostConfig.Dns` (as LocalStack does, `containers.md` 8.5) or documented IP-literal use. That is an ADR item; this research neither implemented nor tested a DNS responder. (Since 2026-12-29 each function URL and `execute-api` host has an entry of its own, ADR 0011; a wildcard remains impossible in `/etc/hosts`, so bucket names still have none.)
 
 ## 7. Open issues
 

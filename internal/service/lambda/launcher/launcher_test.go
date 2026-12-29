@@ -259,6 +259,54 @@ func TestStartGivesTheContainerItsAddressWhereItIsThePeerAddress(t *testing.T) {
 	}
 }
 
+// Each of the spec's host names resolves, inside the container, to the
+// address its AWS_ENDPOINT_URL names, on every topology that runs
+// functions; the Linux bridge keeps its fixed localhost entry beside them
+// (ADR 0011, amendment 2026-12-29).
+func TestStartMapsTheHostNamesToTheAddressFunctionsUse(t *testing.T) {
+	names := []string{"abc123.lambda-url.eu-west-1.localhost", "def456.execute-api.eu-west-1.localhost"}
+	for _, tc := range []struct {
+		name string
+		top  topology.Topology
+		want []string
+	}{
+		{"Linux bridge", bridge(), []string{
+			"localhost:host-gateway",
+			"abc123.lambda-url.eu-west-1.localhost:172.17.0.1", "def456.execute-api.eu-west-1.localhost:172.17.0.1",
+		}},
+		{"rootful Podman", topology.Podman{Gateway: netip.MustParseAddr("10.88.0.1")}, []string{
+			"localhost:host-gateway",
+			"abc123.lambda-url.eu-west-1.localhost:10.88.0.1", "def456.execute-api.eu-west-1.localhost:10.88.0.1",
+		}},
+		{"Docker Desktop", topology.DockerDesktop{}, []string{
+			"abc123.lambda-url.eu-west-1.localhost:192.168.65.254", "def456.execute-api.eu-west-1.localhost:192.168.65.254",
+		}},
+		{"in a container", topology.InContainer{Network: "understudy-net", Self: netip.MustParseAddr("172.18.0.100")}, []string{
+			"abc123.lambda-url.eu-west-1.localhost:172.18.0.100", "def456.execute-api.eu-west-1.localhost:172.18.0.100",
+		}},
+		{"remote daemon", topology.Remote{Daemon: netip.MustParseAddr("172.30.0.3"), Self: netip.MustParseAddr("172.30.0.2")}, []string{
+			"abc123.lambda-url.eu-west-1.localhost:172.30.0.2", "def456.execute-api.eu-west-1.localhost:172.30.0.2",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newDaemon(t)
+			if _, err := d.Client(t).NetworkCreate(t.Context(), "understudy-net", docker.NetworkOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			s := spec(t)
+			s.HostNames = names
+			c, err := newLauncher(t, d, tc.top).Start(t.Context(), s, slot())
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, _ := d.Container(c.ID)
+			if !slices.Equal(got.HostConfig.ExtraHosts, tc.want) {
+				t.Errorf("ExtraHosts = %v, want %v", got.HostConfig.ExtraHosts, tc.want)
+			}
+		})
+	}
+}
+
 func TestStartInsideAContainerCopiesTheCodeAndJoinsUnderstudysNetwork(t *testing.T) {
 	d := newDaemon(t)
 	if _, err := d.Client(t).NetworkCreate(t.Context(), "understudy-net", docker.NetworkOptions{}); err != nil {

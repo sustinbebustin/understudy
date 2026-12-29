@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -144,6 +145,9 @@ type ExecutionOptions struct {
 	HotReload []HotReloadBinding
 	// Watch times the hot-reload watchers; zero values take the defaults.
 	Watch hotreload.Options
+	// Names are the other services whose minted names every environment
+	// has host entries for, beside the function URLs'.
+	Names []MintedNames
 }
 
 // Execution is the Lambda data plane: Invoke in its three modes, the
@@ -162,6 +166,7 @@ type Execution struct {
 	logSrc LogSource
 	settle time.Duration
 	watch  hotreload.Options
+	names  []MintedNames
 
 	envs     *environments
 	trees    *codeTrees
@@ -216,6 +221,7 @@ func NewExecution(svc *Service, d kernel.ServiceDeps, o ExecutionOptions) (*Exec
 		logSrc:   o.Logs,
 		settle:   settle,
 		watch:    o.Watch,
+		names:    slices.Clone(o.Names),
 		envs:     newEnvironments(d.Identity, d.Kernel.Clock(), trees),
 		trees:    trees,
 		running:  newConcurrency(),
@@ -693,7 +699,7 @@ type leased struct {
 // releases the slot.
 func (x *Execution) lease(ctx context.Context, r *run, fn fnVersion) (leased, *awserr.Error) {
 	t := &r.target
-	w := leaseFor{code: t.generation, incarnation: t.incarnation, role: t.role, cause: r.cause}
+	w := leaseFor{code: t.generation, incarnation: t.incarnation, names: x.mintedNames(fn.scope), role: t.role, cause: r.cause}
 	overlayDir := ""
 	switch code := t.version.Code.(type) {
 	case ZipCode:
@@ -726,6 +732,7 @@ func (x *Execution) lease(ctx context.Context, r *run, fn fnVersion) (leased, *a
 		x.envs.release(s)
 		return leased{}, errService(fmt.Sprintf("Lambda could not prepare an execution environment for %s: %v", fn.arn(), err))
 	}
+	spec.HostNames = w.names
 	started := x.k.Clock().Stopwatch()
 	env, err := x.pool.Acquire(ctx, spec)
 	if err != nil {

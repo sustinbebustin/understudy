@@ -3,6 +3,7 @@ package apigatewayv2_test
 import (
 	"encoding/json"
 	"maps"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -90,6 +91,57 @@ func TestCreateApiIDsAreDistinct(t *testing.T) {
 		}
 		if !maps.Equal(listed, made) {
 			t.Errorf("GetApis lists %v, want %v", slices.Sorted(maps.Keys(listed)), slices.Sorted(maps.Keys(made)))
+		}
+	})
+}
+
+// The service's minted names are the hosts of the ApiEndpoints of a
+// scope's APIs, gone with the API, and never another account's or region's
+// (ADR 0011, amendment 2026-12-29).
+func TestMintedNamesAreTheHostsOfTheScopesApiEndpoints(t *testing.T) {
+	run(t, func(h *harness) {
+		// create returns the new API's id and its ApiEndpoint's host.
+		create := func(name string) (id, host string) {
+			t.Helper()
+			out := h.createAPI(name)
+			u, err := url.Parse(deref(out.ApiEndpoint))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return *out.ApiId, u.Hostname()
+		}
+		firstID, first := create("first")
+		secondID, second := create("second")
+		here := h.Scope
+		account, err := aws.ParseAccountID("111111111111")
+		if err != nil {
+			t.Fatal(err)
+		}
+		elsewhere, err := aws.KnownRegions().Parse("eu-west-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Scope.Account = account
+		create("another account's")
+		h.Scope = here
+		h.Scope.Region = elsewhere
+		there := h.Scope
+		_, abroad := create("another region's")
+		h.Scope = here
+
+		want := []string{first, second}
+		slices.Sort(want)
+		if got := slices.Sorted(slices.Values(h.svc.MintedNames(here))); !slices.Equal(got, want) {
+			t.Errorf("MintedNames = %v, want %v", got, want)
+		}
+		if got := h.svc.MintedNames(there); !slices.Equal(got, []string{abroad}) {
+			t.Errorf("MintedNames in eu-west-1 = %v, want %s", got, abroad)
+		}
+		for _, id := range []string{firstID, secondID} {
+			must(h, apigatewayv2api.OpDeleteApi, &apigatewayv2api.DeleteApiInput{ApiId: id})
+		}
+		if got := h.svc.MintedNames(here); len(got) != 0 {
+			t.Errorf("MintedNames after both APIs were deleted = %v, want none", got)
 		}
 	})
 }

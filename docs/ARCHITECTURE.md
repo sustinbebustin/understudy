@@ -1291,7 +1291,8 @@ type Faulted struct{ Cause FaultCause }     // InitFailed{Type} | Crashed{Code} 
 type Gone struct{}
 
 // Key is a hash of everything in the container spec. Any config or code update bumps the
-// function generation; idle environments of old generations drain at once.
+// function generation, as does a change of the minted names in the function's account and
+// Region (14.5); idle environments of old generations drain at once.
 type Key struct{ Function aws.ARN; Version string; Generation uint64; SpecHash [32]byte }
 ```
 
@@ -1330,6 +1331,7 @@ The topology is detected once, at first Lambda use. The container listener (the 
 - Docker Desktop: no container listener is created. Desktop forwards a container's connection to `host.docker.internal:<port>` to the host's loopback, so the main listener and the per-environment Runtime API listeners bind `127.0.0.1`. The address handed to functions must still be an IPv4 literal (path-style S3 in every SDK), so it is Desktop's documented address for `host.docker.internal`, `192.168.65.254` (ADR 0011).
 - `InContainer`: the main listener binds `0.0.0.0` inside the container (the published port is the exposure control, see 18). Function containers and DynamoDB Local attach to understudy's own network and are addressed by container IP.
 - Rootless Docker and rootless Podman are unsupported and fail with a specific error.
+- Every topology: one more `ExtraHosts` entry per minted name of the function's account and Region (each function URL host, each `execute-api` host of both API Gateway services), at the address `AWS_ENDPOINT_URL` names, so a function calls those URLs as minted. The names are part of the launch spec: creating or deleting a URL or API gives each function there one cold start. Lambda reads the API hosts through `lambda.MintedNames`, which the server binds (ADR 0011, amendment 2026-12-29).
 
 A missing first `GET /next` within the 10 s init limit is the diagnostic for an unreachable listener: the error names the address handed to the container, the detected topology and the three likely causes. CI tests the Linux bridge and, by running the smoke test inside the image, `InContainer`; Docker Desktop is not tested in CI ([ROADMAP](ROADMAP.md)).
 
@@ -1634,7 +1636,7 @@ What understudy does not do, and the seam each addition would use. Everything in
 | HTTP API integration subtypes (SQS, EventBridge) | `kernel.Invoke` calls from `apigatewayv2.InvokeApi`, not `delivery.Target` variants (`apigateway-http.md` 13.8); stored and answering 501 when reached |
 | REST API `HTTP`, `HTTP_PROXY` and `AWS` integrations, Velocity mapping templates | branches of `apigateway.InvokeRestApi` (`apigateway-rest.md` 12.2); answering 501 when reached |
 | Server-sent events for the journal stream | one `Accept` branch on `GET /journal/stream` (17) |
-| Wildcard DNS for containers | `topology` yields addresses; a stdlib DNS responder handed to containers via `HostConfig.Dns` is a new listener behind an ADR |
+| Wildcard DNS for containers, for names no host entry covers (virtual-hosted S3) | `topology` yields addresses; a stdlib DNS responder handed to containers via `HostConfig.Dns` is a new listener on port 53 behind an ADR |
 | Named-volume code delivery, Ryuk-style reaper, private registries | `lambda/launcher` and `docker` own those decisions; nothing else knows about mounts or auth |
 | SigV4A | `auth.Parse` recognizes the algorithm and refuses it by name (`UnsupportedAlgorithm`); the verifier is a pure function over a normalized request (7) |
 | Scaled-clock ramp semantics for ESM, provisioned concurrency | state-derived scheduler tasks per mapping |

@@ -74,6 +74,10 @@ _Avoid_: service metric, built-in metric, synthetic metric
 A name that virtual-hosted S3 addresses and `execute-api` hosts end in. A base domain is configured, never guessed from a request's Host.
 _Avoid_: host suffix, endpoint domain, S3 domain
 
+**Minted name**:
+A host name under `localhost` that understudy makes for an endpoint it creates: a function URL's or an API's. A function container has a host entry for each one of its account and Region.
+_Avoid_: generated host, alias, virtual host (a bucket's name in front of a base domain is not minted)
+
 ### Causality
 
 **Journal**:
