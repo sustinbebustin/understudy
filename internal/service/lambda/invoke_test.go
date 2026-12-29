@@ -80,9 +80,15 @@ func clockTransitions(c *execConfig) { c.svc.StateTransitions = lambda.Transitio
 
 func runExec(t *testing.T, handler pooltest.Handler, fn func(h *execHarness), opts ...execOptions) {
 	t.Helper()
+	runExecOn(t, handler, nil, fn, opts...)
+}
+
+// runExecOn is runExec on a kernel with kopts.
+func runExecOn(t *testing.T, handler pooltest.Handler, kopts []kerneltest.Option, fn func(h *execHarness), opts ...execOptions) {
+	t.Helper()
 	kerneltest.Run(t, func(k *kerneltest.K) {
 		withExec(k, handler, nil, fn, opts...)
-	}, kerneltest.Services(lambdaapi.Service(), logsapi.Service()))
+	}, append([]kerneltest.Option{kerneltest.Services(lambdaapi.Service(), logsapi.Service())}, kopts...)...)
 }
 
 // linkTo forwards the kernel's Linker to the Execution, which is built

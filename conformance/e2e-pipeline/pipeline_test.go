@@ -156,13 +156,7 @@ func buildArtifacts(ctx context.Context, account, runID string) (artifacts, func
 			fmt.Fprintf(os.Stderr, "e2e-pipeline: removing the worker image: %v; run.sh removes images labeled understudy.dev/e2e-run=%s\n", err, runID)
 		}
 	}
-	bootstrap := filepath.Join(dir, "bootstrap")
-	build := exec.CommandContext(ctx, "go", "build", "-tags", "lambda.norpc", "-trimpath", "-o", bootstrap, "./functions/goworker")
-	build.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
-	if out, err := build.CombinedOutput(); err != nil {
-		return arts, release, fmt.Errorf("go build ./functions/goworker: %w\n%s", err, out)
-	}
-	if arts.goZip, err = zipFiles(map[string]string{"bootstrap": bootstrap}); err != nil {
+	if arts.goZip, err = buildGoZip(ctx, dir, "./functions/goworker"); err != nil {
 		return arts, release, err
 	}
 	if arts.pyZip, err = zipFiles(map[string]string{"handler.py": "functions/pyworker/handler.py"}); err != nil {
@@ -176,6 +170,18 @@ func buildArtifacts(ctx context.Context, account, runID string) (artifacts, func
 	}
 	arts.image = image
 	return arts, release, nil
+}
+
+// buildGoZip builds the Go function in pkg for this host's architecture, in
+// dir, and zips it as a provided.al2023 bootstrap.
+func buildGoZip(ctx context.Context, dir, pkg string) ([]byte, error) {
+	bootstrap := filepath.Join(dir, "bootstrap")
+	build := exec.CommandContext(ctx, "go", "build", "-tags", "lambda.norpc", "-trimpath", "-o", bootstrap, pkg)
+	build.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("go build %s: %w\n%s", pkg, err, out)
+	}
+	return zipFiles(map[string]string{"bootstrap": bootstrap})
 }
 
 // zipFiles zips name -> path, every entry executable so a bootstrap runs.
@@ -237,7 +243,11 @@ func provision(ctx context.Context, s *suite, arts artifacts) (*pipeline, error)
 		{"create the queues and subscriptions", func() error { return p.createQueues(ctx, s) }},
 		{"create the functions", func() error { return p.createFunctions(ctx, s, arts) }},
 		{"create the event source mappings", func() error { return p.createMappings(ctx, s) }},
-		{"create the function URL", func() error { return p.createFunctionURL(ctx, s) }},
+		{"create the function URL", func() error {
+			var err error
+			p.functionURL, err = createPublicURL(ctx, s, imageWorker, lambdatypes.InvokeModeBuffered)
+			return err
+		}},
 	}
 	for _, st := range steps {
 		if err := st.run(); err != nil {
@@ -465,21 +475,26 @@ func awaitMappingState(ctx context.Context, s *suite, uuid, state string) error 
 	}
 }
 
-func (p *pipeline) createFunctionURL(ctx context.Context, s *suite) error {
-	out, err := s.lambda.CreateFunctionUrlConfig(ctx, &lambda.CreateFunctionUrlConfigInput{FunctionName: aws.String(imageWorker), AuthType: lambdatypes.FunctionUrlAuthTypeNone})
+// createPublicURL creates a function URL of function fn that anyone may
+// call, answering in mode, and returns it.
+func createPublicURL(ctx context.Context, s *suite, fn string, mode lambdatypes.InvokeMode) (string, error) {
+	out, err := s.lambda.CreateFunctionUrlConfig(ctx, &lambda.CreateFunctionUrlConfigInput{
+		FunctionName: aws.String(fn), AuthType: lambdatypes.FunctionUrlAuthTypeNone, InvokeMode: mode,
+	})
 	if err != nil {
-		return err
+		return "", err
 	}
-	p.functionURL = aws.ToString(out.FunctionUrl)
 	if _, err := s.lambda.AddPermission(ctx, &lambda.AddPermissionInput{
-		FunctionName: aws.String(imageWorker), StatementId: aws.String("public-url"), Action: aws.String("lambda:InvokeFunctionUrl"),
+		FunctionName: aws.String(fn), StatementId: aws.String("public-url"), Action: aws.String("lambda:InvokeFunctionUrl"),
 		Principal: aws.String("*"), FunctionUrlAuthType: lambdatypes.FunctionUrlAuthTypeNone,
 	}); err != nil {
-		return err
+		return "", err
 	}
-	_, err = s.lambda.AddPermission(ctx, &lambda.AddPermissionInput{
-		FunctionName: aws.String(imageWorker), StatementId: aws.String("public-url-invoke"), Action: aws.String("lambda:InvokeFunction"),
+	if _, err := s.lambda.AddPermission(ctx, &lambda.AddPermissionInput{
+		FunctionName: aws.String(fn), StatementId: aws.String("public-url-invoke"), Action: aws.String("lambda:InvokeFunction"),
 		Principal: aws.String("*"), InvokedViaFunctionUrl: aws.Bool(true),
-	})
-	return err
+	}); err != nil {
+		return "", err
+	}
+	return aws.ToString(out.FunctionUrl), nil
 }

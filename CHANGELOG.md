@@ -10,6 +10,7 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ### Fixed
 
+- A Lambda function URL with `InvokeMode` `RESPONSE_STREAM` answers a function that responds in the HTTP integration streaming format, as aws-lambda-go's `lambdaurl` and Node.js's `HttpResponseStream.from` do, with the function's status, headers, cookies and body, byte for byte. It answered 502. The response is still buffered whole and capped at 6,291,556 bytes, and a malformed prelude answers 502 with a log line naming the problem. A `BUFFERED` URL still answers 502 for the format.
 - A request signed for `ec2`, which understudy does not emulate, answers its 501 in EC2's own error shape (`<Response><Errors><Error>...`), so aws-sdk-go-v2 and Terraform show `NotImplemented` and the message naming the service, where they showed `api error UnknownError: UnknownError`. Other services that are not emulated keep their envelope.
 - Under `--iam-enforce enforce` and `advise`, every S3 action carries the condition key `s3:ResourceAccount`, the account that owns the bucket, as `aws:ResourceAccount` does. It was evaluated as absent, with a `condition-key-unsupplied` advisory, so a policy allowing S3 only on your own account's buckets allowed nothing, and one denying S3 on other accounts' buckets denied every S3 call. A `CopyObject` checks its source and its destination each against its own bucket's owner.
 

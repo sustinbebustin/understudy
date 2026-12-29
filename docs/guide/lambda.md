@@ -408,6 +408,8 @@ aws lambda add-permission --function-name hello --statement-id url-invoke --acti
 
 As on AWS, a public URL needs both statements; without them it answers 403. Payloads use format 2.0, and responses are buffered, not streamed.
 
+A URL created with `--invoke-mode RESPONSE_STREAM` also answers functions that respond in Lambda's HTTP streaming format, such as a Go `http.Handler` behind aws-lambda-go's `lambdaurl` or a Node.js handler using `awslambda.HttpResponseStream.from`: the client gets the function's status, headers, cookies and body once the function has finished. A streamed response is held to the 6 MB limit of a buffered one, where AWS allows 200 MB, and a function that streams a body without setting a status and headers answers 502. On a `BUFFERED` URL, the default, the streaming format answers 502.
+
 The URL has the form `http://<url-id>.lambda-url.us-east-1.localhost:4566/`. Where `*.localhost` does not resolve, use the path form `http://127.0.0.1:4566/_understudy/lambda-url/<url-id>/`.
 
 The path form shares understudy's own origin, so its answers carry `Content-Security-Policy: sandbox`, replacing any policy the function sets: a page served there runs without scripts or forms. HTTP clients and `fetch` calls are unaffected. Open a browser app on the host form, which is an origin of its own, as on AWS.

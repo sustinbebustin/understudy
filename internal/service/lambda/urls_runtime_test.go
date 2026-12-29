@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +28,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/identity"
 	"github.com/sustinbebustin/understudy/internal/ids"
 	"github.com/sustinbebustin/understudy/internal/journal"
+	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
 	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/server"
 	"github.com/sustinbebustin/understudy/internal/service/lambda"
@@ -58,10 +61,10 @@ func runVerifiedURLs(t *testing.T, handler pooltest.Handler, fn func(h *urlHarne
 }
 
 // runURLsBehind runs fn against function URLs behind an edge whose
-// options adjust sets.
-func runURLsBehind(t *testing.T, handler pooltest.Handler, adjust func(*edge.Options), fn func(h *urlHarness)) {
+// options adjust sets, on a kernel with opts.
+func runURLsBehind(t *testing.T, handler pooltest.Handler, adjust func(*edge.Options), fn func(h *urlHarness), opts ...kerneltest.Option) {
 	t.Helper()
-	runExec(t, handler, func(h *execHarness) {
+	runExecOn(t, handler, opts, func(h *execHarness) {
 		h.x.BindFunctionURLs(h.Deps(lambdaapi.Service()), lambda.FunctionURLOptions{})
 		// The admin API shares the /_understudy/ prefix with the path
 		// fallback, which must never reach it.
@@ -381,6 +384,94 @@ func TestFunctionURLSendsTheFunctionsStructuredResponse(t *testing.T) {
 		expect(t, rec, http.StatusTeapot, "i'm a teapot")
 		if rec.Header().Get("X-Tea") != "pot" || rec.Header().Get("Set-Cookie") != "a=1" || rec.Header().Get("Content-Type") != "application/json" {
 			t.Errorf("headers %v, want X-Tea, Set-Cookie and the default application/json", rec.Header())
+		}
+	})
+}
+
+// streamed answers every invocation with payload, the bytes a runtime
+// posted to the Runtime API.
+func streamed(payload string) pooltest.Handler {
+	return func(context.Context, runtimeapi.Invocation) (runtimeapi.Outcome, error) {
+		return runtimeapi.Success{Payload: []byte(payload)}, nil
+	}
+}
+
+// setInvokeMode sets the InvokeMode of urlFunction's URL.
+func (h *urlHarness) setInvokeMode(mode lambdaapi.InvokeMode) {
+	h.Helper()
+	call(h.harness, lambdaapi.OpUpdateFunctionUrlConfig, &lambdaapi.UpdateFunctionUrlConfigInput{FunctionName: urlFunction, InvokeMode: &mode})
+}
+
+// httpIntegration is a response in the HTTP integration streaming format
+// as aws-lambda-go's lambdaurl posts it: a JSON prelude, eight NUL bytes
+// and the body, here binary with NUL bytes of its own
+// (lambda-events.md 7.4).
+const httpIntegration = `{"statusCode":401,"headers":{"Content-Type":"application/octet-stream","X-Tea":"pot"},"cookies":["a=1","b=2"]}` +
+	"\x00\x00\x00\x00\x00\x00\x00\x00" + httpIntegrationBody
+
+const httpIntegrationBody = "\x00\xff{\"title\":\"Unauthorized\"}\x00\x00\x00\x00\x00\x00\x00\x00\x00end"
+
+func TestFunctionURLWithResponseStreamAnswersTheStreamingFormat(t *testing.T) {
+	runURLs(t, streamed(httpIntegration), func(h *urlHarness) {
+		host := h.createURL(lambdaapi.FunctionUrlAuthTypeNone)
+		h.setInvokeMode(lambdaapi.InvokeModeResponseStream)
+		h.allowPublic()
+		a := h.sendOverTheWire(http.MethodGet, host)
+		if a.status != http.StatusUnauthorized || string(a.body) != httpIntegrationBody || a.contentLength != int64(len(httpIntegrationBody)) {
+			t.Errorf("response %d, Content-Length %d, body %q; want 401, %d, %q", a.status, a.contentLength, a.body, len(httpIntegrationBody), httpIntegrationBody)
+		}
+		if ct, tea, cookies := a.header.Get("Content-Type"), a.header.Get("X-Tea"), a.header.Values("Set-Cookie"); ct != "application/octet-stream" || tea != "pot" || !slices.Equal(cookies, []string{"a=1", "b=2"}) {
+			t.Errorf("Content-Type %q, X-Tea %q, Set-Cookie %q; want the prelude's headers and cookies", ct, tea, cookies)
+		}
+	})
+}
+
+// The streaming format is decoded for a RESPONSE_STREAM URL only: AWS's
+// answer to it on a BUFFERED one is unrecorded, so that URL finds the
+// response malformed.
+func TestFunctionURLWithBufferedAnswersTheStreamingFormatWith502(t *testing.T) {
+	runURLs(t, streamed(httpIntegration), func(h *urlHarness) {
+		host := h.createURL(lambdaapi.FunctionUrlAuthTypeNone)
+		h.allowPublic()
+		expect(t, h.send(h.request(http.MethodGet, "http://"+host+"/", "")), http.StatusBadGateway, "Internal Server Error")
+		h.setInvokeMode(lambdaapi.InvokeModeBuffered)
+		expect(t, h.send(h.request(http.MethodGet, "http://"+host+"/", "")), http.StatusBadGateway, "Internal Server Error")
+	})
+}
+
+func TestFunctionURLWithResponseStreamAnswersABufferedResponse(t *testing.T) {
+	runURLs(t, streamed(`{"statusCode":418,"cookies":["a=1"],"body":"aGk=","isBase64Encoded":true}`), func(h *urlHarness) {
+		host := h.createURL(lambdaapi.FunctionUrlAuthTypeNone)
+		h.setInvokeMode(lambdaapi.InvokeModeResponseStream)
+		h.allowPublic()
+		rec := h.send(h.request(http.MethodGet, "http://"+host+"/", ""))
+		expect(t, rec, http.StatusTeapot, "hi")
+		if rec.Header().Get("Set-Cookie") != "a=1" || rec.Header().Get("Content-Type") != "application/json" {
+			t.Errorf("headers %v, want Set-Cookie and the default application/json", rec.Header())
+		}
+	})
+}
+
+func TestFunctionURLLogsAMalformedStreamingPrelude(t *testing.T) {
+	var logs bytes.Buffer
+	runURLsBehind(t, streamed(`{"statusCode":"teapot"}`+"\x00\x00\x00\x00\x00\x00\x00\x00body"), func(*edge.Options) {}, func(h *urlHarness) {
+		host := h.createURL(lambdaapi.FunctionUrlAuthTypeNone)
+		h.setInvokeMode(lambdaapi.InvokeModeResponseStream)
+		h.allowPublic()
+		expect(t, h.send(h.request(http.MethodGet, "http://"+host+"/", "")), http.StatusBadGateway, "Internal Server Error")
+	}, kerneltest.Log(slog.New(slog.NewJSONHandler(&logs, nil))))
+	if got := logs.String(); !strings.Contains(got, `statusCode \"teapot\" is not an integer from 200 to 599`) {
+		t.Errorf("logged %s, want a line naming the prelude's statusCode", got)
+	}
+}
+
+// Invoke answers what the runtime posted, whatever the URL's InvokeMode.
+func TestInvokeReturnsTheStreamingFormatAsPosted(t *testing.T) {
+	runURLs(t, streamed(httpIntegration), func(h *urlHarness) {
+		h.createURL(lambdaapi.FunctionUrlAuthTypeNone)
+		h.setInvokeMode(lambdaapi.InvokeModeResponseStream)
+		if out := h.invoke(invokeInput(urlFunction, `{}`)); string(out.Payload) != httpIntegration || out.FunctionError != nil {
+			t.Errorf("Invoke = %q, FunctionError %v; want the posted bytes %q", out.Payload, out.FunctionError, httpIntegration)
 		}
 	})
 }

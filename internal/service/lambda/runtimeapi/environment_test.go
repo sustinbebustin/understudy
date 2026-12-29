@@ -295,6 +295,28 @@ func TestChunkedResponseWithoutAnErrorTrailerSucceeds(t *testing.T) {
 	}
 }
 
+// aws-lambda-go names the HTTP integration streaming format in its
+// Content-Type alone, with no Lambda-Runtime-Function-Response-Mode header
+// (lambda-api.md 9.1); the payload is kept as posted.
+func TestHTTPIntegrationResponseIsKeptAsPosted(t *testing.T) {
+	env, sim := openEnv(t)
+	done := invokeAsync(t.Context(), env, invocation(time.Minute, "{}"))
+	ev, err := sim.next(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const payload = `{"statusCode":200}` + "\x00\x00\x00\x00\x00\x00\x00\x00\xff\x00body"
+	header := http.Header{"Content-Type": {"application/vnd.awslambda.http-integration-response"}}
+	trailer := http.Header{"Lambda-Runtime-Function-Error-Type": nil, "Lambda-Runtime-Function-Error-Body": nil}
+	if r := sim.post(t.Context(), "/invocation/"+ev.requestID()+"/response", strings.NewReader(payload), header, trailer); r.status != http.StatusAccepted {
+		t.Fatalf("POST /response = %d %s", r.status, r.body)
+	}
+	r := await(t, done)
+	if s, ok := r.outcome.(runtimeapi.Success); r.err != nil || !ok || string(s.Payload) != payload {
+		t.Fatalf("Invoke = %#v, %v; want Success with the posted bytes", r.outcome, r.err)
+	}
+}
+
 func TestOversizedResponseIsResponseSizeTooLarge(t *testing.T) {
 	env, sim := openEnv(t)
 	done := invokeAsync(t.Context(), env, invocation(time.Minute, "{}"))

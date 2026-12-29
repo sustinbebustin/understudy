@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"context"
 	"crypto/md5" //nolint:gosec // md5OfBody is defined as the MD5 of the body
 	"encoding/hex"
 	"encoding/json"
@@ -273,6 +274,61 @@ func TestLambdaFunctionURLInvokesOverHTTP(t *testing.T) {
 	}
 	if id, _, _ := strings.Cut(u.Hostname(), "."); ev.RequestContext.APIID != id {
 		t.Errorf("requestContext.apiId %q, want the URL id %q", ev.RequestContext.APIID, id)
+	}
+}
+
+// TestLambdaFunctionURLAnswersALambdaurlHandler puts an http.Handler
+// served by aws-lambda-go's lambdaurl behind a RESPONSE_STREAM URL. Its
+// runtime posts the HTTP integration streaming format, naming it only in
+// the Content-Type; the URL answers with the prelude's status, headers and
+// cookies and the body's bytes (lambda-events.md 7.4).
+func TestLambdaFunctionURLAnswersALambdaurlHandler(t *testing.T) {
+	p := pipe(t)
+	ctx := t.Context()
+	zip, err := buildGoZip(ctx, t.TempDir(), "./functions/urlserver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "e2e-urlserver-" + env.runID
+	if _, err := env.lambda.CreateFunction(ctx, &lambda.CreateFunctionInput{
+		FunctionName:  aws.String(name),
+		Role:          aws.String(p.roleARN),
+		Runtime:       lambdatypes.RuntimeProvidedal2023,
+		Handler:       aws.String("bootstrap"),
+		Code:          &lambdatypes.FunctionCode{ZipFile: zip},
+		Timeout:       aws.Int32(functionTimeout),
+		MemorySize:    aws.Int32(128),
+		Architectures: []lambdatypes.Architecture{architecture()},
+	}); err != nil {
+		t.Fatalf("lambda CreateFunction: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := env.lambda.DeleteFunction(context.WithoutCancel(ctx), &lambda.DeleteFunctionInput{FunctionName: aws.String(name)}); err != nil {
+			t.Errorf("lambda DeleteFunction: %v", err)
+		}
+	})
+	if err := lambda.NewFunctionActiveV2Waiter(env.lambda).Wait(ctx, &lambda.GetFunctionInput{FunctionName: aws.String(name)}, 5*time.Minute); err != nil {
+		t.Fatalf("%s did not become Active: %v", name, err)
+	}
+	functionURL, err := createPublicURL(ctx, env, name, lambdatypes.InvokeModeResponseStream)
+	if err != nil {
+		t.Fatalf("create the function URL: %v", err)
+	}
+	sent := "\x00\xff\x89PNG\x00\x00\x00\x00\x00\x00\x00\x00\x00end"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, functionURL+"some/path", strings.NewReader(sent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	r := call(t, req)
+	if r.status != http.StatusUnauthorized || string(r.body) != sent {
+		t.Errorf("POST %s: HTTP %d, body %q; want 401 from the handler and the body sent, %q", req.URL, r.status, r.body, sent)
+	}
+	if ct, path := r.header.Get("Content-Type"), r.header.Get("X-Echo-Path"); ct != "application/x-echo" || path != "/some/path" {
+		t.Errorf("Content-Type %q, X-Echo-Path %q; want application/x-echo, /some/path", ct, path)
+	}
+	if got := r.header.Values("Set-Cookie"); !slices.Equal(got, []string{"a=1; Max-Age=60", "b=2"}) {
+		t.Errorf("Set-Cookie %q, want the handler's two cookies", got)
 	}
 }
 
