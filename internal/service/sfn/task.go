@@ -86,11 +86,11 @@ func taskKey(exec executionRef, task asl.TaskID) string {
 // onInvoke starts the invocation a TimerInvoke names, as tracked work
 // parented to the timer's call (ADR 0007), and
 // applies its result to the execution. A task no longer in flight, because
-// it timed out or its execution ended or is gone, is not invoked. Nor is
-// one that falls due while understudy stops, since Lambda would refuse it
-// or cut it short: it stays in flight for the next start.
+// it timed out or its execution ended or is gone, is not invoked.
 func (s *Service) onInvoke(c *kernel.Call, key clock.TimerKey, _ clock.Instant) {
 	if s.k.Stopping() {
+		// Lambda would refuse the task or cut it short, so it stays in
+		// flight and the next start invokes it.
 		return
 	}
 	exec, n, ok := timerOf(key.ID)

@@ -124,16 +124,18 @@ func TestStoppingInvokesNoTask(t *testing.T) {
 
 // A result that arrives as the kernel ends its work is still the
 // function's: Run returns, and the final checkpoint is taken, only once it
-// is applied.
+// is applied and the execution's end is on the event bus.
 func TestShutdownKeepsAResult(t *testing.T) {
 	var (
 		svc  *sfn.Service
 		exec string
+		bus  []busEvent
 	)
 	kerneltest.Run(t, func(k *kerneltest.K) {
 		logs.New(k.Deps(logsapi.Service()), logs.Options{})
 		h := &harness{K: k, svc: sfn.New(k.Deps(sfnapi.Service()), sfn.Options{})}
-		k.Stub(eventbridgeapi.OpPutServiceEventInternal, func(context.Context, *kernel.Call, *eventbridgeapi.PutServiceEventInternalInput) (*eventbridgeapi.PutServiceEventInternalOutput, *awserr.Error) {
+		k.Stub(eventbridgeapi.OpPutServiceEventInternal, func(_ context.Context, _ *kernel.Call, in *eventbridgeapi.PutServiceEventInternalInput) (*eventbridgeapi.PutServiceEventInternalOutput, *awserr.Error) {
+			bus = append(bus, busEvent{in: *in})
 			return &eventbridgeapi.PutServiceEventInternalOutput{}, nil
 		})
 		started := make(chan struct{})
@@ -147,6 +149,9 @@ func TestShutdownKeepsAResult(t *testing.T) {
 		<-started
 		svc = h.svc
 	}, kerneltest.Services(sfnapi.Service(), lambdaapi.Service(), logsapi.Service(), eventbridgeapi.Service()))
+	if got := statuses(t, bus); got != "RUNNING SUCCEEDED" {
+		t.Errorf("status change events = %s, want RUNNING SUCCEEDED", got)
+	}
 	sections, err := svc.Export()
 	if err != nil {
 		t.Fatal(err)
