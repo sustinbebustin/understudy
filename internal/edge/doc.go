@@ -32,8 +32,9 @@
 //     its envelope is the one its shape names: rpcv2Cbor by Smithy-Protocol,
 //     awsJson by X-Amz-Target, awsQuery by a form or a GET with Action,
 //     restJson1 by a JSON body, else restXml, whose body a JSON client still
-//     keeps as the message. Client-facing reasons drop the ARCHITECTURE.md
-//     4.1 rule numbers, which the journal keeps.
+//     keeps as the message. A request signed for ec2 gets EC2's own error
+//     shape instead (ec2Error), whatever its shape. Client-facing reasons
+//     drop the ARCHITECTURE.md 4.1 rule numbers, which the journal keeps.
 //   - An X-Amz-Target naming an operation of a service understudy does not
 //     emulate but whose SDKs sign for one it does (DynamoDB Streams, signed
 //     for dynamodb) is claimed by rule 6 and answered with an unbound

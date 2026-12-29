@@ -6,6 +6,7 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ### Fixed
 
+- A request signed for `ec2`, which understudy does not emulate, answers its 501 in EC2's own error shape (`<Response><Errors><Error>...`), so aws-sdk-go-v2 and Terraform show `NotImplemented` and the message naming the service, where they showed `api error UnknownError: UnknownError`. Other services that are not emulated keep their envelope.
 - Under `--iam-enforce enforce` and `advise`, every S3 action carries the condition key `s3:ResourceAccount`, the account that owns the bucket, as `aws:ResourceAccount` does. It was evaluated as absent, with a `condition-key-unsupplied` advisory, so a policy allowing S3 only on your own account's buckets allowed nothing, and one denying S3 on other accounts' buckets denied every S3 call. A `CopyObject` checks its source and its destination each against its own bucket's owner.
 
 ## [0.2.1] - 2026-12-24
