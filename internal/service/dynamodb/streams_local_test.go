@@ -386,7 +386,7 @@ type streamsHarness struct {
 	streams *dynamodb.Streams
 }
 
-func runStreams(t *testing.T, opts dynamodb.Options, fn func(h *streamsHarness)) {
+func runStreams(t *testing.T, opts dynamodb.Options, fn func(h *streamsHarness), kopts ...kerneltest.Option) {
 	t.Helper()
 	ls := newLocalStreams()
 	local := &fakeLocal{answer: ls.serve}
@@ -403,7 +403,7 @@ func runStreams(t *testing.T, opts dynamodb.Options, fn func(h *streamsHarness))
 			k.Fatal(err)
 		}
 		fn(&streamsHarness{harness: &harness{K: k, local: local, svc: svc, front: front}, ls: ls, streams: streams})
-	}, kerneltest.Services(dynamodbapi.Service(), dynamodbstreamsapi.Service()))
+	}, append(kopts, kerneltest.Services(dynamodbapi.Service(), dynamodbstreamsapi.Service()))...)
 }
 
 // streamsCall sends a DynamoDB Streams operation signed for dynamodb, as

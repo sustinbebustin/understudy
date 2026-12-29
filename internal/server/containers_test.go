@@ -122,6 +122,16 @@ func TestDynamoDBLocalRefusesStartsAfterStop(t *testing.T) {
 	}
 }
 
+// Shutdown ends the calls in flight and then waits shutdownGrace for them.
+// A streamed write that DynamoDB Local never answers goes on for
+// dynamodb.AnswerWait after that, so it must be over, with time to spare,
+// before the shutdown would cut it off and fail.
+func TestUnansweredStreamedWriteEndsWithinTheShutdownGrace(t *testing.T) {
+	if spare := shutdownGrace - dynamodb.AnswerWait; spare < time.Second {
+		t.Errorf("a shutdown waits %s and an unanswered streamed write %s, leaving %s, want at least 1s", shutdownGrace, dynamodb.AnswerWait, spare)
+	}
+}
+
 // DynamoDB turned off by configuration refuses every start with the
 // setting to change, never touches Docker, and reports itself disabled.
 func TestDynamoDBLocalDisabledByConfiguration(t *testing.T) {

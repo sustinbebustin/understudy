@@ -1,9 +1,11 @@
 package dynamodb_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"slices"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/journal"
+	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
 	"github.com/sustinbebustin/understudy/internal/service/dynamodb"
 )
 
@@ -280,10 +283,12 @@ func TestClosingAStreamWaitsForAnAbortedWrite(t *testing.T) {
 	}
 }
 
-// A Local that does not answer once the client left is given 5 s, so it
-// cannot hold the table's other writes for good. What it commits after
-// that is still copied, by the retry, with the write's own instant.
+// A Local that does not answer once the client left is given 3 s, so it
+// cannot hold the table's other writes for good. The log says that the
+// drain is owed, and what Local commits before the retry reads its stream
+// is copied then, with the write's own instant.
 func TestLocalSilentAfterTheClientLeft(t *testing.T) {
+	var logs bytes.Buffer
 	runStreams(t, dynamodb.Options{}, func(h *streamsHarness) {
 		arn, _ := latest(h.createStreamTable("Orders", "KEYS_ONLY"))
 		at := h.Clock.Now()
@@ -291,11 +296,14 @@ func TestLocalSilentAfterTheClientLeft(t *testing.T) {
 		began := time.Now()
 		done := h.abandon("PutItem", putA, slowTrip{commit: commit})
 		r := <-done
-		if waited := time.Since(began); waited != 5*time.Second {
-			h.Errorf("the write held the stream lock for %s after its client left, want 5s", waited)
+		if waited := time.Since(began); waited != 3*time.Second {
+			h.Errorf("the write held the stream lock for %s after its client left, want 3s", waited)
 		}
 		if e := h.errorOf(r, http.StatusBadRequest); !strings.Contains(e.Type, "RequestAbortedException") {
 			h.Errorf("the abandoned write ended as %+v, want RequestAbortedException", e)
+		}
+		if got := logs.String(); strings.Count(got, "level=WARN") != 1 || !strings.Contains(got, "did not answer within 3s") || !strings.Contains(got, arn) {
+			h.Errorf("logged %q, want one warning that Local did not answer a write to %s within 3s", got, arn)
 		}
 		close(commit)
 		synctest.Wait()
@@ -305,7 +313,32 @@ func TestLocalSilentAfterTheClientLeft(t *testing.T) {
 		if got, want := h.stateChanges(arn), []string{"Draining->DrainFailed", "DrainFailed->Draining"}; !slices.Equal(got, want) {
 			h.Errorf("journaled changes %v, want %v", got, want)
 		}
-	})
+	}, kerneltest.Log(slog.New(slog.NewTextHandler(&logs, nil))))
+}
+
+// A retry that meets a Local still silent gives up after the same 3 s as
+// the write that owed it, so it does not hold the table's stream lock for
+// good; the next retry copies the record.
+func TestDrainRetryGivesUpOnASilentLocal(t *testing.T) {
+	var logs bytes.Buffer
+	runStreams(t, dynamodb.Options{}, func(h *streamsHarness) {
+		arn, _ := latest(h.createStreamTable("Orders", "KEYS_ONLY"))
+		at := h.Clock.Now()
+		silent := make(chan struct{})
+		h.local.pace(streamsTarget+"DescribeStream", slowTrip{commit: silent})
+		<-h.abandon("PutItem", putA, slowTrip{commit: silent})
+		h.advance(time.Second)
+		time.Sleep(3 * time.Second)
+		synctest.Wait()
+		if n := strings.Count(logs.String(), "did not answer within 3s"); n != 2 {
+			h.Errorf("%d warnings of a silent Local 3s after the retry began, want the write's and the retry's:\n%s", n, logs.String())
+		}
+		close(silent)
+		synctest.Wait()
+		h.advance(time.Second)
+		h.settle()
+		h.recordsOf(arn, at)
+	}, kerneltest.Log(slog.New(slog.NewTextHandler(&logs, nil))))
 }
 
 // A write whose answer is lost on the way from a Local that still runs may

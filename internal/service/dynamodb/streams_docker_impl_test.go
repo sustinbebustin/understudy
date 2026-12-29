@@ -296,20 +296,29 @@ func TestStreamsConcurrentWritesStampedDocker(t *testing.T) {
 
 // Whenever a writer goes away, the items in the table are the records in
 // the stream, each stamped with its own write's instant
-// (dynamodb-streams.md 11.1 item 3). The writers leave after 0 to 10 ms, so
-// some leave while Local works on the write; the assertion holds wherever
-// each one falls. The clock is frozen, so no retry timer helps.
+// (dynamodb-streams.md 11.1 item 3). The writers leave after 0 to 10 ms, and
+// later still on a machine so slow that none of those left while Local
+// worked on the write; the assertion holds wherever each one falls. The
+// clock is frozen, so no retry timer helps.
 func TestStreamsRecordWritesOfClientsThatLeftDocker(t *testing.T) {
 	k, _ := newStreamsKernel(t, startLocal(t))
 	scope := scopeOf(t, "111111111111", "us-east-1")
 	createStreamed(t, k, scope, "Orders", "")
-	const writes = 50
-	for i := range writes {
-		at := clock.FromWire(streamsEpoch.Add(time.Duration(i+1) * time.Second))
-		ctx, leave := context.WithTimeout(t.Context(), time.Duration(i)*200*time.Microsecond)
-		// Whether the client still got an answer is not the question.
-		_, _ = sendUntil(ctx, t, k, scope, dynamodbapi.OpPutItemRaw, `{"TableName":"Orders","Item":{"id":{"S":"`+strconv.Itoa(i)+`"}}}`, at)
+	const enough, most = 50, 1000
+	// abandoned counts the writes Local carried out although their client
+	// had left by the time it answered.
+	writes, abandoned := 0, 0
+	for ; writes < enough || abandoned == 0 && writes < most; writes++ {
+		at := clock.FromWire(streamsEpoch.Add(time.Duration(writes+1) * time.Second))
+		ctx, leave := context.WithTimeout(t.Context(), time.Duration(writes)*200*time.Microsecond)
+		resp, aerr := sendUntil(ctx, t, k, scope, dynamodbapi.OpPutItemRaw, `{"TableName":"Orders","Item":{"id":{"S":"`+strconv.Itoa(writes)+`"}}}`, at)
+		if ctx.Err() != nil && aerr == nil && resp.Status == http.StatusOK {
+			abandoned++
+		}
 		leave()
+	}
+	if abandoned == 0 {
+		t.Errorf("none of %d writes was carried out after its client left, so the test showed nothing", writes)
 	}
 	resp, aerr := send(t, k, scope, dynamodbapi.OpScanRaw, `{"TableName":"Orders","ConsistentRead":true}`)
 	if aerr != nil || resp.Status != http.StatusOK {
@@ -342,7 +351,7 @@ func TestStreamsRecordWritesOfClientsThatLeftDocker(t *testing.T) {
 	if d := cmp.Diff(inTable, inStream); d != "" {
 		t.Errorf("instant by item (-table +stream):\n%s", d)
 	}
-	t.Logf("%d of %d writes reached the table", len(inTable), writes)
+	t.Logf("%d of %d writes reached the table, %d of them after their client left", len(inTable), writes, abandoned)
 }
 
 // A TTL sweep's delete is a REMOVE with userIdentity

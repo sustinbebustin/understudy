@@ -98,7 +98,7 @@ func fedScope[In any, P serializable[In]](s *Service) kernel.RawHandler[In] {
 // refused before Local saw it drains nothing after it.
 //
 // Local carries out a write it received whether or not the caller waits, so
-// a write once sent outlives its client by up to answerWait: Local's answer
+// a write once sent outlives its client by up to AnswerWait: Local's answer
 // is what says its records are readable (dynamodb-streams.md 8.2), where a
 // drain made as the client leaves can come before the commit and find
 // nothing. When no answer comes, Local may have carried out the write, or
@@ -121,11 +121,11 @@ func (s *Service) feeding(ctx context.Context, c *kernel.Call, in smithy.Seriali
 	if ctx.Err() != nil {
 		return kernel.RawResponse{}, awserr.RequestAborted()
 	}
-	settled, cancel := outliving(ctx, answerWait)
+	settled, cancel := outliving(ctx, AnswerWait)
 	defer cancel()
 	local, err := s.send(settled, o.endpoint, exchangeOf(c), o.body)
 	if err != nil {
-		s.oweDrains(ctx, c, o.endpoint, streamed)
+		s.oweDrains(ctx, c, o.endpoint, streamed, unanswered(settled, err.AsError()))
 		return kernel.RawResponse{}, err
 	}
 	for _, t := range streamed {
@@ -134,39 +134,64 @@ func (s *Service) feeding(ctx context.Context, c *kernel.Call, in smithy.Seriali
 	return rewrite(c, a, local)
 }
 
-// answerWait is how long a write sent to Local waits for its answer and its
-// drain once its client has left: as long as a shutdown waits for a request
-// in flight. A write whose client still waits has no bound.
-const answerWait = 5 * time.Second
+// AnswerWait is how long a write sent to Local waits for its answer and its
+// drain once its client has left, and how long a drain's retry waits for
+// Local. A shutdown ends the calls in flight as clients that leave do, so
+// it is shorter than the time the server then gives them to finish: a Local
+// that never answers does not make the shutdown cut the write off. A write
+// whose client still waits has no bound.
+const AnswerWait = 3 * time.Second
 
-// outliving is a context that ends wait after ctx does, or when cancelled.
+// errSilent is the cause of a context that ended because Local took longer
+// than AnswerWait.
+var errSilent = errors.New("DynamoDB Local did not answer within " + AnswerWait.String())
+
+// unanswered is why a request to Local on ctx failed with err: ctx's cause
+// once it has ended, since err then says that a client left, which a retry
+// does not have.
+func unanswered(ctx context.Context, err error) error {
+	if cause := context.Cause(ctx); cause != nil {
+		return cause
+	}
+	return err
+}
+
+// outliving is a context that ends wait after ctx does, with errSilent, or
+// when cancelled.
 func outliving(ctx context.Context, wait time.Duration) (context.Context, context.CancelFunc) {
-	out, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	out, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
 	stop := context.AfterFunc(ctx, func() {
 		grace, done := context.WithTimeout(out, wait)
 		defer done()
 		<-grace.Done()
-		cancel()
+		cancel(errSilent)
 	})
 	return out, func() {
 		stop()
-		cancel()
+		cancel(nil)
 	}
 }
 
-// oweDrains marks a drain owed on each of streamed after c was sent to
-// Local at endpoint and no answer came. It does not read Local's stream
-// now: a read before Local commits finds nothing and would clear the mark.
+// oweDrains marks a drain owed on each of streamed, and logs it, after c was
+// sent to Local at endpoint and cause came instead of an answer. It does not
+// read Local's stream now: a read before Local commits finds nothing and
+// clears the mark, as the retry's does when Local commits later still. The
+// record then waits for the next write to the table, takes that write's
+// stamp, and is lost when the stream closes first: Local's stream does not
+// tell a write not committed yet from one that changed nothing.
+//
 // A Local gone since the send owes nothing: an in-memory one took its
 // records with it, and a drain that can only fail would refuse every call
 // that closes the stream (closingStream). One that kept them on disk gives
 // them to the next write's drain.
-func (s *Service) oweDrains(ctx context.Context, c *kernel.Call, endpoint *url.URL, streamed []string) {
+func (s *Service) oweDrains(ctx context.Context, c *kernel.Call, endpoint *url.URL, streamed []string, cause error) {
 	if now, ok := s.local.Endpoint(); !ok || now.String() != endpoint.String() {
 		return
 	}
 	for _, name := range streamed {
 		if t, ok := s.enabledStream(c.Scope(), name); ok {
+			s.kernel.Log().LogAttrs(ctx, slog.LevelWarn, "DynamoDB Local never answered a write it was sent; the write's stream record, if Local makes one, is read at the next write to the table or a second of emulator time later",
+				slog.String("stream", t.arn.String()), slog.String("operation", c.Op().ID.Name), slog.String("error", cause.Error()))
 			s.oweDrain(ctx, c, c.Scope(), name, t, stampOf(c))
 		}
 	}
@@ -213,7 +238,8 @@ const drainTimer kernel.TimerKind = "dynamodb.stream-drain"
 const drainRetry = time.Second
 
 // onDrainRetry is the retry timer's handler: it drains the table under its
-// stream lock as tracked work, which never blocks the clock.
+// stream lock as tracked work, which never blocks the clock, for at most
+// AnswerWait, so a silent Local does not keep the lock from other calls.
 func (s *Service) onDrainRetry(c *kernel.Call, key clock.TimerKey, _ clock.Instant) {
 	k, err := parseTableKey(key.ID)
 	if err != nil {
@@ -222,8 +248,10 @@ func (s *Service) onDrainRetry(c *kernel.Call, key clock.TimerKey, _ clock.Insta
 	}
 	s.kernel.Go(kernel.InvocationRunning, func(ctx context.Context) {
 		defer s.feedLocks.lock(k.scope, []string{k.table})()
+		bounded, cancel := context.WithTimeoutCause(ctx, AnswerWait, errSilent)
+		defer cancel()
 		// A drain that fails again arms the next retry itself.
-		s.drainFailed(ctx, c, k.scope, k.table)
+		s.drainFailed(bounded, c, k.scope, k.table)
 	})
 }
 
@@ -341,7 +369,7 @@ func (s *Service) drain(ctx context.Context, c *kernel.Call, scope aws.Scope, ta
 	}
 	if err != nil {
 		s.kernel.Log().LogAttrs(ctx, slog.LevelWarn, "draining DynamoDB Local's stream failed; its records stay in Local and are drained at the next write to the table or a second of emulator time later",
-			slog.String("stream", t.arn.String()), slog.String("error", err.Error()))
+			slog.String("stream", t.arn.String()), slog.String("error", unanswered(ctx, err).Error()))
 		s.oweDrain(ctx, c, scope, table, t, stamp)
 		return false
 	}
