@@ -29,14 +29,16 @@ func (s *Service) Export() ([]store.Section, error) {
 
 // Import loads sections written by Export of this schema version. Every
 // running invocation is forgotten, so Rearm invokes each task in flight in
-// the loaded state again (the StartExecution coverage note), and the status
-// change events of the replaced executions not yet on the bus are dropped.
+// the loaded state again (the StartExecution coverage note) and the answer
+// of an invocation made before the load is not applied to it (onInvoke),
+// and the status change events of the replaced executions not yet on the
+// bus are dropped. A refused Import changes no state and forgets nothing.
 func (s *Service) Import(ss []store.Section) error {
-	every := func(aws.Scope) bool { return true }
-	s.running.drop(every)
 	if err := s.cells.Import(store.ScopeKeys(), stateVersion, ss); err != nil {
 		return err
 	}
+	every := func(aws.Scope) bool { return true }
+	s.running.drop(every)
 	s.events.Withdraw(every)
 	return nil
 }

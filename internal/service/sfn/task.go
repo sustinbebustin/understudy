@@ -32,7 +32,8 @@ const TimerInvoke kernel.TimerKind = "sfn.invoke"
 // invocations are the Lambda tasks whose function is running, by taskKey,
 // so a TimerInvoke that a Rearm armed again does not invoke one twice. Each
 // claim has its own token, so an invocation that ends after a reset or a
-// load dropped its claim never frees a newer one. mu is a leaf lock
+// load dropped its claim never frees a newer one, and its answer is not
+// applied to the execution that has the key since. mu is a leaf lock
 // (ARCHITECTURE.md 8, lock hierarchy).
 type invocations struct {
 	mu     sync.Mutex
@@ -69,9 +70,18 @@ func (r *invocations) release(key string, token uint64) {
 	}
 }
 
+// holds reports whether the claim token still holds key: false once a
+// reset or a load dropped it, whether or not a newer claim took the key.
+func (r *invocations) holds(key string, token uint64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.keys[key]
+	return ok && c.token == token
+}
+
 // drop forgets the claims whose scope covers reports true: their
 // executions are gone, and one started again under the same name invokes
-// its own task.
+// its own task and takes only that invocation's answer.
 func (r *invocations) drop(covers func(aws.Scope) bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -84,9 +94,10 @@ func taskKey(exec executionRef, task asl.TaskID) string {
 }
 
 // onInvoke starts the invocation a TimerInvoke names, as tracked work
-// parented to the timer's call (ADR 0007), and
-// applies its result to the execution. A task no longer in flight, because
-// it timed out or its execution ended or is gone, is not invoked.
+// parented to the timer's call (ADR 0007), and applies its result to the
+// execution, unless a reset or a load dropped that execution while the
+// function ran. A task no longer in flight, because it timed out or its
+// execution ended or is gone, is not invoked.
 func (s *Service) onInvoke(c *kernel.Call, key clock.TimerKey, _ clock.Instant) {
 	exec, n, ok := timerOf(key.ID)
 	if !ok {
@@ -139,11 +150,22 @@ func (s *Service) onInvoke(c *kernel.Call, key clock.TimerKey, _ clock.Instant) 
 			return
 		}
 		if _, ok := s.cells.Lookup(exec.machine.scope); !ok {
-			// A reset dropped the execution while the function ran.
+			// A reset dropped the execution while the function ran, and
+			// the write below would make its cell again.
 			return
 		}
 		var ended *serviceevent.Queued
 		_, err := kernel.Write(c, s.cells, exec.machine.scope, func(st *State, now clock.Instant, tx *kernel.Tx) (struct{}, *awserr.Error) {
+			if !s.running.holds(id, claim) {
+				// A reset or a load dropped the execution while the
+				// function ran. The one that has its key now, started
+				// again under the same names or loaded, has an invocation
+				// of its own to wait for. Asked here, under the gate a
+				// reset and a load take whole, so neither falls between
+				// the question and the write.
+				tx.Unchanged()
+				return struct{}{}, nil
+			}
 			var err *awserr.Error
 			ended, err = s.advance(c, tx, st, exec, answer(now.Wire()), now)
 			return struct{}{}, err
