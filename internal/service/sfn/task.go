@@ -31,10 +31,11 @@ const TimerInvoke kernel.TimerKind = "sfn.invoke"
 
 // invocations are the Lambda tasks whose function is running, by taskKey,
 // so a TimerInvoke that a Rearm armed again does not invoke one twice. Each
-// claim has its own token, so an invocation that ends after a reset or a
-// load dropped its claim never frees a newer one, and its answer is not
-// applied to the execution that has the key since. mu is a leaf lock
-// (ARCHITECTURE.md 8, lock hierarchy).
+// claim has its own token, so an invocation that ends after its claim was
+// dropped, with its execution, by a reset, a load or the retention expiry,
+// never frees a newer one, and its answer is not applied to the execution
+// that has the key since. mu is a leaf lock (ARCHITECTURE.md 8, lock
+// hierarchy).
 type invocations struct {
 	mu     sync.Mutex
 	tokens uint64
@@ -70,8 +71,8 @@ func (r *invocations) release(key string, token uint64) {
 	}
 }
 
-// holds reports whether the claim token still holds key: false once a
-// reset or a load dropped it, whether or not a newer claim took the key.
+// holds reports whether the claim token still holds key: false once drop
+// or dropExecution forgot it, whether or not a newer claim took the key.
 func (r *invocations) holds(key string, token uint64) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -88,6 +89,19 @@ func (r *invocations) drop(covers func(aws.Scope) bool) {
 	maps.DeleteFunc(r.keys, func(_ string, c invocationClaim) bool { return covers(c.scope) })
 }
 
+// dropExecution forgets the claims of the execution whose ARN is arn, as
+// drop does for a scope: the retention expiry removed it, closed, while
+// the function of a task it had in flight when it closed still ran.
+func (r *invocations) dropExecution(arn string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	maps.DeleteFunc(r.keys, func(key string, _ invocationClaim) bool {
+		// A taskKey is the ARN, "/" and the task, as timerOf reads it.
+		execution, _, _ := strings.Cut(key, "/")
+		return execution == arn
+	})
+}
+
 // taskKey is the TimerInvoke ID of task of the execution exec.
 func taskKey(exec executionRef, task asl.TaskID) string {
 	return exec.arn().String() + "/" + strconv.FormatInt(int64(task), 10)
@@ -95,9 +109,9 @@ func taskKey(exec executionRef, task asl.TaskID) string {
 
 // onInvoke starts the invocation a TimerInvoke names, as tracked work
 // parented to the timer's call (ADR 0007), and applies its result to the
-// execution, unless a reset or a load dropped that execution while the
-// function ran. A task no longer in flight, because it timed out or its
-// execution ended or is gone, is not invoked.
+// execution, unless that execution was dropped while the function ran, by
+// a reset, a load or the retention expiry. A task no longer in flight,
+// because it timed out or its execution ended or is gone, is not invoked.
 func (s *Service) onInvoke(c *kernel.Call, key clock.TimerKey, _ clock.Instant) {
 	exec, n, ok := timerOf(key.ID)
 	if !ok {
@@ -109,33 +123,11 @@ func (s *Service) onInvoke(c *kernel.Call, key clock.TimerKey, _ clock.Instant) 
 	if !ok {
 		return
 	}
-	type pending struct {
-		invoke asl.InvokeLambda
-		role   string
-		ok     bool
-	}
-	got := store.Read(cell, func(st *State) pending {
-		rec, ok := st.Executions[exec.key()]
-		if !ok {
-			return pending{}
-		}
-		for _, inv := range rec.Engine.InFlight() {
-			if inv.Task == asl.TaskID(n) {
-				return pending{invoke: inv, role: rec.Run.RoleArn, ok: true}
-			}
-		}
-		return pending{}
-	})
-	if !got.ok {
+	got, ok := s.claimTask(cell, exec, asl.TaskID(n))
+	if !ok {
 		return
 	}
-	id := taskKey(exec, asl.TaskID(n))
-	claim, free := s.running.claim(id, exec.machine.scope)
-	if !free {
-		// Its function is still running: a Rearm after a reset or a clock
-		// restart re-arms every task in flight.
-		return
-	}
+	id, claim := taskKey(exec, asl.TaskID(n)), got.claim
 	// Drawn here, in timer order, not in the goroutine, so a seeded run
 	// gives the same ids whatever order concurrent invocations run in
 	// (ADR 0018).
@@ -157,12 +149,13 @@ func (s *Service) onInvoke(c *kernel.Call, key clock.TimerKey, _ clock.Instant) 
 		var ended *serviceevent.Queued
 		_, err := kernel.Write(c, s.cells, exec.machine.scope, func(st *State, now clock.Instant, tx *kernel.Tx) (struct{}, *awserr.Error) {
 			if !s.running.holds(id, claim) {
-				// A reset or a load dropped the execution while the
-				// function ran. The one that has its key now, started
-				// again under the same names or loaded, has an invocation
-				// of its own to wait for. Asked here, under the gate a
-				// reset and a load take whole, so neither falls between
-				// the question and the write.
+				// A reset, a load or the retention expiry dropped the
+				// execution while the function ran. The one that has its
+				// key now, started again under the same names or loaded,
+				// has an invocation of its own to wait for. Asked here,
+				// under the gate a reset and a load take whole and the
+				// cell lock the expiry holds, so none falls between the
+				// question and the write.
 				tx.Unchanged()
 				return struct{}{}, nil
 			}
@@ -176,6 +169,46 @@ func (s *Service) onInvoke(c *kernel.Call, key clock.TimerKey, _ clock.Instant) 
 				slog.String("execution", exec.arn().String()), slog.String("error", err.Message))
 		}
 	})
+}
+
+// claimedTask is a Task in flight whose invocation onInvoke claimed: the
+// engine's request, the execution role and the claim's token.
+type claimedTask struct {
+	invoke asl.InvokeLambda
+	role   string
+	claim  uint64
+}
+
+// claimTask claims the invocation of task. It claims nothing when exec no
+// longer has the task in flight in cell, or when the task's function is
+// still running: a Rearm after a reset or a clock restart re-arms every
+// task in flight.
+//
+// The claim is made in the read that finds the task, under the gate a
+// reset and a load take whole. One that came since cell was looked up
+// retired it, and nothing is claimed; one that comes later drops the
+// claim. Made after the read, a claim could follow the reset that should
+// have dropped it: the execution started again under the same names would
+// find its task taken, not invoke it, and take this invocation's answer.
+func (s *Service) claimTask(cell *store.Cell[State], exec executionRef, task asl.TaskID) (claimedTask, bool) {
+	type found struct {
+		task claimedTask
+		ok   bool
+	}
+	got := store.Read(cell, func(st *State) found {
+		rec, ok := st.Executions[exec.key()]
+		if !ok || cell.Retired() {
+			return found{}
+		}
+		for _, inv := range rec.Engine.InFlight() {
+			if inv.Task == task {
+				claim, free := s.running.claim(taskKey(exec, task), exec.machine.scope)
+				return found{task: claimedTask{invoke: inv, role: rec.Run.RoleArn, claim: claim}, ok: free}
+			}
+		}
+		return found{}
+	})
+	return got.task, got.ok
 }
 
 // invokeTask invokes inv's function as the execution role, synchronously

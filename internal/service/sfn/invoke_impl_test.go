@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
@@ -172,6 +173,45 @@ func TestResetFreesTheTaskOfADroppedExecution(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The retention expiry removes a closed execution and frees its name
+// (stepfunctions-api.md 6.1) and its task: an execution started under that
+// name invokes its function even while the function of the removed one,
+// stopped while it ran, still runs, and takes only its own invocation's
+// answer.
+func TestRetentionExpiryFreesTheTaskOfAStoppedExecution(t *testing.T) {
+	const own = `{"from":"the execution started after the expiry"}`
+	run(t, func(h *harness) {
+		held := heldInvokes(h, answered(`{"from":"the expired execution"}`), answered(own))
+		defer held.releaseAll()
+		machine := h.legacyTaskMachine("m", h.functionArn("f"))
+		stopped := must(h, sfnapi.OpStartExecution, &sfnapi.StartExecutionInput{StateMachineArn: machine, Name: new("x")}).ExecutionArn
+		<-held.started[0]
+		must(h, sfnapi.OpStopExecution, &sfnapi.StopExecutionInput{ExecutionArn: stopped})
+		if _, err := h.Clock.Advance(90 * 24 * time.Hour); err != nil {
+			h.Fatal(err)
+		}
+		synctest.Wait()
+		wantError(h, errOf(call(h, sfnapi.OpDescribeExecution, &sfnapi.DescribeExecutionInput{ExecutionArn: stopped})),
+			"ExecutionDoesNotExist", 400, "Execution Does Not Exist: '"+stopped+"'")
+		out := must(h, sfnapi.OpStartExecution, &sfnapi.StartExecutionInput{StateMachineArn: machine, Name: new("x")})
+		synctest.Wait()
+		if n := held.calls.Load(); n != 2 {
+			h.Fatalf("Invoke calls = %d, want the expired execution's and the new one's", n)
+		}
+		held.release(0)
+		synctest.Wait()
+		if d := h.describeExecution(out.ExecutionArn); d.Status != sfnapi.ExecutionStatusRunning {
+			h.Errorf("after the expired execution's function answered: %s, output %s, want RUNNING: its own function has not answered", d.Status, val(d.Output))
+		}
+		held.release(1)
+		h.settled()
+		if d := h.describeExecution(out.ExecutionArn); d.Status != sfnapi.ExecutionStatusSucceeded || !sameJSON(h, val(d.Output), own) {
+			h.Errorf("execution after the expiry = %s, output %s, want SUCCEEDED with its own function's %s; history:\n%s",
+				d.Status, val(d.Output), own, shape(h.history(out.ExecutionArn)))
+		}
+	})
 }
 
 // A snapshot load forgets the invocations running before it, so the answer
