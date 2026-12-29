@@ -147,6 +147,6 @@ var descGetWebIdentityToken = registry.Operation{
 	Input:       &schemaGetWebIdentityTokenInput,
 	Output:      &schemaGetWebIdentityTokenOutput,
 	Errors:      []awserr.Identity{IdentityJWTPayloadSizeExceededException(), IdentityOutboundWebIdentityFederationDisabledException(), IdentitySessionDurationEscalationException(), IdentityValidationException()},
-	IAM:         []registry.IAMAction{{Prefix: "sts", Name: "GetWebIdentityToken"}, {Prefix: "sts", Name: "TagGetWebIdentityToken"}},
+	IAM:         []registry.IAMAction{{Prefix: "sts", Name: "GetWebIdentityToken"}, {Prefix: "sts", Name: "SetWebIdentityTokenScope"}, {Prefix: "sts", Name: "TagGetWebIdentityToken"}},
 	SuccessCode: 200,
 }

@@ -510,7 +510,7 @@ var descPutCompositeAlarm = registry.Operation{
 	Input:       &schemaPutCompositeAlarmInput,
 	Output:      &schemaSmithyUnit,
 	Errors:      []awserr.Identity{IdentityLimitExceededFault(), IdentityCoralValidateValidationException()},
-	IAM:         []registry.IAMAction{{Prefix: "cloudwatch", Name: "PutCompositeAlarm"}, {Prefix: "cloudwatch", Name: "TagResource"}},
+	IAM:         []registry.IAMAction{{Prefix: "cloudwatch", Name: "PutCompositeAlarm"}, {Prefix: "cloudwatch", Name: "ListTagsForResource"}, {Prefix: "cloudwatch", Name: "TagResource"}},
 	SuccessCode: 200,
 }
 
@@ -575,7 +575,7 @@ var descPutMetricAlarm = registry.Operation{
 	Input:           &schemaPutMetricAlarmInput,
 	Output:          &schemaSmithyUnit,
 	Errors:          []awserr.Identity{IdentityLimitExceededFault(), IdentityCoralValidateValidationException()},
-	IAM:             []registry.IAMAction{{Prefix: "cloudwatch", Name: "PutMetricAlarm"}, {Prefix: "cloudwatch", Name: "TagResource"}},
+	IAM:             []registry.IAMAction{{Prefix: "cloudwatch", Name: "PutMetricAlarm"}, {Prefix: "cloudwatch", Name: "ListTagsForResource"}, {Prefix: "cloudwatch", Name: "TagResource"}},
 	SuccessCode:     200,
 	MaxRequestBytes: 122880,
 }

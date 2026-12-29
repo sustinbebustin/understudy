@@ -732,7 +732,7 @@ var descUpdateTable = registry.Operation{
 	Input:       &schemaUpdateTableInput,
 	Output:      &schemaUpdateTableOutput,
 	Errors:      []awserr.Identity{IdentityInternalServerError(), IdentityInvalidEndpointException(), IdentityLimitExceededException(), IdentityResourceInUseException(), IdentityResourceNotFoundException(), IdentityValidationException()},
-	IAM:         []registry.IAMAction{{Prefix: "dynamodb", Name: "UpdateTable"}, {Prefix: "dynamodb", Name: "BatchWriteItem"}, {Prefix: "dynamodb", Name: "CreateGlobalTableWitness"}, {Prefix: "dynamodb", Name: "CreateTable"}, {Prefix: "dynamodb", Name: "CreateTableReplica"}, {Prefix: "dynamodb", Name: "DeleteGlobalTableWitness"}, {Prefix: "dynamodb", Name: "DeleteItem"}, {Prefix: "dynamodb", Name: "GetItem"}, {Prefix: "dynamodb", Name: "PutItem"}, {Prefix: "dynamodb", Name: "Query"}, {Prefix: "dynamodb", Name: "ReplicateSettings"}, {Prefix: "dynamodb", Name: "Scan"}, {Prefix: "dynamodb", Name: "TagResource"}, {Prefix: "dynamodb", Name: "UpdateItem"}, {Prefix: "dynamodb", Name: "WriteDataForReplication"}},
+	IAM:         []registry.IAMAction{{Prefix: "dynamodb", Name: "UpdateTable"}, {Prefix: "dynamodb", Name: "BatchWriteItem"}, {Prefix: "dynamodb", Name: "CreateGlobalTableWitness"}, {Prefix: "dynamodb", Name: "CreateTable"}, {Prefix: "dynamodb", Name: "CreateTableReplica"}, {Prefix: "dynamodb", Name: "DeleteGlobalTableWitness"}, {Prefix: "dynamodb", Name: "DeleteItem"}, {Prefix: "dynamodb", Name: "GetItem"}, {Prefix: "dynamodb", Name: "PutItem"}, {Prefix: "dynamodb", Name: "Query"}, {Prefix: "dynamodb", Name: "ReplicateSettings"}, {Prefix: "dynamodb", Name: "Scan"}, {Prefix: "dynamodb", Name: "UpdateItem"}, {Prefix: "dynamodb", Name: "WriteDataForReplication"}},
 	SuccessCode: 200,
 }
 

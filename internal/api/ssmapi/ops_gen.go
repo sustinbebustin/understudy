@@ -1722,7 +1722,7 @@ var descStartExecutionPreview = registry.Operation{
 	Input:       &schemaStartExecutionPreviewInput,
 	Output:      &schemaStartExecutionPreviewOutput,
 	Errors:      []awserr.Identity{IdentityInternalServerError(), IdentityValidationException(), IdentityCoralValidateValidationException()},
-	IAM:         []registry.IAMAction{{Prefix: "ssm", Name: "StartExecutionPreview"}},
+	IAM:         []registry.IAMAction{{Prefix: "ssm", Name: "StartExecutionPreview"}, {Prefix: "ssm", Name: "AddTagsToResource"}},
 	SuccessCode: 200,
 }
 
