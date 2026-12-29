@@ -57,10 +57,10 @@ type gatedImages struct {
 	release chan struct{}
 }
 
-func (g gatedImages) EnsureImage(ctx context.Context, ref string, arch launcher.Architecture, progress func(docker.Progress)) (launcher.Image, error) {
+func (g gatedImages) EnsureImage(ctx context.Context, ref string, arch launcher.Architecture, accept launcher.Acceptance, progress func(docker.Progress)) (launcher.Image, error) {
 	g.entered <- struct{}{}
 	<-g.release
-	return g.ImageSource.EnsureImage(ctx, ref, arch, progress)
+	return g.ImageSource.EnsureImage(ctx, ref, arch, accept, progress)
 }
 
 // TestPendingImagePullIsTrackedAsImagePull: the background pull that takes

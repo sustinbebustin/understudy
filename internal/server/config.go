@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sustinbebustin/understudy/internal/aws"
+	"github.com/sustinbebustin/understudy/internal/basedomain"
 	"github.com/sustinbebustin/understudy/internal/egress"
 	"github.com/sustinbebustin/understudy/internal/fault"
 	"github.com/sustinbebustin/understudy/internal/service/lambda"
@@ -106,9 +107,11 @@ type Config struct {
 	// Switches are the fidelity switches the configuration sets; the zero
 	// value is every service's default.
 	Switches Switches
-	// S3BaseDomains are the hosts virtual-hosted S3 addresses end in; nil
-	// is localhost and s3.localhost.
-	S3BaseDomains []string
+	// S3BaseDomains are the base domains (s3.baseDomains), which
+	// virtual-hosted S3 addresses and execute-api hosts end in; nil is
+	// localhost and s3.localhost. On a Listen beyond loopback, one that does
+	// not resolve to loopback by itself serves no browser.
+	S3BaseDomains []basedomain.Domain
 	// SNSHTTPDelivery is SNS HTTP delivery's outbound settings
 	// (sns.httpDelivery.*); the zero value allows no host.
 	SNSHTTPDelivery SNSHTTPDelivery
@@ -444,6 +447,7 @@ func (NetworkDisabled) isLambdaNetwork() {}
 // default.
 type Switches struct {
 	LambdaTransitions  LambdaTransitions
+	LambdaArchitecture LambdaArchitecture
 	SQSDeletedRecently SQSDeletedRecently
 	S3CrossRegion      S3CrossRegion
 	STSAssumeRole      STSAssumeRole
@@ -454,6 +458,8 @@ type Switches struct {
 type (
 	// LambdaTransitions is lambda.stateTransitions.
 	LambdaTransitions = lambda.StateTransitions
+	// LambdaArchitecture is lambda.architecture.
+	LambdaArchitecture = lambda.ArchitectureMode
 	// SQSDeletedRecently is sqs.queueDeletedRecently.
 	SQSDeletedRecently = sqs.DeletedRecently
 	// S3CrossRegion is s3.crossRegion.
@@ -473,6 +479,8 @@ type (
 const (
 	LambdaTransitionsFinal    = lambda.TransitionsFinal
 	LambdaTransitionsClock    = lambda.TransitionsClock
+	LambdaArchitectureStrict  = lambda.ArchitectureStrict
+	LambdaArchitectureHost    = lambda.ArchitectureHost
 	SQSDeletedRecentlyIgnore  = sqs.DeletedRecentlyIgnore
 	SQSDeletedRecentlyEnforce = sqs.DeletedRecentlyEnforce
 	S3CrossRegionAWS          = s3.CrossRegionAWS

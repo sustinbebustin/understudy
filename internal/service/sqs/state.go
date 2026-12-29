@@ -1,6 +1,7 @@
 package sqs
 
 import (
+	"cmp"
 	"iter"
 	"maps"
 	"slices"
@@ -200,6 +201,11 @@ type Message struct {
 	// from: the send, or the move to a FIFO dead-letter queue, which keeps
 	// Sent but restarts retention (sqs.md 9.2).
 	RetentionStart clock.Instant `json:"retentionStart"`
+	// Entered is when the message entered the queue it is in: its send, or
+	// the redrive or message move task that brought it here. Only the age
+	// metric counts from it (sqs.md 9.4). A saved state without entered
+	// loads it as zero, and enteredAt then reports Sent.
+	Entered clock.Instant `json:"entered,omitzero"`
 	// VisibleAt is when the message can next be received: the end of its
 	// delay before the first receive, of its visibility timeout after one.
 	VisibleAt clock.Instant `json:"visibleAt"`
@@ -278,12 +284,28 @@ func (m *Message) retentionEnd(retention time.Duration) clock.Instant {
 	return m.RetentionStart.Add(retention)
 }
 
+// enteredAt is when m entered the queue it is in: its send for a message
+// saved before Entered was.
+func (m *Message) enteredAt() clock.Instant {
+	return cmp.Or(m.Entered, m.Sent)
+}
+
 // receiveCount is ApproximateReceiveCount: 0 before the first receive.
 func (m *Message) receiveCount() int {
 	if m.Receives == nil {
 		return 0
 	}
 	return m.Receives.Count
+}
+
+// receivesHere is how many receives took m from the queue it is in. Each
+// left a handle that still reaches m, and a redrive drops the handles of
+// the queue before (dropHandle) but keeps receiveCount.
+func (m *Message) receivesHere() int {
+	if _, ok := m.latest(); !ok {
+		return 0
+	}
+	return 1 + len(m.Receives.Earlier)
 }
 
 // firstReceived is ApproximateFirstReceiveTimestamp: zero before the

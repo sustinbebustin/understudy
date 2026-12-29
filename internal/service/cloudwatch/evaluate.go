@@ -19,10 +19,12 @@ import (
 // instant and arms the next evaluation (cloudwatch-alarms.md 12.3). An
 // alarm that is gone or no longer evaluable is left alone and its timer
 // dies. Every evaluation is the kernel's TimerFired journal event and one
-// seeded request id; one that keeps the state writes nothing and journals
-// nothing more (cloudwatch.alarm.unchanged-state), and a transition writes
-// the state and journals a StateChange under it, then finishes as
-// finishTransition says.
+// seeded request id. It first samples the metric when the alarm watches one
+// understudy vends (sampleFor), outside its own write, and evaluates over
+// the sample with the rest of the series. One that keeps the state writes
+// nothing but that sample and journals nothing more
+// (cloudwatch.alarm.unchanged-state), and a transition writes the state and
+// journals a StateChange under it, then finishes as finishTransition says.
 func (s *Service) onEvaluation(c *kernel.Call, key clock.TimerKey, due clock.Instant) {
 	ref, ok := parseAlarmARN(key.ID)
 	if !ok {
@@ -34,7 +36,8 @@ func (s *Service) onEvaluation(c *kernel.Call, key clock.TimerKey, due clock.Ins
 	// fails after the commit, and a committed transition is finished
 	// either way.
 	var done *changed
-	_, err := kernel.Write(c, s.cells, ref.scope, func(st *State, _ clock.Instant, tx *kernel.Tx) (struct{}, *awserr.Error) {
+	vended := s.sampleFor(ref, due)
+	_, err := kernel.Write(c, s.cells, ref.scope, func(st *State, now clock.Instant, tx *kernel.Tx) (struct{}, *awserr.Error) {
 		a, ok := st.Alarms[ref.name]
 		if !ok {
 			tx.Unchanged()
@@ -46,29 +49,12 @@ func (s *Service) onEvaluation(c *kernel.Call, key clock.TimerKey, due clock.Ins
 			return struct{}{}, nil
 		}
 		tx.Arm(s.evaluation, key.ID, clock.FromWire(cfg.Next(due.Wire())))
-		bins := alarmBins(st, &a.Config, cfg, due)
-		warmedNow := false
-		if cfg.WarmUp != nil && !a.WarmedUp && !a.Created.IsZero() {
-			// During warm-up the alarm stays as it is and runs no action
-			// (cloudwatch-alarms.md 2.4).
-			if !cfg.WarmUp.Over(due.Sub(a.Created), bins, cfg.N) {
-				tx.Unchanged()
-				return struct{}{}, nil
-			}
-			a.WarmedUp, warmedNow = true, true
-			st.Alarms[ref.name] = a
+		sampled := vended.add(st, &a.Config, now)
+		var wrote bool
+		done, wrote = s.evaluate(tx, c, st, ref, a, cfg, due)
+		if !sampled && !wrote {
+			tx.Unchanged()
 		}
-		tr, ok := alarm.Evaluate(cfg, bins, a.State.Value).(alarm.Transition)
-		if !ok {
-			if !warmedNow {
-				tx.Unchanged()
-			}
-			return struct{}{}, nil
-		}
-		data := alarm.ReasonData(cfg, tr, due.Wire())
-		next := AlarmState{Value: tr.To, Reason: alarm.Reason(cfg, tr), ReasonData: &data, Updated: due, Transitioned: due}
-		done = new(s.transition(tx, ref, &a, next, c, warmedNow))
-		st.Alarms[ref.name] = a
 		return struct{}{}, nil
 	})
 	if err != nil {
@@ -83,6 +69,33 @@ func (s *Service) onEvaluation(c *kernel.Call, key clock.TimerKey, due clock.Ins
 	}
 	s.finishTransition(context.Background(), c, ref, done, due)
 	s.events.FlushLater()
+}
+
+// evaluate evaluates alarm a of configuration cfg at due over st's series,
+// in the write tx of the evaluation call c. It stores the alarm and reports
+// wrote when its warm-up ended or its state changed; done is the rest of a
+// transition, nil when the state stands.
+func (s *Service) evaluate(tx *kernel.Tx, c *kernel.Call, st *State, ref alarmRef, a Alarm, cfg alarm.Config, due clock.Instant) (done *changed, wrote bool) {
+	bins := alarmBins(st, &a.Config, cfg, due)
+	warmedNow := false
+	if cfg.WarmUp != nil && !a.WarmedUp && !a.Created.IsZero() {
+		// During warm-up the alarm stays as it is and runs no action
+		// (cloudwatch-alarms.md 2.4).
+		if !cfg.WarmUp.Over(due.Sub(a.Created), bins, cfg.N) {
+			return nil, false
+		}
+		a.WarmedUp, warmedNow = true, true
+		st.Alarms[ref.name] = a
+	}
+	tr, ok := alarm.Evaluate(cfg, bins, a.State.Value).(alarm.Transition)
+	if !ok {
+		return nil, warmedNow
+	}
+	data := alarm.ReasonData(cfg, tr, due.Wire())
+	next := AlarmState{Value: tr.To, Reason: alarm.Reason(cfg, tr), ReasonData: &data, Updated: due, Transitioned: due}
+	done = new(s.transition(tx, ref, &a, next, c, warmedNow))
+	st.Alarms[ref.name] = a
+	return done, true
 }
 
 // changed is what a transition leaves to do once its write commits: the

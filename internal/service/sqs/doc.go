@@ -55,6 +55,12 @@
 //     every other receivable one, each group oldest first, rather than
 //     reordering the stored queue, so a message sent after one went to the
 //     back is still delivered ahead of it.
+//   - The age of a queue's oldest message counts from when the message
+//     entered the queue it is in, which a redrive and a move task restart
+//     (Message.Entered), and on a standard queue leaves out a message
+//     received three times there. The receives before a redrive do not
+//     count, or a dead-letter queue behind a maxReceiveCount of 3 or more
+//     would always report 0 (sqs.md 9.4).
 //   - The 12-hour ChangeMessageVisibility ceiling counts from the receive
 //     that issued the handle, not the first receive sqs.md 7.2 quotes:
 //     every receive issues a new handle and starts a new visibility window

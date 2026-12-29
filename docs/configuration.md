@@ -204,7 +204,7 @@ setting has one; any key may be left out:
     "s3": {"baseDomains": ["s3.dev.localhost"], "crossRegion": "aws"},
     "lambda": {
       "network": "auto", "startConcurrency": 16, "maxEnvironments": 64, "idleTimeout": "10m",
-      "stateTransitions": "final",
+      "stateTransitions": "final", "architecture": "strict",
       "hotReload": [{"function": "worker", "dir": "/abs/path/to/build", "account": "000000000000", "region": "us-east-1"}],
       "hotReloadRoots": ["/abs/path/to/builds"]
     },
@@ -219,11 +219,17 @@ setting has one; any key may be left out:
   }
 
   regions                    region names understudy accepts beyond AWS's own
-  s3.baseDomains             names added to localhost and s3.localhost; each must resolve to
-                             loopback by itself (a name under localhost)
+  s3.baseDomains             names added to localhost and s3.localhost, which virtual-hosted S3
+                             (<bucket>.<name>) and execute-api hosts end in: a name that
+                             resolves to loopback by itself (one under localhost) or, when
+                             --listen is beyond loopback, any DNS name, such as a Compose
+                             service name; a browser is refused at a name of that kind
   s3.crossRegion             aws or lenient
   lambda.network             auto, disabled, or bridge with "bridgeGateway": "172.17.0.1"
   lambda.stateTransitions    final or clock
+  lambda.architecture        strict or host: host runs an image function on a local image
+                             built for the Docker daemon's architecture when the function
+                             declares the other one; zip functions are unaffected
   lambda.hotReload           functions whose code is read from a host directory; account and
                              region may be left out
   lambda.hotReloadRoots      directories a binding made with 'understudy lambda hot-reload'

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sustinbebustin/understudy/internal/aws"
+	"github.com/sustinbebustin/understudy/internal/basedomain"
 )
 
 // Defaults worth defending (ARCHITECTURE.md 18): port 4566 and account
@@ -38,7 +39,9 @@ const (
 )
 
 // DefaultBaseDomains are the S3 base domains every configuration has.
-func DefaultBaseDomains() []string { return []string{"localhost", "s3.localhost"} }
+func DefaultBaseDomains() []basedomain.Domain {
+	return []basedomain.Domain{newBaseDomain("localhost"), newBaseDomain("s3.localhost")}
+}
 
 // Defaults is the configuration with nothing set: 0.0.0.0:4566 with the
 // published port as the exposure control in a container with its own
@@ -68,6 +71,7 @@ func Defaults(p Placement) Config {
 			IdleTimeout:      DefaultIdleTimeout,
 			MaxEnvironments:  DefaultMaxEnvironments,
 			StateTransitions: TransitionsFinal,
+			Architecture:     ArchitectureStrict,
 		},
 		SQS:      SQS{DeletedRecently: DeletedRecentlyIgnore},
 		IAM:      IAM{AssumeRole: AssumeRoleStrict},

@@ -5,9 +5,12 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/sustinbebustin/understudy/internal/basedomain"
 )
 
 // HostPolicy is which Host headers a listener answers: the defence against
@@ -21,9 +24,10 @@ type HostPolicy interface{ isHostPolicy() }
 // LocalHosts answers only Hosts no outside DNS server can point at the
 // listener: none at all (HTTP/1.0), an IP literal, localhost and names
 // under it, which browsers resolve to loopback themselves (RFC 6761 6.3),
-// and the configured S3 base domains and names under them, which the
-// operator chose. It suits a loopback listener and the container listener,
-// whose clients address it by IP literal.
+// and the base domains that resolve to loopback by themselves
+// (Options.S3BaseDomains) and names under them. It suits a loopback
+// listener and the container listener, whose clients address it by IP
+// literal.
 type LocalHosts struct{}
 
 // NetworkHosts answers every Host from a client that is not a browser: an
@@ -31,7 +35,8 @@ type LocalHosts struct{}
 // such as a compose service name. A browser's request (one that carries
 // Origin or Sec-Fetch-Site) is held to LocalHosts, since a page that
 // re-points its own name at a port published on loopback would otherwise
-// read the answers.
+// read the answers; so a base domain that does not resolve to loopback
+// routes requests but serves no browser (ADR 0013).
 type NetworkHosts struct{}
 
 // AnyHost answers every Host, from browsers too; for a harness that sends
@@ -64,28 +69,26 @@ func fromBrowser(r *http.Request) bool {
 
 // localHost reports whether host is a name no outside DNS server can point
 // at the listener: none, an IP literal, localhost or a name under it, or
-// one of the S3 base domains or a name under one.
-func localHost(host string, s3BaseDomains []string) bool {
-	name := strings.TrimSuffix(hostname(host), ".")
+// one of bases that resolves to loopback by itself or a name under one.
+func localHost(host string, bases []basedomain.Domain) bool {
+	name := hostName(host)
 	if name == "" || isLocalhost(name) {
 		return true
 	}
 	if _, err := netip.ParseAddr(name); err == nil {
 		return true
 	}
-	for _, base := range s3BaseDomains {
-		if name == base || strings.HasSuffix(name, "."+base) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(bases, func(base basedomain.Domain) bool { return base.Loopback && base.Covers(name) })
 }
+
+// hostName is hostname without the final dot of a fully qualified name.
+func hostName(host string) string { return strings.TrimSuffix(hostname(host), ".") }
 
 // refuseHost is the answer to a Host the listener does not answer.
 func refuseHost(host string) Response {
 	return plainError(http.StatusForbidden, "understudy refused this request: its Host "+strconv.Quote(host)+
 		" is not a name this listener answers. A loopback listener, and a browser on any listener, reach understudy only as localhost,"+
-		" names under it, IP addresses and the configured S3 base domains, so a web page cannot reach it by re-pointing its own name"+
+		" names under it, IP addresses and the configured S3 base domains that resolve to loopback, so a web page cannot reach it by re-pointing its own name"+
 		" (DNS rebinding). Nothing was changed. Address understudy as localhost or 127.0.0.1, or as a name under localhost.")
 }
 

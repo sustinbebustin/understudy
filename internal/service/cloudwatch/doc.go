@@ -21,6 +21,18 @@
 //     ConfigurationUpdate item (cloudwatch-alarms.md 8.3). History lives in
 //     its own store, outlives the alarm and is dropped after 30 days of
 //     emulator time (cloudwatch-alarms.md 8.1).
+//   - The vended metrics are five (cloudwatch-alarms.md 3.9; ADR 0015
+//     amendments of 2026-12-29). The three queue counts and the oldest
+//     message age of AWS/SQS have data only for a queue an alarm names:
+//     each evaluation reads the metric at its due instant through
+//     Options.Queues, before its own write, and stores one datapoint a
+//     minute, stamped in the minute before the evaluation (sqs.md 9.4).
+//     Metric reads never sample. AWS/SNS NumberOfNotificationsFailed has a
+//     point for every failed delivery the outbox reports
+//     (Service.NotificationFailed), whether or not an alarm names the
+//     topic. A topic with no failure has none; whether AWS reports a 0 for
+//     it is UNVERIFIED. Every other AWS/* metric has no data
+//     (cloudwatch-alarms.md 12.7).
 //   - SNS and Lambda actions are outbox deliveries (CloudWatchToSNS,
 //     CloudWatchToLambda) as cloudwatch.amazonaws.com and
 //     lambda.alarms.cloudwatch.amazonaws.com, attempted once with no retry
@@ -90,8 +102,8 @@
 //     same series read and bucketing that alarm evaluation uses, but answers
 //     one datapoint per period and unit, never narrowing to one unit, sorted
 //     by timestamp, then unit, an order AWS does not document. Its
-//     1440-datapoint limit counts the ceiling of the span over the StartTime
-//     as sent (inferred, cloudwatch-alarms.md 9.3). ExtendedStatistics
+//     1440-datapoint limit counts the floor of the span over the StartTime
+//     as sent (cloudwatch-alarms.md 9.3, CWA-20). ExtendedStatistics
 //     answer 501: percentiles need the samples, and points keep statistic
 //     sets.
 //   - PutMetricData accepts a SampleCount or Counts of zero, which AWS does

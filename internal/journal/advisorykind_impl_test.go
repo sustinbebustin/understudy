@@ -22,6 +22,15 @@ var advisoryKindNames = []struct {
 	{AdvisoryScheduleFiresSkipped, "schedule-fires-skipped"},
 	{AdvisoryRecordResponseOmitted, "record-response-omitted"},
 	{AdvisoryAsyncEventAbandoned, "async-event-abandoned"},
+	{AdvisoryAccessDenied, "access-denied"},
+	{AdvisoryAccessWouldDeny, "access-would-deny"},
+	{AdvisoryAccessUnevaluated, "access-unevaluated"},
+	{AdvisoryConditionKeyUnsupplied, "condition-key-unsupplied"},
+	{AdvisoryCheckNotRun, "check-not-run"},
+	{AdvisoryAlarmActionNotRun, "alarm-action-not-run"},
+	{AdvisoryAlarmNotEvaluated, "alarm-not-evaluated"},
+	{AdvisoryHostNotBaseDomain, "host-not-base-domain"},
+	{AdvisoryArchitectureSubstituted, "architecture-substituted"},
 }
 
 // declaredAdvisoryKinds walks the kinds from the first until String falls
@@ -36,8 +45,8 @@ func declaredAdvisoryKinds() (named []AdvisoryKind, next AdvisoryKind) {
 
 func TestAdvisoryKindWireNamesAreStable(t *testing.T) {
 	named, next := declaredAdvisoryKinds()
-	if len(named) < len(advisoryKindNames) {
-		t.Fatalf("declared kinds %v stop before the persisted ones end", named)
+	if len(named) != len(advisoryKindNames) {
+		t.Fatalf("%d kinds are declared, %v, and advisoryKindNames holds %d: append a new kind to it, and never drop one", len(named), named, len(advisoryKindNames))
 	}
 	for i, c := range advisoryKindNames {
 		if named[i] != c.k {

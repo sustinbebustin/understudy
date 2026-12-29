@@ -19,7 +19,7 @@ Zip functions run in these base images, pinned by digest. Each is pulled the fir
 understudy images pull --runtime python3.13 --runtime provided.al2023
 ```
 
-`Architectures` is honored: an `arm64` function on an `x86_64` host needs a QEMU binfmt handler, which `understudy doctor` checks for.
+`Architectures` is honored: an `arm64` function on an `x86_64` host needs a QEMU binfmt handler, which `understudy doctor` checks for. An image function can run on an image built for the host instead: see [An image built for another architecture](#an-image-built-for-another-architecture).
 
 ## A zip function
 
@@ -74,6 +74,32 @@ aws lambda wait function-active-v2 --function-name img-hello
 ```
 
 An image function is `Pending` until its image is resolved, so wait for `Active` as you would on AWS.
+
+### An image built for another architecture
+
+By default an image function runs only on an image of the architecture it declares: with `--architectures arm64` and a local image for `amd64` alone, the function becomes `Failed` and `StateReason` names both. When the Terraform you deploy says `arm64` but the machine builds `amd64`, set `lambda.architecture` to `host` in `understudy.json` rather than cross-building or editing the Terraform:
+
+```json
+{"lambda": {"architecture": "host"}}
+```
+
+A function whose image is local only for the Docker daemon's architecture then runs on that image. `Architectures` is returned as declared, so a second `terraform plan` stays empty, and each deployment that runs on another architecture journals one advisory:
+
+```sh
+aws lambda create-function --function-name img-hello --package-type Image --architectures arm64 \
+  --code ImageUri=000000000000.dkr.ecr.us-east-1.amazonaws.com/hello:latest \
+  --role arn:aws:iam::000000000000:role/worker
+aws lambda wait function-active-v2 --function-name img-hello
+understudy journal --kind advisory
+```
+
+```
+3      2026-12-29T22:18:09.112392759Z  advisory       000000000000/us-east-1 architecture-substituted: the function declares arm64 but runs as x86_64, because its image 000000000000.dkr.ecr.us-east-1.amazonaws.com/hello:latest is present locally only for x86_64; AWS would run it as arm64 (lambda.architecture: host)
+```
+
+- The architecture that counts is the Docker daemon's, not the one understudy runs on, so it also works with a remote daemon.
+- A local image for the daemon's architecture is used as it is, even when a registry has the declared one. With no local image, the declared platform is pulled.
+- Zip functions are unaffected: they run the base image of the architecture they declare.
 
 ## Layers
 
@@ -408,9 +434,44 @@ aws lambda add-permission --function-name hello --statement-id url-invoke --acti
 
 As on AWS, a public URL needs both statements; without them it answers 403. Payloads use format 2.0, and responses are buffered, not streamed.
 
-The URL has the form `http://<url-id>.lambda-url.us-east-1.localhost:4566/`. Where `*.localhost` does not resolve, use the path form `http://127.0.0.1:4566/_understudy/lambda-url/<url-id>/`.
+A URL created with `--invoke-mode RESPONSE_STREAM` also answers functions that respond in Lambda's HTTP streaming format, such as a Go `http.Handler` behind aws-lambda-go's `lambdaurl` or a Node.js handler using `awslambda.HttpResponseStream.from`: the client gets the function's status, headers, cookies and body once the function has finished. A streamed response is held to the 6 MB limit of a buffered one, where AWS allows 200 MB, and a function that streams a body without setting a status and headers answers 502. On a `BUFFERED` URL, the default, the streaming format answers 502.
+
+The URL has the form `http://<url-id>.lambda-url.us-east-1.localhost:4566/`. Where `*.localhost` does not resolve on your machine, use the path form `http://127.0.0.1:4566/_understudy/lambda-url/<url-id>/`. Inside a function, use the URL as it was returned: see [Calling a URL from a function](#calling-a-url-from-a-function).
 
 The path form shares understudy's own origin, so its answers carry `Content-Security-Policy: sandbox`, replacing any policy the function sets: a page served there runs without scripts or forms. HTTP clients and `fetch` calls are unaffected. Open a browser app on the host form, which is an origin of its own, as on AWS.
+
+### Calling a URL from a function
+
+A function can call another function's URL, or an API Gateway endpoint, exactly as understudy returned it. Pass it in the environment, a payload or a parameter, as you would on AWS:
+
+```python
+# handler.py
+import urllib.request
+
+def handler(event, context):
+    with urllib.request.urlopen(event["url"]) as response:
+        return response.read().decode()
+```
+
+```sh
+url=$(aws lambda get-function-url-config --function-name hello --query FunctionUrl --output text)
+aws lambda invoke --function-name caller --cli-binary-format raw-in-base64-out \
+  --payload "{\"url\": \"$url\"}" out.json
+```
+
+understudy gives each function container a hosts-file entry for every function URL and every API of its account and Region, pointing at the address the function reaches understudy on.
+
+| Where understudy runs | Calling a minted URL from a function |
+|---|---|
+| Linux host, Docker bridge network | Works; covered by a test that runs containers |
+| Docker Desktop (macOS) | Should work, inferred from the address functions already use; not run |
+| In a container (the image) | Should work when the published port equals the internal one (`-p 4566:4566`), inferred in the same way; not run |
+
+- **A cold start after a change.** Entries are fixed when a container starts, so after a function URL or an API is created or deleted, the next invocation of each function in that account and Region starts a fresh environment. Otherwise environments stay warm.
+- **The port must match.** A URL carries the port its creator called understudy on. If functions reach understudy on another one, because the image's port is published under a different number or the URL was created through the `--tls` listener, the URL stays unreachable from a function.
+- **curl ignores the entries.** It sends every name under `localhost` to the container's own loopback. In a function that shells out to curl, add `--connect-to "::<host>:<port>"` with the host and port of `$AWS_ENDPOINT_URL`. Python, Node.js and Go clients read the entries.
+- **Not the path form.** On a Linux host the listener functions reach serves the AWS API only and answers 404 for `/_understudy/lambda-url/` and `/_understudy/execute-api/`.
+- **Buckets have no entry.** `AWS_ENDPOINT_URL` is an IP address in a function, so SDKs address S3 path style; a `<bucket>.localhost` URL does not work there.
 
 ## Networking
 

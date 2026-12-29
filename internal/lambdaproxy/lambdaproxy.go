@@ -1,9 +1,9 @@
 // Package lambdaproxy is the Lambda proxy integration plumbing the API
 // Gateway REST API (apigateway) and HTTP API (apigatewayv2) data planes
-// share: the bounded body read, the request the event reports, the
-// resource-policy check of the function, and the synchronous invocation
-// bounded by the integration timeout (apigateway-rest.md 5;
-// apigateway-http.md 5.5, 5.6, 13.3). Each service keeps what differs: its
+// share: the execute-api host form, the bounded body read, the request the
+// event reports, the resource-policy check of the function, and the
+// synchronous invocation bounded by the integration timeout
+// (apigateway-rest.md 5; apigateway-http.md 5.5, 5.6, 13.3). Each service keeps what differs: its
 // gateway answers, its payload formats and how it maps an invocation's end
 // onto an answer.
 package lambdaproxy
@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"iter"
 	"net"
 	"net/http"
 	"strings"
@@ -94,6 +95,22 @@ func HostName(host string) string {
 		host = h
 	}
 	return strings.ToLower(strings.Trim(host, "[]"))
+}
+
+// ExecuteAPIHost is the execute-api host understudy mints for the API id,
+// which scope holds: under localhost, where AWS's is under amazonaws.com
+// (ADR 0013).
+func ExecuteAPIHost(scope aws.Scope, id string) string {
+	return id + ".execute-api." + scope.Region.String() + ".localhost"
+}
+
+// ExecuteAPIHosts are the ExecuteAPIHost of each of ids, in their order.
+func ExecuteAPIHosts(scope aws.Scope, ids iter.Seq[string]) []string {
+	var hosts []string
+	for id := range ids {
+		hosts = append(hosts, ExecuteAPIHost(scope, id))
+	}
+	return hosts
 }
 
 // InvokeFunctionAction is the action the function's resource policy must

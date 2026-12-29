@@ -32,19 +32,23 @@ const (
 	entitySizeTooLarge   = "EntitySizeTooLarge"
 )
 
+// vendedNote is what the coverage notes of the metric reads say about
+// vended metrics (cloudwatch-alarms.md 3.9).
+const vendedNote = "of the AWS/* namespaces only AWS/SNS NumberOfNotificationsFailed, and the three AWS/SQS queue counts and the oldest message age an alarm watches, hold data (see PutMetricAlarm)"
+
 // bindMetrics binds the metric data operations.
 func (s *Service) bindMetrics(b cloudwatchapi.Binder) {
 	b.PutMetricData(s.putMetricData,
 		registry.Partial{Note: "entities are not kept; with StrictEntityValidation false only an over-limit entity count is detected, answered in X-Amzn-Failure-Message, and the other entity errors are not detected; points are kept until reset, not aged out by resolution"},
 		kernel.WithCheck(checkPutMetricData))
 	b.GetMetricData(s.getMetricData,
-		registry.Partial{Note: "MetricStat queries with SampleCount, Average, Sum, Minimum or Maximum; metric math, Metrics Insights and percentiles answer 501; LabelOptions is ignored"},
+		registry.Partial{Note: "MetricStat queries with SampleCount, Average, Sum, Minimum or Maximum; metric math, Metrics Insights and percentiles answer 501; LabelOptions is ignored; " + vendedNote},
 		kernel.WithCheck(checkGetMetricData))
 	b.GetMetricStatistics(s.getMetricStatistics,
-		registry.Partial{Note: "Statistics only: ExtendedStatistics answers 501; points are kept until reset, not aged out by resolution"},
+		registry.Partial{Note: "Statistics only: ExtendedStatistics answers 501; points are kept until reset, not aged out by resolution; " + vendedNote},
 		kernel.WithCheck(checkGetMetricStatistics))
 	b.ListMetrics(s.listMetrics,
-		registry.Partial{Note: "no linked accounts: IncludeLinkedAccounts and OwningAccount select nothing more"})
+		registry.Partial{Note: "no linked accounts: IncludeLinkedAccounts and OwningAccount select nothing more; " + vendedNote})
 }
 
 // putMetricData stores each datum as one point of its series. A request
@@ -70,17 +74,7 @@ func (s *Service) putMetricData(_ context.Context, c *kernel.Call, in *cloudwatc
 			points[i] = Point{At: storedAt(at, d.d.StorageResolution), Unit: string(unit), Stats: statsOf(d.d)}
 		}
 		for i, d := range ds {
-			dims := sortedDimensions(d.d.Dimensions)
-			key := seriesKey(in.Namespace, d.d.MetricName, dims)
-			series, ok := st.Series[key]
-			if !ok {
-				series = Series{Namespace: in.Namespace, Name: d.d.MetricName, Dimensions: dims}
-			}
-			// Appending never writes an element an earlier slice header
-			// of the series can read, so a value read before stays intact.
-			series.Points = append(series.Points, points[i])
-			series.LastPut = now
-			st.Series[key] = series
+			st.addPoint(in.Namespace, d.d.MetricName, sortedDimensions(d.d.Dimensions), points[i], now)
 		}
 		return struct{}{}, nil
 	})

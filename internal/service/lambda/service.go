@@ -209,12 +209,13 @@ func lambdaAction(name string) registry.IAMAction {
 }
 
 // Switches lists the service's fidelity switches: the state transitions,
-// the asynchronous queue's, destinations' and layers' choices, the event
-// source mapping filter engine's choices, Lambda's denial body, how a
-// mapping meets a role refused the queue (iam-enforcement-surfaces.md 8.6,
-// 12.8) and the stream poller's LATEST anchor, retry delay and
-// partial-resend budget. The transitions govern the calls that create or
-// change a function or mapping and the reads that report its state.
+// the architecture image functions run as, the asynchronous queue's,
+// destinations' and layers' choices, the event source mapping filter
+// engine's choices, Lambda's denial body, how a mapping meets a role
+// refused the queue (iam-enforcement-surfaces.md 8.6, 12.8) and the stream
+// poller's LATEST anchor, retry delay and partial-resend budget. The
+// transitions govern the calls that create or change a function or mapping
+// and the reads that report its state.
 func (s *Service) Switches() []fidelity.Entry {
 	denial := authz.RecordedSwitch("lambda.denial.body", `AccessDeniedException 403, {"Message":"<grammar of 4.1>"}`, "3.2", "IAM-ENF-11",
 		authz.SessionUnreplayed, s.k.Bindings().AuthorizedOps(lambdaapi.Service()))
@@ -244,6 +245,13 @@ func (s *Service) Switches() []fidelity.Entry {
 			"lambda.GetEventSourceMapping",
 		},
 		Settles: fidelity.NoScenario{Reason: "a deliberate default (ARCHITECTURE.md 9), which a recording of AWS's transient states does not change"},
+	}.Entry(), fidelity.Switch[string]{
+		Name:    "lambda.architecture",
+		Value:   s.opts.Architecture.String(),
+		Label:   evidence.AWSDoc,
+		Ref:     "docs/ARCHITECTURE.md#143-code-and-images",
+		Ops:     []string{"lambda.CreateFunction", "lambda.UpdateFunctionCode", "lambda.Invoke"},
+		Settles: fidelity.NoScenario{Reason: "strict follows AWS; host is a deliberate leniency (ADR 0010, amendment 2026-12-29), which no recording changes"},
 	}.Entry()}
 	for _, sw := range append(asyncSwitches(), layerSwitches()...) {
 		entries = append(entries, sw.Entry())

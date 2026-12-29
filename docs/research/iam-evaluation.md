@@ -471,6 +471,7 @@ Availability, type and value type are from S-KEYS (each key's own anchor, `#cond
 | `aws:SourceIp` | IP | except through a VPC endpoint | per switch `iam.context.source-ip` (8.2) |
 | `aws:SourceVpc`, `aws:SourceVpcArn`, `aws:SourceVpce`, `aws:VpceAccount`, `aws:VpceOrgID`, `aws:VpceOrgPaths`, `aws:VpcSourceIp` | | through a VPC endpoint only | never |
 | `aws:ResourceAccount` | String | most actions | the resource owner's account |
+| `s3:ResourceAccount` | String | S3 actions | as `aws:ResourceAccount`: the bucket owner's account ([iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 9.2) |
 | `aws:ResourceOrgID`, `aws:ResourceOrgPaths` | | organization members only | never |
 | `aws:ResourceTag/<k>` | String, single | resource has tags and the action supports tag authorization | the resource's tags for operations understudy declares ABAC-capable; other operations: unsupplied (8.2) |
 | `aws:CalledVia`, `aws:CalledViaFirst`, `aws:CalledViaLast` | String list, String | a supporting service forwards the principal's credentials (FAS) | UNVERIFIED for S3 calls to KMS: neither a Deny on `s3.amazonaws.com` nor one on the key being absent matched (IAM-EVAL-34, recorded 2026-11-03), which a value other than `s3.amazonaws.com` or a key-policy propagation lag would explain; `aws:ViaAWSService` is true on that call. Secrets Manager not recorded; omitted until recorded |

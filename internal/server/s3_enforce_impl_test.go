@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sustinbebustin/understudy/admin"
 	"github.com/sustinbebustin/understudy/internal/evidence"
 	"github.com/sustinbebustin/understudy/internal/server"
 )
@@ -178,5 +179,114 @@ func TestEnforceCopyObjectSourceReadCarriesNoSSEConditionKeys(t *testing.T) {
 		return strings.Contains(text, algorithm) && strings.Contains(text, "for s3:GetObject on arn:aws:s3:::src/obj")
 	}) {
 		t.Errorf("condition-key-unsupplied advisories = %q, want one for %s on the source read", got, algorithm)
+	}
+}
+
+// s3BucketsOfTwoAccounts creates the buckets mine, owned by the user u's
+// account 000000000000, and theirs, owned by 111122223333, each holding the
+// object obj. The policy of theirs lets u read and write it, so u's own
+// policy decides a call on either (iam-evaluation.md 2.4).
+func s3BucketsOfTwoAccounts(t *testing.T, endpoint string) {
+	t.Helper()
+	put := func(s signer, path, body string) {
+		t.Helper()
+		if w := s3Call(t, s, http.MethodPut, endpoint+path, body); w.status/100 != 2 {
+			t.Fatalf("PUT %s = %d %s", path, w.status, w.body)
+		}
+	}
+	other := signer{key: "111122223333", secret: "test"}
+	put(dummy, "/mine", "")
+	put(dummy, "/mine/obj", "x")
+	put(other, "/theirs", "")
+	put(other, "/theirs/obj", "x")
+	put(other, "/theirs?policy", `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"`+userU+`"},`+
+		`"Action":["s3:GetObject","s3:PutObject"],"Resource":"arn:aws:s3:::theirs/*"}]}`)
+}
+
+// denyOutsideAccount is a statement that denies action on every bucket that
+// account does not own, by s3:ResourceAccount.
+func denyOutsideAccount(action, account string) string {
+	return `{"Effect":"Deny","Action":"` + action + `","Resource":"*","Condition":{"StringNotEquals":{"s3:ResourceAccount":"` + account + `"}}}`
+}
+
+// wantS3IdentityDeny checks that w is S3's 403 and that u's own policy
+// denied action on object. The journal tells the second: S3 answers a
+// cross-account denial with a bare "Access Denied"
+// (iam-enforcement-surfaces.md 4.2).
+func wantS3IdentityDeny(t *testing.T, c *admin.Client, what string, w wire, action, object string) {
+	t.Helper()
+	if e := parseXMLError(t, w); w.status != http.StatusForbidden || e.S3Code != "AccessDenied" {
+		t.Errorf("%s = %d %s, want 403 AccessDenied", what, w.status, w.body)
+	}
+	want := "; decided by identity-based policy for " + userU + " calling " + action + " on arn:aws:s3:::" + object
+	if got := enforcementAdvisories(t, c, "access-denied"); !slices.ContainsFunc(got, func(text string) bool { return strings.HasSuffix(text, want) }) {
+		t.Errorf("%s: access-denied advisories = %q, want one ending %q", what, got, want)
+	}
+}
+
+// s3:ResourceAccount is the bucket owner's account
+// (iam-enforcement-surfaces.md 9.2, aws-doc), so an identity policy that
+// allows a write only on the caller's own buckets allows it, for a bucket
+// without a policy.
+func TestEnforceAllowsByTheS3ResourceAccount(t *testing.T) {
+	c, endpoint, u := enforced(t, server.IAMEnforceEnforce)
+	if w := s3Call(t, dummy, http.MethodPut, endpoint+"/reports-data", ""); w.status != http.StatusOK {
+		t.Fatalf("CreateBucket = %d %s", w.status, w.body)
+	}
+	putUserPolicy(t, endpoint, `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::*-data/*",`+
+		`"Condition":{"StringEquals":{"s3:ResourceAccount":"000000000000"}}}]}`)
+	if w := s3Put(t, u, endpoint+"/reports-data/a.txt", "x", nil); w.status != http.StatusOK {
+		t.Errorf("PutObject allowed on the owner's account = %d %s, want 200", w.status, w.body)
+	}
+	if got := enforcementAdvisories(t, c, "condition-key-unsupplied"); len(got) != 0 {
+		t.Errorf("condition-key-unsupplied advisories = %q, want none", got)
+	}
+}
+
+// A policy that denies S3 outside the caller's account refuses a call on
+// another account's bucket, which that bucket's policy allows, and leaves
+// the caller's own buckets alone.
+func TestEnforceDeniesS3OutsideTheAccount(t *testing.T) {
+	c, endpoint, u := enforced(t, server.IAMEnforceEnforce)
+	s3BucketsOfTwoAccounts(t, endpoint)
+	const allowAll = `{"Effect":"Allow","Action":"*","Resource":"*"}`
+	putUserPolicy(t, endpoint, `{"Version":"2012-10-17","Statement":[`+allowAll+`]}`)
+	if w := s3Put(t, u, endpoint+"/theirs/a", "x", nil); w.status != http.StatusOK {
+		t.Fatalf("PutObject to the other account's bucket without the deny = %d %s, want 200", w.status, w.body)
+	}
+
+	putUserPolicy(t, endpoint, `{"Version":"2012-10-17","Statement":[`+allowAll+`,`+denyOutsideAccount("s3:*", "000000000000")+`]}`)
+	if w := s3Put(t, u, endpoint+"/mine/a", "x", nil); w.status != http.StatusOK {
+		t.Errorf("PutObject to the caller's bucket = %d %s, want 200", w.status, w.body)
+	}
+	if w := restGet(t, u, "s3", endpoint+"/mine?list-type=2"); w.status != http.StatusOK {
+		t.Errorf("ListObjectsV2 of the caller's bucket = %d %s, want 200", w.status, w.body)
+	}
+	wantS3IdentityDeny(t, c, "PutObject to the other account's bucket", s3Put(t, u, endpoint+"/theirs/a", "x", nil), "s3:PutObject", "theirs/a")
+	if got := enforcementAdvisories(t, c, "condition-key-unsupplied"); len(got) != 0 {
+		t.Errorf("condition-key-unsupplied advisories = %q, want none", got)
+	}
+}
+
+// CopyObject asks s3:GetObject on its source and s3:PutObject on its
+// destination, and each carries its own bucket's owner as
+// s3:ResourceAccount.
+func TestEnforceCopyObjectChecksEachBucketsS3ResourceAccount(t *testing.T) {
+	c, endpoint, u := enforced(t, server.IAMEnforceEnforce)
+	s3BucketsOfTwoAccounts(t, endpoint)
+	const mine, theirs = "000000000000", "111122223333"
+	copyFromTheirs := func(readOnlyFrom, writeOnlyTo string) wire {
+		t.Helper()
+		putUserPolicy(t, endpoint, `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"},`+
+			denyOutsideAccount("s3:GetObject", readOnlyFrom)+`,`+denyOutsideAccount("s3:PutObject", writeOnlyTo)+`]}`)
+		return s3Put(t, u, endpoint+"/mine/copy", "", map[string]string{"x-amz-copy-source": "theirs/obj"})
+	}
+	if w := copyFromTheirs(theirs, mine); w.status != http.StatusOK {
+		t.Errorf("copy with each side in its own account = %d %s, want 200", w.status, w.body)
+	}
+	wantS3IdentityDeny(t, c, "copy with reads confined to the destination's account", copyFromTheirs(mine, mine), "s3:GetObject", "theirs/obj")
+	wantS3IdentityDeny(t, c, "copy with writes confined to the source's account", copyFromTheirs(theirs, theirs), "s3:PutObject", "mine/copy")
+	if got := enforcementAdvisories(t, c, "condition-key-unsupplied"); len(got) != 0 {
+		t.Errorf("condition-key-unsupplied advisories = %q, want none", got)
 	}
 }

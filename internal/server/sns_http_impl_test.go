@@ -11,6 +11,7 @@ import (
 	"github.com/sustinbebustin/understudy/admin"
 	"github.com/sustinbebustin/understudy/internal/auth"
 	"github.com/sustinbebustin/understudy/internal/aws"
+	"github.com/sustinbebustin/understudy/internal/basedomain"
 	"github.com/sustinbebustin/understudy/internal/server"
 )
 
@@ -61,7 +62,7 @@ func refusals(t *testing.T, c *admin.Client) []refusal {
 func TestSNSHTTPLinksNeverNameTheClientsAWSHost(t *testing.T) {
 	rcv := newReceiver(t, false)
 	c, endpoint := adminServer(t, server.Config{
-		S3BaseDomains:   []string{"localhost", "amazonaws.com"},
+		S3BaseDomains:   []basedomain.Domain{{Name: "localhost", Loopback: true}, {Name: "amazonaws.com", Loopback: true}},
 		SNSHTTPDelivery: server.SNSHTTPDelivery{Allow: allowing(t, rcv.hostPort(t))},
 	})
 	port := endpoint[strings.LastIndex(endpoint, ":")+1:]

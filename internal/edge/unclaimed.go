@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -44,6 +45,25 @@ func (h *Handler) unknownOperation(svc *registry.Service, p ref.ProtocolID, name
 		e.Message = "The action " + name + " is not valid for this endpoint."
 	}
 	return e
+}
+
+// rejectUnknown is the answer to rt, a request naming no operation of its
+// service, whose id carries the name it gave: the service's own answer when
+// it has one, else its unknown operation, which is warned about. A
+// lookalike's answer names its addressing style instead, which is what the
+// client got wrong, and is not warned about here.
+func (h *Handler) rejectUnknown(ctx context.Context, x *exchange, rt toUnknown, id ref.OperationID) *awserr.Error {
+	rejected, own := h.unmatchedRoute(rt)
+	if !own {
+		rejected = h.unknownOperation(rt.svc, rt.codec.Protocol(), rt.name)
+	}
+	switch {
+	case x.lookalike != nil:
+		return x.lookalike.explain(rejected)
+	case !own:
+		h.noteUnknown(ctx, x, rt.svc.ModelSource, id)
+	}
+	return rejected
 }
 
 // unmatchedRoute is the service's own answer to rt, a request naming no
@@ -193,12 +213,45 @@ func (h *Handler) notEmulated(ctx context.Context, x *exchange, rt notEmulated) 
 			slog.String("signing_name", rt.signingName), slog.String("method", x.r.Method),
 			slog.String("path", requestPath(x.r)), slog.String("request_id", string(x.id)))
 	}
-	h.answerUnrouted(ctx, x, &awserr.Error{
+	e := &awserr.Error{
 		ID: awserr.NotImplemented(),
 		Message: "This request is signed for the AWS service " + rt.signingName + ", which understudy does not emulate. understudy emulates " +
 			h.emulated + "; run 'understudy coverage' for the operations of each. Nothing was changed.",
 		Origin: awserr.Generic{},
-	})
+	}
+	if rt.signingName == ec2SigningName {
+		h.write(ctx, x, ec2Error(string(x.id), e))
+		return
+	}
+	h.answerUnrouted(ctx, x, e)
+}
+
+// ec2SigningName is the signing name of EC2, which understudy does not
+// emulate and whose clients read ec2Error's shape.
+const ec2SigningName = "ec2"
+
+// ec2Error renders e in EC2's error shape,
+// <Response><Errors><Error><Code/><Message/></Error></Errors><RequestID/></Response>
+// (the case Ec2InvalidGreetingError of
+// third_party/smithy-protocol-tests/model.json). aws-sdk-go-v2's EC2 client,
+// which Terraform uses, reads the code and the message only there and
+// reports UnknownError for the awsQuery ErrorResponse. It writes this one
+// error; it is not a codec of the ec2Query protocol.
+func ec2Error(requestID string, e *awserr.Error) Response {
+	body, err := xml.Marshal(struct {
+		XMLName   xml.Name `xml:"Response"`
+		Code      string   `xml:"Errors>Error>Code"`
+		Message   string   `xml:"Errors>Error>Message"`
+		RequestID string   `xml:"RequestID"`
+	}{Code: e.ID.Shape.Name(), Message: e.Message, RequestID: requestID})
+	if err != nil {
+		return plainError(e.ID.Status, e.Message)
+	}
+	return Response{
+		Status: e.ID.Status,
+		Header: http.Header{"Content-Type": {"text/xml;charset=UTF-8"}},
+		Body:   bytes.NewReader(body),
+	}
 }
 
 // misscoped answers a request whose credential is scoped to a service name

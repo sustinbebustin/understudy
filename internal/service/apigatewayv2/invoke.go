@@ -159,7 +159,7 @@ func (a address) domain(owner aws.Scope) string {
 	if a.host != "" {
 		return a.host
 	}
-	return a.apiID + ".execute-api." + owner.Region.String() + ".localhost"
+	return lambdaproxy.ExecuteAPIHost(owner, a.apiID)
 }
 
 // selection is what a request selects in the state, copied out of it.

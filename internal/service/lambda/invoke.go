@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -27,6 +28,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/codestore"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/hotreload"
+	"github.com/sustinbebustin/understudy/internal/service/lambda/launcher"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/pool"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/runtimeapi"
 	"github.com/sustinbebustin/understudy/internal/store"
@@ -94,7 +96,9 @@ const invokeNote = "an alias with weighted routing always runs its primary versi
 //   - An image function runs the image its last deployment recorded: by
 //     repository digest, or by image ID for a local build without one.
 //     Resolved images are remembered until a container start fails, so a
-//     warm invocation makes no Docker round trip.
+//     warm invocation makes no Docker round trip. Under
+//     lambda.architecture: host the image resolved, not the function's
+//     Architectures, decides the architecture its environments run as.
 //   - An empty payload reaches the function as {}. A weighted alias runs
 //     its primary version. Asynchronous events keep their queue in the
 //     Execution's own cells under the shared gate, which AsyncQueue
@@ -141,6 +145,9 @@ type ExecutionOptions struct {
 	HotReload []HotReloadBinding
 	// Watch times the hot-reload watchers; zero values take the defaults.
 	Watch hotreload.Options
+	// Names are the other services whose minted names every environment
+	// has host entries for, beside the function URLs'.
+	Names []MintedNames
 }
 
 // Execution is the Lambda data plane: Invoke in its three modes, the
@@ -159,6 +166,7 @@ type Execution struct {
 	logSrc LogSource
 	settle time.Duration
 	watch  hotreload.Options
+	names  []MintedNames
 
 	envs     *environments
 	trees    *codeTrees
@@ -172,7 +180,7 @@ type Execution struct {
 	queues   *store.Partitioned[aws.Scope, asyncQueue]
 
 	imagesMu sync.Mutex
-	resolved map[imageRequest]string
+	resolved map[imageRequest]launcher.Image
 
 	// noDockerLogged logs the first invocation refused for want of a pool.
 	noDockerLogged sync.Once
@@ -213,12 +221,13 @@ func NewExecution(svc *Service, d kernel.ServiceDeps, o ExecutionOptions) (*Exec
 		logSrc:   o.Logs,
 		settle:   settle,
 		watch:    o.Watch,
+		names:    slices.Clone(o.Names),
 		envs:     newEnvironments(d.Identity, d.Kernel.Clock(), trees),
 		trees:    trees,
 		running:  newConcurrency(),
 		overlays: newOverlays(),
 		queues:   store.NewPartitioned(d.Kernel.Gate(), asyncCodec(), newAsyncQueue),
-		resolved: map[imageRequest]string{},
+		resolved: map[imageRequest]launcher.Image{},
 		ctx:      ctx,
 		stop:     stop,
 	}
@@ -690,7 +699,7 @@ type leased struct {
 // releases the slot.
 func (x *Execution) lease(ctx context.Context, r *run, fn fnVersion) (leased, *awserr.Error) {
 	t := &r.target
-	w := leaseFor{code: t.generation, incarnation: t.incarnation, role: t.role, cause: r.cause}
+	w := leaseFor{code: t.generation, incarnation: t.incarnation, names: x.mintedNames(fn.scope), role: t.role, cause: r.cause}
 	overlayDir := ""
 	switch code := t.version.Code.(type) {
 	case ZipCode:
@@ -723,6 +732,7 @@ func (x *Execution) lease(ctx context.Context, r *run, fn fnVersion) (leased, *a
 		x.envs.release(s)
 		return leased{}, errService(fmt.Sprintf("Lambda could not prepare an execution environment for %s: %v", fn.arn(), err))
 	}
+	spec.HostNames = w.names
 	started := x.k.Clock().Stopwatch()
 	env, err := x.pool.Acquire(ctx, spec)
 	if err != nil {

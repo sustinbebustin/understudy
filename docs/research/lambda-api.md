@@ -433,7 +433,7 @@ All from [runtimes-api](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-ap
 | `/runtime/init/error` | POST | Same body/header. Responses 202, 403, 500 |
 | `/runtime/restore/next`, `/runtime/restore/error` | GET,POST | SnapStart only; ignore |
 
-Streaming responses add `Lambda-Runtime-Function-Response-Mode: streaming`, chunked encoding and error trailers ([runtimes-custom](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-custom.html)); out of phase 1 scope (function URL `RESPONSE_STREAM` can be rejected or buffered).
+Streaming responses add `Lambda-Runtime-Function-Response-Mode: streaming`, chunked encoding and error trailers ([runtimes-custom](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-custom.html)). aws-lambda-go sends the error trailers but not the mode header, and names the streaming format only in its `Content-Type`, `application/vnd.awslambda.http-integration-response` (`lambda-events.md` 7.4). understudy buffers the response whole.
 
 PROBE of RIE's `/next` headers (RIE v1.37 in image): `Content-Type: application/json`, `Lambda-Runtime-Aws-Request-Id`, `Lambda-Runtime-Deadline-Ms`, `Lambda-Runtime-Invoked-Function-Arn: arn:aws:lambda:us-east-1:012345678912:function:<name>`. No `Lambda-Runtime-Trace-Id` unless the caller sends `X-Amzn-Trace-Id` ([handlers.go](https://github.com/aws/aws-lambda-runtime-interface-emulator/blob/3ccddd7d980cb7d0f12e8a44adce139b0176a2a5/internal/lambda/rie/handlers.go)). `POST /response` returns `202 {"status":"OK"}` (PROBE).
 

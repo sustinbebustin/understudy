@@ -210,7 +210,7 @@ func (s *stack) function(t *testing.T, name, runtime, handler string, files map[
 	if !ok {
 		t.Fatalf("no image for %s", runtime)
 	}
-	present, err := s.launcher.EnsureImage(t.Context(), img.Ref(), launcher.X86, nil)
+	present, err := s.launcher.EnsureImage(t.Context(), img.Ref(), launcher.X86, launcher.DeclaredOnly, nil)
 	if err != nil {
 		t.Fatalf("EnsureImage %s: %v", img.Ref(), err)
 	}

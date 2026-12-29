@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sustinbebustin/understudy/internal/aws"
+	"github.com/sustinbebustin/understudy/internal/basedomain"
 	"github.com/sustinbebustin/understudy/internal/egress"
 	"github.com/sustinbebustin/understudy/internal/fault"
 )
@@ -298,8 +299,10 @@ func (DockerFromDefault) isDockerOrigin() {}
 
 // S3 holds the S3 settings.
 type S3 struct {
-	// BaseDomains are the hosts virtual-hosted addresses end in.
-	BaseDomains []string
+	// BaseDomains are the names virtual-hosted S3 and execute-api hosts end
+	// in. One that does not resolve to loopback by itself (Loopback false)
+	// appears only with a Listen beyond loopback.
+	BaseDomains []basedomain.Domain
 	CrossRegion CrossRegion
 }
 
@@ -324,6 +327,7 @@ type Lambda struct {
 	// MaxEnvironments bounds all environments.
 	MaxEnvironments  int
 	StateTransitions StateTransitions
+	Architecture     ArchitectureMode
 	HotReload        []HotReload
 	// HotReloadRoots are the absolute directories a hot-reload binding made
 	// through an API must resolve under (lambda.hotReloadRoots); nil, when
@@ -361,6 +365,19 @@ const (
 	TransitionsFinal StateTransitions = iota
 	// TransitionsClock keeps the intermediate states on the clock.
 	TransitionsClock
+)
+
+// ArchitectureMode is the lambda.architecture switch.
+type ArchitectureMode uint8
+
+// ArchitectureMode values.
+const (
+	// ArchitectureStrict runs an image function only on an image of the
+	// architecture it declares, as AWS does.
+	ArchitectureStrict ArchitectureMode = iota
+	// ArchitectureHost also runs it on a local image built for the Docker
+	// daemon's architecture.
+	ArchitectureHost
 )
 
 // HotReload binds Dir, an absolute host path, as Function's code. A zero

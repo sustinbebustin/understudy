@@ -129,7 +129,9 @@ type Spec struct {
 	Function   Function
 	Generation uint64
 	// Image is the reference to run, as EnsureImage resolved it.
-	Image        string
+	Image string
+	// Architecture is what the container runs as: the one the function
+	// declares, or its image's own where HostToo took another.
 	Architecture Architecture
 	Code         Code
 	MemoryMB     int
@@ -140,6 +142,11 @@ type Spec struct {
 	Environment map[string]string
 	Credentials Credentials
 	LogGroup    string
+	// HostNames are the names the container's hosts file maps to the address
+	// AWS_ENDPOINT_URL names: those understudy minted endpoints under, which
+	// would otherwise resolve to the container's own loopback (ADR 0011,
+	// amendment 2026-12-29).
+	HostNames []string
 }
 
 // Slot is what differs between environments of one Spec.
@@ -295,6 +302,16 @@ func environment(s Spec, slot Slot, endpoint netip.AddrPort) []string {
 	return out
 }
 
+// extraHosts is the container's ExtraHosts: the topology's fixed entries,
+// then one entry per name at the address functions call understudy at.
+func extraHosts(names []string, addrs topology.Addresses) []string {
+	out := slices.Clone(addrs.ExtraHosts)
+	for _, name := range names {
+		out = append(out, name+":"+addrs.FunctionEndpointHost.String())
+	}
+	return out
+}
+
 // containerSpec builds the create request of ARCHITECTURE.md 14.3: Mounts
 // never Binds, memory equal to memory plus swap, PidsLimit, nofile,
 // json-file logs with rotation, every capability dropped,
@@ -308,7 +325,7 @@ func containerSpec(s Spec, slot Slot, labels map[string]string, addrs topology.A
 	}
 	memory := int64(s.MemoryMB) << 20
 	host := docker.HostConfig{
-		ExtraHosts:  slices.Clone(addrs.ExtraHosts),
+		ExtraHosts:  extraHosts(s.HostNames, addrs),
 		LogConfig:   docker.LogConfig{Type: "json-file", Config: map[string]string{"max-size": "10m", "max-file": "2"}},
 		NetworkMode: addrs.FunctionNetwork,
 		Memory:      memory,

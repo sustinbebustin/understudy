@@ -30,6 +30,31 @@ type queryFault struct {
 	RequestID string `xml:"RequestId"`
 }
 
+// ec2Fault is EC2's error body (the case Ec2InvalidGreetingError of
+// third_party/smithy-protocol-tests/model.json). aws-sdk-go-v2's EC2 client
+// reads the code and the message at these element paths alone.
+type ec2Fault struct {
+	XMLName   xml.Name `xml:"Response"`
+	Code      string   `xml:"Errors>Error>Code"`
+	Message   string   `xml:"Errors>Error>Message"`
+	RequestID string   `xml:"RequestID"`
+}
+
+// errorFields are the members both XML error shapes carry.
+type errorFields struct{ code, message, requestID string }
+
+func queryFields(body []byte) (errorFields, error) {
+	var f queryFault
+	err := xml.Unmarshal(body, &f)
+	return errorFields{f.Error.Code, f.Error.Message, f.RequestID}, err
+}
+
+func ec2Fields(body []byte) (errorFields, error) {
+	var f ec2Fault
+	err := xml.Unmarshal(body, &f)
+	return errorFields{f.Code, f.Message, f.RequestID}, err
+}
+
 // An unknown Action is answered per service, as each was recorded: SNS
 // and SES v1 in Coral's AWSFault form (sns/R11/05-sns-unknown-action.json,
 // ses/SES-24/01-v1-unknown.json; ses.md 3.1), SQS in its own namespace
@@ -150,29 +175,32 @@ func TestSESv2UnknownPathIsCoralsNotFound(t *testing.T) {
 // A request signed for a service understudy does not emulate is 501
 // NotImplemented, which no SDK retries, in the envelope of the protocol the
 // request was sent in, so the client can parse it, naming the service and
-// the emulated ones. The rule trace stays in the journal.
+// the emulated ones. One signed for ec2 is answered in EC2's error shape,
+// whatever its own. The rule trace stays in the journal.
 func TestServicesNotEmulatedAreNamedInTheRequestsProtocol(t *testing.T) {
+	form := http.Header{"Content-Type": {"application/x-www-form-urlencoded; charset=utf-8"}}
 	cases := []struct {
 		name, method, path, body, signedFor string
 		header                              http.Header
 		contentType                         string
+		// fields reads an XML error shape; nil leaves the shape unchecked.
+		fields func([]byte) (errorFields, error)
 	}{
-		{
-			"query", http.MethodPost, "/", "Action=DescribeVpcs&Version=2016-11-15", "ec2",
-			http.Header{"Content-Type": {"application/x-www-form-urlencoded; charset=utf-8"}},
-			"text/xml",
-		},
-		{"query GET", http.MethodGet, "/?Action=DescribeDBInstances&Version=2014-10-31", "", "rds", nil, "text/xml"},
+		{"ec2", http.MethodPost, "/", "Action=DescribeVpcs&Version=2016-11-15", "ec2", form, "text/xml", ec2Fields},
+		{"ec2 GET", http.MethodGet, "/?Action=DescribeVpcs&Version=2016-11-15", "", "ec2", nil, "text/xml", ec2Fields},
+		{"ec2 without Action", http.MethodGet, "/", "", "ec2", nil, "text/xml", ec2Fields},
+		{"query", http.MethodPost, "/", "Action=DescribeDBInstances&Version=2014-10-31", "rds", form, "text/xml", queryFields},
+		{"query GET", http.MethodGet, "/?Action=DescribeDBInstances&Version=2014-10-31", "", "rds", nil, "text/xml", queryFields},
 		// Services no planned item adds, so the examples stay not emulated.
 		{
 			"awsJson1_1", http.MethodPost, "/", `{}`, "firehose",
-			jsonHeader("Firehose_20150804.ListDeliveryStreams", "application/x-amz-json-1.1"), "application/x-amz-json-1.1",
+			jsonHeader("Firehose_20150804.ListDeliveryStreams", "application/x-amz-json-1.1"), "application/x-amz-json-1.1", nil,
 		},
-		{"restXml", http.MethodGet, "/2013-04-01/hostedzone", "", "route53", nil, "application/xml"},
+		{"restXml", http.MethodGet, "/2013-04-01/hostedzone", "", "route53", nil, "application/xml", nil},
 		{
 			"restJson1", http.MethodPost, "/2015-01-01/es/domain", `{"DomainName":"search"}`, "es",
 			http.Header{"Content-Type": {"application/json"}},
-			"application/json",
+			"application/json", nil,
 		},
 	}
 	for _, c := range cases {
@@ -195,6 +223,18 @@ func TestServicesNotEmulatedAreNamedInTheRequestsProtocol(t *testing.T) {
 			}
 			if strings.Contains(body, "rule ") {
 				t.Errorf("body %s carries the routing trace; it belongs in the journal", body)
+			}
+			if c.fields != nil {
+				got, err := c.fields(rec.Body.Bytes())
+				if err != nil {
+					t.Fatalf("body %s: %v", rec.Body, err)
+				}
+				if want := "This request is signed for the AWS service " + c.signedFor + ", "; got.code != "NotImplemented" || !strings.HasPrefix(got.message, want) {
+					t.Errorf("error = %s %q, want NotImplemented starting %q", got.code, got.message, want)
+				}
+				if want := rec.Header().Get("X-Amzn-Requestid"); got.requestID == "" || got.requestID != want {
+					t.Errorf("request id = %q, want the header's %q", got.requestID, want)
+				}
 			}
 			reasons := f.unclaimedReasons(t)
 			if !slices.ContainsFunc(reasons, func(r string) bool { return strings.HasPrefix(r, "rule 8: ") }) {

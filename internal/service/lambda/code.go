@@ -16,6 +16,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/blob"
 	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/docker"
+	"github.com/sustinbebustin/understudy/internal/journal"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/codestore"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/hotreload"
@@ -260,8 +261,9 @@ func awaitedImage(v *Version) (string, bool) {
 	return "", false
 }
 
-// ensureImage makes uri present for the architecture and returns the
-// image present, or why it could not.
+// ensureImage makes uri present for the architecture, as the
+// lambda.architecture switch allows, and returns the image present, or why
+// it could not.
 func (s *Service) ensureImage(ctx context.Context, uri, arch string) (launcher.Image, *imageFailure) {
 	if s.opts.Images == nil {
 		return launcher.Image{}, &imageFailure{code: string(lambdaapi.StateReasonCodeImageAccessDenied), reason: "Lambda could not make the image " + uri +
@@ -271,7 +273,7 @@ func (s *Service) ensureImage(ctx context.Context, uri, arch string) (launcher.I
 	if err != nil {
 		return launcher.Image{}, &imageFailure{code: string(lambdaapi.StateReasonCodeInvalidImage), reason: "Lambda could not make the image " + uri + " present: " + err.Error()}
 	}
-	img, err := s.opts.Images.EnsureImage(ctx, uri, a, nil)
+	img, err := s.opts.Architecture.ensureImage(ctx, s.opts.Images, uri, a)
 	if err == nil {
 		return img, nil
 	}
@@ -304,6 +306,11 @@ func (s *Service) imageReady(ctx context.Context, c *kernel.Call, ref versionRef
 				// started during the pull run the previous image and must
 				// not be reused (ARCHITECTURE.md 14.2).
 				f.Generation++
+				// A version published by the same deployment waits for the
+				// same image, so $LATEST alone speaks for both.
+				if declared := v.Config.Architecture; string(img.Architecture) != declared {
+					tx.Record(ref.scope, architectureSubstituted(ref, uri, declared, img.Architecture))
+				}
 			}
 		case creating:
 			v.Status = Failed{ReasonCode: failure.code, Reason: failure.reason}
@@ -319,6 +326,18 @@ func (s *Service) imageReady(ctx context.Context, c *kernel.Call, ref versionRef
 	if err != nil {
 		s.k.Log().LogAttrs(ctx, slog.LevelError, "recording a Lambda image outcome failed",
 			slog.String("function", versionID(ref.scope, ref.name, ref.number)), slog.String("error", err.Message))
+	}
+}
+
+// architectureSubstituted is the Advisory of a deployment of the function
+// ref names whose image uri, under lambda.architecture: host, is local for
+// effective and not for the declared architecture.
+func architectureSubstituted(ref versionRef, uri, declared string, effective launcher.Architecture) journal.Advisory {
+	return journal.Advisory{
+		Kind:     journal.AdvisoryArchitectureSubstituted,
+		Resource: launcher.Function{Name: ref.name, Account: ref.scope.Account, Region: ref.scope.Region}.ARN(),
+		Text: "the function declares " + declared + " but runs as " + string(effective) + ", because its image " + uri + " is present locally only for " +
+			string(effective) + "; AWS would run it as " + declared + " (lambda.architecture: host)",
 	}
 }
 

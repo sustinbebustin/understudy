@@ -80,9 +80,15 @@ func clockTransitions(c *execConfig) { c.svc.StateTransitions = lambda.Transitio
 
 func runExec(t *testing.T, handler pooltest.Handler, fn func(h *execHarness), opts ...execOptions) {
 	t.Helper()
+	runExecOn(t, handler, nil, fn, opts...)
+}
+
+// runExecOn is runExec on a kernel with kopts.
+func runExecOn(t *testing.T, handler pooltest.Handler, kopts []kerneltest.Option, fn func(h *execHarness), opts ...execOptions) {
+	t.Helper()
 	kerneltest.Run(t, func(k *kerneltest.K) {
 		withExec(k, handler, nil, fn, opts...)
-	}, kerneltest.Services(lambdaapi.Service(), logsapi.Service()))
+	}, append([]kerneltest.Option{kerneltest.Services(lambdaapi.Service(), logsapi.Service())}, kopts...)...)
 }
 
 // linkTo forwards the kernel's Linker to the Execution, which is built
@@ -262,8 +268,9 @@ func (h *execHarness) started() []launcher.Spec {
 	return specs
 }
 
-// fakeImages makes every image present at once, by a repository digest
-// derived from its reference, and counts the requests. The images in
+// fakeImages makes every image present at once, for whatever architecture
+// is asked for, by a repository digest derived from its reference, and
+// counts the requests. The images in
 // built are local builds instead, present by tag and by image ID only: as
 // with the launcher (ARCHITECTURE.md 14.3), repository@<image ID> is not
 // present, so asking for it pulls, which fails, and is counted.
@@ -274,7 +281,7 @@ type fakeImages struct {
 	pulls []string
 }
 
-func (f *fakeImages) EnsureImage(_ context.Context, image string, arch launcher.Architecture, _ func(docker.Progress)) (launcher.Image, error) {
+func (f *fakeImages) EnsureImage(_ context.Context, image string, arch launcher.Architecture, _ launcher.Acceptance, _ func(docker.Progress)) (launcher.Image, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.refs = append(f.refs, image)

@@ -122,6 +122,9 @@ type wiring struct {
 	// containerEdge serves the container listener: the AWS API and only
 	// health and clock from the admin prefix.
 	containerEdge *edge.Handler
+	// seen and containerSeen are the names clients addressed edge and
+	// containerEdge by.
+	seen, containerSeen edge.SeenHosts
 	// clockFrom is what set the clock serve starts with, which the banner
 	// names.
 	clockFrom clockOrigin
@@ -212,7 +215,7 @@ func wire(cfg Config, log *slog.Logger) (w *wiring, err error) {
 	if err != nil {
 		return w, err
 	}
-	if err := w.execution(cfg, account, regions, c.lambda, c.lambdaDeps, c.images); err != nil {
+	if err := w.execution(cfg, account, c); err != nil {
 		return w, err
 	}
 	link.set(w.lambda)
@@ -251,6 +254,10 @@ func wire(cfg Config, log *slog.Logger) (w *wiring, err error) {
 		Components:       components{host: w.host, local: w.local},
 		Log:              log,
 		HotReloadRoots:   cfg.HotReloadRoots,
+		ForgetHosts: func() {
+			w.seen.Forget()
+			w.containerSeen.Forget()
+		},
 
 		Drainer:       w.lambda,
 		Pollers:       w.lambda,
@@ -336,7 +343,8 @@ func (w *wiring) images() lambda.ImageSource {
 // and enforce step 8 decides each delivery call instead, so the advisory,
 // which assumes the clauses it cannot evaluate hold, is not journaled
 // beside it. CloudWatch hears how each alarm notification ended, for its
-// Action history item (cloudwatch-alarms.md 8.3).
+// Action history item (cloudwatch-alarms.md 8.3), and each failed SNS
+// delivery, for AWS/SNS NumberOfNotificationsFailed (3.9).
 func bindPolicies(a *enforce.Authorizer, box *outbox.Outbox, k *kernel.Kernel, faults *fault.Store, c *construction, delivery SNSHTTPDelivery, own *ownAddrs, built []wiredBuilt) error {
 	policies, err := policyProviders(built)
 	if err != nil {
@@ -351,7 +359,7 @@ func bindPolicies(a *enforce.Authorizer, box *outbox.Outbox, k *kernel.Kernel, f
 	}
 	o := outbox.Options{Faults: faults, Egress: out}
 	if c.cloudwatch != nil {
-		o.Alarms = c.cloudwatch
+		o.Alarms, o.Notifications = c.cloudwatch, c.cloudwatch
 	}
 	if a.Mode() == enforce.Off {
 		o.Policies = policies
@@ -552,27 +560,27 @@ func (w *wiring) containers(cfg Config, instance string, clk *clock.Clock, log *
 
 // execution builds the Lambda data plane: Invoke, the asynchronous queue,
 // function logs, hot reload, function URLs and, from Serve, the pollers.
-func (w *wiring) execution(cfg Config, account aws.AccountID, regions aws.Regions, svc *lambda.Service, d kernel.ServiceDeps, images lambda.ImageSource) error {
-	bindings, err := hotReloads(cfg.HotReload, account, regions)
+func (w *wiring) execution(cfg Config, account aws.AccountID, c *construction) error {
+	bindings, err := hotReloads(cfg.HotReload, account, c.regions)
 	if err != nil {
 		return err
 	}
-	o := lambda.ExecutionOptions{HotReload: bindings}
+	o := lambda.ExecutionOptions{HotReload: bindings, Names: c.mintedNames()}
 	if w.host.client != nil {
 		// Named even without a pool, so Invoke's error names the daemon
 		// that is missing.
 		o.Docker = w.host.endpoint.String()
 	}
 	if w.pool != nil {
-		o.Pool, o.Images, o.Code, o.Logs = w.pool, images, w.code, w.host
+		o.Pool, o.Images, o.Code, o.Logs = w.pool, c.images, w.code, w.host
 	} else if w.host.client == nil {
 		// Disabled by configuration: starting Docker would not help.
 		o.NoPool = w.host.missing()
 	}
-	if w.lambda, err = lambda.NewExecution(svc, d, o); err != nil {
+	if w.lambda, err = lambda.NewExecution(c.lambda, c.lambdaDeps, o); err != nil {
 		return unwatchable(cfg.HotReload, err)
 	}
-	w.lambda.BindFunctionURLs(d, lambda.FunctionURLOptions{Regions: regions})
+	w.lambda.BindFunctionURLs(c.lambdaDeps, lambda.FunctionURLOptions{Regions: c.regions})
 	return nil
 }
 
@@ -655,6 +663,7 @@ func (w *wiring) edges(cfg Config, k *kernel.Kernel, reg *registry.Registry, idS
 		S3Control:     S3ControlCodec(),
 		Listener:      ref.ListenerMain,
 		Served:        &edge.ServedPorts{},
+		SeenHosts:     &w.seen,
 		Timeline:      &edge.ClockTimeline{},
 		Admin:         ui.Mount(page, w.admin),
 		Unclaimed:     ref.AWSJSON10,
@@ -672,6 +681,7 @@ func (w *wiring) edges(cfg Config, k *kernel.Kernel, reg *registry.Registry, idS
 		return err
 	}
 	o.Listener, o.Admin, o.Hosts = ref.ListenerContainer, w.admin.Container(), edge.LocalHosts{}
+	o.SeenHosts = &w.containerSeen
 	w.containerEdge, err = edge.New(o)
 	return err
 }
@@ -866,7 +876,8 @@ type wiredService struct {
 func wiredServices() []wiredService {
 	return []wiredService{
 		{sqsapi.Service(), func(d kernel.ServiceDeps, c *construction) serveradmin.Service {
-			return sqs.New(d, sqs.Options{DeletedRecently: c.switches.SQSDeletedRecently})
+			c.sqs = sqs.New(d, sqs.Options{DeletedRecently: c.switches.SQSDeletedRecently})
+			return c.sqs
 		}},
 		{snsapi.Service(), func(d kernel.ServiceDeps, c *construction) serveradmin.Service {
 			c.sns = sns.New(d, sns.Options{TLSPort: c.tlsPort, AWSName: egress.IsAWSName})
@@ -886,7 +897,10 @@ func wiredServices() []wiredService {
 			return dynamodb.NewStreams(d, c.dynamodb)
 		}},
 		{lambdaapi.Service(), func(d kernel.ServiceDeps, c *construction) serveradmin.Service {
-			c.lambda, c.lambdaDeps = lambda.New(d, lambda.Options{StateTransitions: c.switches.LambdaTransitions, Images: c.images, HotReloadRoots: c.hotReloadRoots}), d
+			c.lambda, c.lambdaDeps = lambda.New(d, lambda.Options{
+				StateTransitions: c.switches.LambdaTransitions, Architecture: c.switches.LambdaArchitecture,
+				Images: c.images, HotReloadRoots: c.hotReloadRoots,
+			}), d
 			return c.lambda
 		}},
 		// After Lambda's row: a Lambda proxy integration reads the function
@@ -926,8 +940,10 @@ func wiredServices() []wiredService {
 		{eventbridgeapi.Service(), func(d kernel.ServiceDeps, _ *construction) serveradmin.Service {
 			return events.New(d, events.Options{})
 		}},
+		// After SQS's row: an alarm evaluation samples the queues of the
+		// SQS service built above (cloudwatch-alarms.md 3.9).
 		{cloudwatchapi.Service(), func(d kernel.ServiceDeps, c *construction) serveradmin.Service {
-			c.cloudwatch = cloudwatch.New(d, cloudwatch.Options{})
+			c.cloudwatch = cloudwatch.New(d, cloudwatch.Options{Queues: queueSampler{svc: c.sqs}})
 			return c.cloudwatch
 		}},
 		{sfnapi.Service(), func(d kernel.ServiceDeps, _ *construction) serveradmin.Service {
@@ -996,6 +1012,8 @@ type construction struct {
 	// policy they do not evaluate.
 	apigatewayEnforce apigateway.EnforceMode
 
+	// sqs answers the queue metrics CloudWatch's alarm evaluations sample.
+	sqs        *sqs.Service
 	s3         *s3.Service
 	dynamodb   *dynamodb.Service
 	sns        *sns.Service
@@ -1008,7 +1026,8 @@ type construction struct {
 	// ses is the store SES v2's view shares.
 	ses *ses.Service
 	// cloudwatch hears how each alarm notification the outbox delivers
-	// ended, for its Action history item.
+	// ended, for its Action history item, and each SNS delivery that
+	// failed, for the topic's metric.
 	cloudwatch *cloudwatch.Service
 	// apigatewayv2 and apigateway own the execute-api API ids the edge
 	// resolves (ADR 0019).
@@ -1030,6 +1049,20 @@ func (c *construction) executeAPIFronts() []edge.ExecuteAPIService {
 	return fronts
 }
 
+// mintedNames are the services besides Lambda that mint names function
+// containers get host entries for (ADR 0011, amendment 2026-12-29); a
+// service the table did not build is left out.
+func (c *construction) mintedNames() []lambda.MintedNames {
+	var names []lambda.MintedNames
+	if c.apigatewayv2 != nil {
+		names = append(names, c.apigatewayv2)
+	}
+	if c.apigateway != nil {
+		names = append(names, c.apigateway)
+	}
+	return names
+}
+
 // build constructs every row of the wiring table in order. A table whose
 // rows leave a service wire hands on by type unbuilt is an
 // *UnbuiltServiceError.
@@ -1044,6 +1077,7 @@ func (c *construction) build(deps func(*registry.Service) kernel.ServiceDeps) ([
 		unbuilt bool
 		id      ref.ServiceID
 	}{
+		{c.sqs == nil, sqsapi.Service().ID},
 		{c.s3 == nil, s3api.Service().ID},
 		{c.dynamodb == nil, dynamodbapi.Service().ID},
 		{c.sns == nil, snsapi.Service().ID},
@@ -1061,9 +1095,9 @@ func (c *construction) build(deps func(*registry.Service) kernel.ServiceDeps) ([
 	return built, nil
 }
 
-// UnbuiltServiceError names services that the front door, an admin hook or
-// the Lambda execution layer takes by type and no row of the wiring table
-// built. It is a bug in wire.go; nothing is served.
+// UnbuiltServiceError names services that the front door, an admin hook,
+// the Lambda execution layer or another service takes by type and no row of
+// the wiring table built. It is a bug in wire.go; nothing is served.
 type UnbuiltServiceError struct{ Services []ref.ServiceID }
 
 func (e *UnbuiltServiceError) Error() string {
@@ -1071,7 +1105,7 @@ func (e *UnbuiltServiceError) Error() string {
 	for i, s := range e.Services {
 		names[i] = string(s)
 	}
-	return "server: the services " + strings.Join(names, ", ") + " are not built, but the front door, the admin hooks or the Lambda execution layer need them; " +
+	return "server: the services " + strings.Join(names, ", ") + " are not built, but the front door, the admin hooks, the Lambda execution layer or other services need them; " +
 		"this is a bug in understudy's wiring: keep each one's row in wiredServices in wire.go, recording the service in its construction field"
 }
 

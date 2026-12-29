@@ -1,12 +1,13 @@
 // Package furl serves Lambda function URLs using the payload format version
 // 2.0 (lambda-events.md 7): it resolves the URL a request names (Resolve),
 // builds the request event (Event), infers the HTTP response from the
-// function's output (Infer), applies a URL's CORS configuration (CORS) and
-// words the answers Lambda's front end gives itself (BadGateway,
-// UnknownURL, Forbidden, Denied). Event and Infer fill in a function URL's
-// context around the payload format 2.0 builders of internal/httpevent,
-// which API Gateway HTTP APIs share. It is pure: the lambda package finds
-// the URL configuration, authorizes the request and runs the function.
+// function's output (Infer, and InferStreamed for a RESPONSE_STREAM URL),
+// applies a URL's CORS configuration (CORS) and words the answers Lambda's
+// front end gives itself (BadGateway, UnknownURL, Forbidden, Denied).
+// Event and Infer fill in a function URL's context around the payload
+// format 2.0 builders of internal/httpevent, which API Gateway HTTP APIs
+// share. It is pure: the lambda package finds the URL configuration,
+// authorizes the request and runs the function.
 //
 // Decisions the research leaves open:
 //
@@ -41,6 +42,14 @@
 //     httpevent's rules, listed in its package doc. A malformed output is
 //     answered with 502; the length sent is the body's, as AWS's front end
 //     frames its own response.
+//   - A RESPONSE_STREAM URL answers the HTTP integration streaming format
+//     buffered whole. Its prelude is held to the buffered structured
+//     response's rules, so without a Content-Type the answer is
+//     application/json (inferred) and without a statusCode it is a 502
+//     (AWS's answer is unrecorded). A streamed body with no prelude is
+//     read as a buffered response, so it is a 502 unless it is JSON; a
+//     BUFFERED URL finds the format malformed, also a 502. AWS's answers
+//     to both are unrecorded (lambda-events.md 7.4).
 //   - A CORS preflight is answered with 200; configured CORS headers
 //     replace any the function set, and a request without Origin gets
 //     none. The preflight is answered before the auth type applies, since

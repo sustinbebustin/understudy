@@ -64,6 +64,20 @@ _Avoid_: playback, parity test
 A behavior where a recording shows AWS doing otherwise and understudy keeps its own, on purpose or for now. It is a fidelity switch, labelled by the evidence for understudy's value and never aws-recorded, whose reason opens "AWS contradicts it:", or a coverage note citing the recording.
 _Avoid_: known bug, contradicted switch (contradicted is the coverage page's verdict on a replayed step)
 
+**Vended metric**:
+A metric an AWS service publishes about itself under an `AWS/*` namespace, with no client putting it. understudy publishes one only from what it holds or did: a sample of its state, or a count of events it carried out; never an invented value.
+_Avoid_: service metric, built-in metric, synthetic metric
+
+### Addressing
+
+**Base domain**:
+A name that virtual-hosted S3 addresses and `execute-api` hosts end in. A base domain is configured, never guessed from a request's Host.
+_Avoid_: host suffix, endpoint domain, S3 domain
+
+**Minted name**:
+A host name under `localhost` that understudy makes for an endpoint it creates: a function URL's or an API's. A function container has a host entry for each one of its account and Region.
+_Avoid_: generated host, alias, virtual host (a bucket's name in front of a base domain is not minted)
+
 ### Causality
 
 **Journal**:

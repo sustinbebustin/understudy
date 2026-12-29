@@ -68,6 +68,33 @@ func alarmSwitches() []fidelity.Entry {
 			Settles: unreplayed("CWA-01 recorded the 60 and 300 second ranges; other periods are unrecorded"),
 		},
 		{
+			// AWS documents the metrics, their unit and dimension; it
+			// publishes SQS's every minute for every active queue, where
+			// understudy samples a queue as an alarm on it is evaluated.
+			// What counts as a failed notification is the next switch's.
+			Name: "cloudwatch.alarm.vended-metrics", Value: "sqs-queue-counts-and-oldest-message-age-sampled-by-evaluations,sns-failed-notifications-counted",
+			Label: evidence.AWSDoc, Ref: alarmResearch + "#39-vended-metrics",
+			Ops:     append(alarmEvaluationOps(), "cloudwatch.GetMetricData", "cloudwatch.GetMetricStatistics", "cloudwatch.ListMetrics"),
+			Settles: fidelity.NoScenario{Reason: "unrecorded: no recording holds AWS/SQS metric data"},
+		},
+		{
+			// Recorded for a refused SQS delivery (IAM-ENF-18) and for HTTP
+			// attempts (SNSH-05); once for a function is documented only.
+			Name: "cloudwatch.alarm.failed-notifications", Value: "every-attempt-over-http,once-elsewhere",
+			Label: evidence.AWSDoc, Ref: alarmResearch + "#39-vended-metrics", Record: "IAM-ENF-18, SNSH-05",
+			Ops:     append(alarmEvaluationOps(), "cloudwatch.GetMetricData", "cloudwatch.GetMetricStatistics", "cloudwatch.ListMetrics"),
+			Settles: fidelity.NoScenario{Reason: "IAM-ENF-18 recorded an SQS endpoint and SNSH-05 HTTP ones (testdata/parity), and no recording holds a Lambda endpoint's count; not replayed: the counts are of deliveries between services, which the replay cannot send"},
+		},
+		{
+			// What AWS's pages leave open about the age: its value with no
+			// message to report, whether a message move task restarts it,
+			// and whether receives before a redrive count (sqs.md 9.4).
+			Name: "cloudwatch.alarm.oldest-message-age", Value: "zero-when-none,restarts-at-move-task,receives-of-its-queue",
+			Label: evidence.Inferred, Ref: alarmResearch + "#39-vended-metrics",
+			Ops:     append(alarmEvaluationOps(), "cloudwatch.GetMetricData", "cloudwatch.GetMetricStatistics"),
+			Settles: fidelity.NoScenario{Reason: "unrecorded: no recording holds AWS/SQS metric data"},
+		},
+		{
 			Name: "cloudwatch.alarm.unaged-breach", Value: "alarm-if-aged-in-range-else-retain",
 			Label: evidence.AWSRecorded, Ref: alarmResearch + "#35-missing-data-the-algorithm", Record: "CWA-04", Ops: alarmEvaluationOps(),
 			Settles: unreplayed("CWA-04 recorded"),

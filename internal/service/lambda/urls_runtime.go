@@ -25,14 +25,18 @@ import (
 	"github.com/sustinbebustin/understudy/internal/store"
 )
 
-const urlNote = "BUFFERED only: a RESPONSE_STREAM URL answers buffered; AWS_IAM requires a SigV4 signature, verified under sigv4 verify, and no identity or resource policy is evaluated for it under any iam.enforce mode"
+// streamingNote is what the coverage notes of function URLs say about the
+// parts of the streaming format no recording covers (lambda-events.md 7.4).
+const streamingNote = "a prelude without a Content-Type answers application/json (inferred); a prelude without a statusCode, the format on a BUFFERED URL, and a streamed body with no prelude that is not JSON answer 502 (AWS's answers are unrecorded)"
+
+const urlNote = "every response is buffered whole and never streamed; a RESPONSE_STREAM URL answers the HTTP integration streaming format (a JSON prelude, eight NUL bytes, the body); " + streamingNote + "; a response is capped at 6,291,556 bytes in either InvokeMode, where AWS streams up to 200 MB; AWS_IAM requires a SigV4 signature, verified under sigv4 verify, and no identity or resource policy is evaluated for it under any iam.enforce mode"
 
 // functionURL is the URL a function URL configuration answers on:
 // http://<url-id>.lambda-url.<region>.localhost:<port>/, on the port the
 // client addressed (ARCHITECTURE.md 14.7). The edge routes the host form
 // to InvokeFunctionUrl, which BindFunctionURLs binds.
 func functionURL(e kernel.Endpoint, scope aws.Scope, id string) string {
-	host := id + ".lambda-url." + scope.Region.String() + ".localhost"
+	host := furl.Host(id, scope.Region.String())
 	if _, port, err := net.SplitHostPort(e.Host); err == nil && port != "" {
 		host = net.JoinHostPort(host, port)
 	}
@@ -81,7 +85,9 @@ type urlServer struct {
 type served struct {
 	ref      functionRef
 	authType lambdaapi.FunctionUrlAuthType
-	cors     *furl.CORS
+	// invokeMode is as stored: empty means BUFFERED.
+	invokeMode lambdaapi.InvokeMode
+	cors       *furl.CORS
 	// policy is the stored resource policy document of ref's qualifier;
 	// empty when there is none. authorize parses it, so a corrupt one is
 	// reported rather than read as no policy.
@@ -186,7 +192,11 @@ func (u *urlServer) invoke(ctx context.Context, c *kernel.Call, r *http.Request,
 	if !ok {
 		return furl.BadGateway(), nil
 	}
-	resp, ierr := furl.Infer(success.Payload)
+	infer := furl.Infer
+	if s.invokeMode == lambdaapi.InvokeModeResponseStream {
+		infer = furl.InferStreamed
+	}
+	resp, ierr := infer(success.Payload)
 	if ierr != nil {
 		u.x.k.Log().LogAttrs(ctx, slog.LevelWarn, "function URL answered 502: the function's response is malformed",
 			slog.String("function", s.ref.qualifiedARN()), slog.String("problem", ierr.Error()))
@@ -371,9 +381,10 @@ func (st *State) urlByID(scope aws.Scope, id string) urlLookup {
 				continue
 			}
 			s := served{
-				ref:      functionRef{scope: scope, name: name, qualifier: qualifier},
-				authType: lambdaapi.FunctionUrlAuthType(u.AuthType),
-				cors:     u.Cors.forURL(),
+				ref:        functionRef{scope: scope, name: name, qualifier: qualifier},
+				authType:   lambdaapi.FunctionUrlAuthType(u.AuthType),
+				invokeMode: lambdaapi.InvokeMode(u.InvokeMode),
+				cors:       u.Cors.forURL(),
 			}
 			if p, ok := f.Policies[qualifier]; ok {
 				s.policy = p.document()

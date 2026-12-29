@@ -15,9 +15,10 @@ import (
 // when it has one, else of the first unit by name
 // (cloudwatch.alarm.mixed-units), bucketed as GetMetricData buckets them
 // from the window's start (cloudwatch-alarms.md 12.3); a bin with no point,
-// or whose statistic has no value, is Missing. No vended AWS/* metric is
-// invented: a namespace nothing was put to reads only Missing bins
-// (cloudwatch-alarms.md 12.7).
+// or whose statistic has no value, is Missing. The points of a vended metric
+// are the samples evaluations stored (sampleFor) or the failures counted
+// (Service.NotificationFailed); one understudy does not vend has none and
+// reads only Missing bins (cloudwatch-alarms.md 12.7).
 func alarmBins(st *State, in *cloudwatchapi.PutMetricAlarmInput, cfg alarm.Config, at clock.Instant) []alarm.Bin {
 	start, end := cfg.Window(at.Wire())
 	period := time.Duration(cfg.Period) * time.Second

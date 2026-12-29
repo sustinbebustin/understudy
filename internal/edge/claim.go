@@ -443,7 +443,7 @@ func (c *claimer) isExecuteAPIHost() bool {
 	}
 	rest := m[1]
 	for _, base := range c.h.opts.S3BaseDomains {
-		domain := strings.TrimPrefix(base, "s3.")
+		domain := strings.TrimPrefix(base.Name, "s3.")
 		if rest == domain {
 			return true
 		}
@@ -859,11 +859,11 @@ func (c *claimer) virtualHostBucket() (string, bool) {
 		}
 	}
 	for _, base := range c.h.opts.S3BaseDomains {
-		regional, ok := c.regionalBase(base)
+		regional, ok := c.regionalBase(base.Name)
 		if ok && c.host == regional {
 			return "", false
 		}
-		consider(base)
+		consider(base.Name)
 		if ok {
 			consider(regional)
 		}

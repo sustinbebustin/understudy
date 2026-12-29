@@ -15,6 +15,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/auth"
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awserr"
+	"github.com/sustinbebustin/understudy/internal/basedomain"
 	"github.com/sustinbebustin/understudy/internal/edge"
 	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
 	"github.com/sustinbebustin/understudy/internal/protocol/restxml"
@@ -180,7 +181,7 @@ func edgeExchangeAs(k *kerneltest.K) func(account, method, host, target, body st
 	front, err := edge.New(edge.Options{
 		Kernel: k.Kernel, Registry: k.Kernel.Registry(), Identity: k.Identity, Regions: aws.KnownRegions(),
 		Codecs:       map[ref.ProtocolID]edge.Codec{ref.RESTXML: xmlCodec{c: restxml.Codec{Dialect: s3Dialect}}},
-		BucketExists: svc.BucketExists, S3BaseDomains: []string{"localhost"},
+		BucketExists: svc.BucketExists, S3BaseDomains: []basedomain.Domain{{Name: "localhost", Loopback: true}},
 		S3Control: xmlCodec{c: restxml.Codec{Dialect: func(ref.ServiceID) restxml.Dialect {
 			return restxml.S3ControlDialect(s3api.IdentityInvalidArgument())
 		}}},

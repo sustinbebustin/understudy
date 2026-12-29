@@ -57,7 +57,13 @@ func (a Address) Domain(region string) string {
 	if a.Host != "" {
 		return a.Host
 	}
-	return a.ID + ".lambda-url." + region + ".localhost"
+	return Host(a.ID, region)
+}
+
+// Host is the host name of the function URL with id in region, under
+// localhost.
+func Host(id, region string) string {
+	return id + ".lambda-url." + region + ".localhost"
 }
 
 // validID reports a url id's form: letters and digits only.

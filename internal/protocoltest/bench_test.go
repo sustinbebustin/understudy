@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sustinbebustin/understudy/internal/awserr"
+	"github.com/sustinbebustin/understudy/internal/basedomain"
 	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/edge"
 	"github.com/sustinbebustin/understudy/internal/ids"
@@ -62,12 +63,12 @@ func corpusServices() []corpusService {
 
 // s3BaseDomains are the endpoints the S3 slice's cases address buckets
 // under, virtual-hosted (smithy-protocol-tests.md 7.1).
-var s3BaseDomains = []string{
-	"localhost",
-	"s3.us-west-2.amazonaws.com",
-	"s3.dualstack.us-west-2.amazonaws.com",
-	"s3-accelerate.amazonaws.com",
-	"s3-accelerate.dualstack.amazonaws.com",
+var s3BaseDomains = []basedomain.Domain{
+	{Name: "localhost", Loopback: true},
+	{Name: "s3.us-west-2.amazonaws.com"},
+	{Name: "s3.dualstack.us-west-2.amazonaws.com"},
+	{Name: "s3-accelerate.amazonaws.com"},
+	{Name: "s3-accelerate.dualstack.amazonaws.com"},
 }
 
 // bench is one synthetic service served the way the emulator serves a real

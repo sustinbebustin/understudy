@@ -17,7 +17,7 @@ import (
 const maxURLConfigsPage = 50
 
 func (s *Service) bindURLConfigs(b lambdaapi.Binder) {
-	const note = "the URL is served (see InvokeFunctionUrl); InvokeMode RESPONSE_STREAM answers buffered and CORS is applied as stored"
+	const note = "the URL is served (see InvokeFunctionUrl); InvokeMode RESPONSE_STREAM reads the HTTP integration streaming format but answers buffered whole, capped at 6,291,556 bytes where AWS streams up to 200 MB; " + streamingNote + "; CORS is applied as stored"
 	b.CreateFunctionUrlConfig(s.createFunctionURLConfig, partial(note))
 	b.GetFunctionUrlConfig(s.getFunctionURLConfig, full())
 	b.UpdateFunctionUrlConfig(s.updateFunctionURLConfig, partial(note))

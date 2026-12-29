@@ -20,7 +20,8 @@
 //     settings (accounts, regions, s3, lambda, sqs, ses, iam, dynamodb,
 //     journal, faults) are file sections only. The fidelity switches are
 //     keyed by their switch names (s3.crossRegion,
-//     lambda.stateTransitions, sqs.queueDeletedRecently, iam.assumeRole).
+//     lambda.stateTransitions, lambda.architecture,
+//     sqs.queueDeletedRecently, iam.assumeRole).
 //   - sns.httpDelivery.allow is a JSON array of strings in the file and
 //     comma-separated text in its flag and variable, entries untrimmed,
 //     and an empty flag is the empty list. It is parsed at load by
@@ -78,9 +79,11 @@
 //   - Hot-reload mappings parse their account and region at load, the region
 //     against AWS's table plus the configured extra regions; zero values are
 //     000000000000 and us-east-1.
-//   - S3 base domains in the file are added to localhost and s3.localhost and
-//     must resolve to loopback by themselves: localhost, names under it, or
-//     localhost.localstack.cloud for LocalStack migrations.
+//   - S3 base domains in the file are added to localhost and s3.localhost.
+//     Under a loopback main listener each must resolve to loopback by
+//     itself: localhost, names under it, or localhost.localstack.cloud for
+//     LocalStack migrations. Under one beyond loopback any DNS name does,
+//     and no name is ever looked up (ADR 0013, amendment 2026-12-29).
 //   - Journal.MaxBytes is the byte budget that bounds the events kept and
 //     with them the call bodies recorded.
 //   - Running takes no start time: neither the server nor the clock can start

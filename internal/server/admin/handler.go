@@ -84,6 +84,10 @@ type Options struct {
 	ModelPin string
 	// Uptime reports how long the server has run.
 	Uptime func() time.Duration
+	// ForgetHosts empties the names each listener has been addressed by
+	// (edge.SeenHosts), which a reset of everything and a snapshot load
+	// call; nil when no listener remembers any.
+	ForgetHosts func()
 
 	// HotReloadRoots are the directories a hot-reload call's directory must
 	// resolve under (lambda.hotReloadRoots); empty confines nothing.
@@ -179,6 +183,9 @@ func New(o Options) (*Handler, error) {
 	log := o.Log
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
+	}
+	if o.ForgetHosts == nil {
+		o.ForgetHosts = func() {}
 	}
 	return &Handler{o: o, log: log}, nil
 }

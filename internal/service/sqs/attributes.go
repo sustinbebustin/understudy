@@ -495,21 +495,11 @@ func checkRedrive(st *State, scope aws.Scope, source *Queue, policy string) *aws
 func report(q *Queue, arn aws.ARN, now clock.Instant) map[sqsapi.QueueAttributeName]string {
 	a := q.Attributes
 	itoa := func(n int32) string { return strconv.FormatInt(int64(n), 10) }
-	var available, inFlight, delayed int
-	for _, m := range q.Messages.all() {
-		switch {
-		case m.visible(now):
-			available++
-		case m.Receives != nil:
-			inFlight++
-		default:
-			delayed++
-		}
-	}
+	counts := q.counts(now)
 	out := map[sqsapi.QueueAttributeName]string{
-		sqsapi.QueueAttributeNameApproximateNumberOfMessages:           strconv.Itoa(available),
-		sqsapi.QueueAttributeNameApproximateNumberOfMessagesNotVisible: strconv.Itoa(inFlight),
-		sqsapi.QueueAttributeNameApproximateNumberOfMessagesDelayed:    strconv.Itoa(delayed),
+		sqsapi.QueueAttributeNameApproximateNumberOfMessages:           strconv.Itoa(counts.Visible),
+		sqsapi.QueueAttributeNameApproximateNumberOfMessagesNotVisible: strconv.Itoa(counts.NotVisible),
+		sqsapi.QueueAttributeNameApproximateNumberOfMessagesDelayed:    strconv.Itoa(counts.Delayed),
 		sqsapi.QueueAttributeNameCreatedTimestamp:                      strconv.FormatInt(q.Created.Wire().Unix(), 10),
 		sqsapi.QueueAttributeNameLastModifiedTimestamp:                 strconv.FormatInt(q.Modified.Wire().Unix(), 10),
 		sqsapi.QueueAttributeNameQueueArn:                              arn.String(),

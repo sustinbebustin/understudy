@@ -96,6 +96,11 @@ func BuildContext(in ContextInput) *policydoc.Context {
 	if strings.EqualFold(in.Action.Prefix, "kms") {
 		kmsKeys(c, in)
 	}
+	if strings.EqualFold(in.Action.Prefix, "s3") {
+		// AWS documents s3:ResourceAccount as the bucket owner's account
+		// (iam-enforcement-surfaces.md 9.2, aws-doc).
+		setResourceAccount(c, "s3:ResourceAccount", in.Resource)
+	}
 	if !slices.ContainsFunc(slices.Collect(maps.Keys(in.Keys)), func(k string) bool { return strings.EqualFold(k, "aws:TagKeys") }) {
 		// AWS sends the tag keys with every request that tags, and a binding
 		// that knows them supplies aws:TagKeys (8.1).
@@ -206,13 +211,19 @@ func requestKeys(c *policydoc.Context, in ContextInput) {
 	if in.Referer != "" {
 		c.Set("aws:referer", in.Referer)
 	}
-	if owner := ownerOf(in.Resource); owner.IsZero() {
-		c.Unsupplied("aws:ResourceAccount")
-	} else {
-		c.Set("aws:ResourceAccount", owner.String())
-	}
+	setResourceAccount(c, "aws:ResourceAccount", in.Resource)
 	c.Unsupplied("aws:SourceIp")
 	c.UnsuppliedFamily("aws:ResourceTag/")
+}
+
+// setResourceAccount sets key to the account that owns r, Unsupplied when
+// the owner is not known.
+func setResourceAccount(c *policydoc.Context, key string, r Resource) {
+	if owner := ownerOf(r); owner.IsZero() {
+		c.Unsupplied(key)
+	} else {
+		c.Set(key, owner.String())
+	}
 }
 
 // viaKeys sets the keys of how the call reached its service (8.1, S-KEYS

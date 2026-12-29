@@ -47,6 +47,9 @@ func specFieldChanges(t *testing.T) map[string]func(*launcher.Spec) {
 		"Credentials.SecretAccessKey":     func(s *launcher.Spec) { s.Credentials.SecretAccessKey = "other" },
 		"Credentials.SessionToken":        func(s *launcher.Spec) { s.Credentials.SessionToken = "other" },
 		"LogGroup":                        func(s *launcher.Spec) { s.LogGroup = "/aws/lambda/other" },
+		"HostNames": func(s *launcher.Spec) {
+			s.HostNames = []string{"abc123.lambda-url.us-east-1.localhost"}
+		},
 	}
 }
 

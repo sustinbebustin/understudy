@@ -13,6 +13,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/awserr"
 	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/kernel"
+	"github.com/sustinbebustin/understudy/internal/lambdaproxy"
 	"github.com/sustinbebustin/understudy/internal/store"
 )
 
@@ -339,11 +340,19 @@ func apiEndpoint(e kernel.Endpoint, scope aws.Scope, id string) string {
 	if scheme == "" {
 		scheme = "http"
 	}
-	host := id + ".execute-api." + scope.Region.String() + ".localhost"
+	host := lambdaproxy.ExecuteAPIHost(scope, id)
 	if _, port, err := net.SplitHostPort(e.Host); err == nil && port != "" {
 		host = net.JoinHostPort(host, port)
 	}
 	return scheme + "://" + host
+}
+
+// MintedNames returns the execute-api hosts of scope's APIs, in no order,
+// for the host entries of Lambda's function containers (ADR 0011).
+func (s *Service) MintedNames(scope aws.Scope) []string {
+	return store.View(s.cells, scope, func(st *State) []string {
+		return lambdaproxy.ExecuteAPIHosts(scope, maps.Keys(st.APIs))
+	})
 }
 
 // corsIn is a request's CORS configuration as stored: a copy, nil lists

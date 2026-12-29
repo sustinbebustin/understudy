@@ -13,6 +13,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/ids"
 	"github.com/sustinbebustin/understudy/internal/kernel"
+	"github.com/sustinbebustin/understudy/internal/lambdaproxy"
 	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/registry"
 	"github.com/sustinbebustin/understudy/internal/store"
@@ -330,6 +331,14 @@ func (s *Service) Scopes() []aws.Scope { return s.cells.Keys(store.ScopeKeys()) 
 func (s *Service) OwnsExecuteAPI(id string) bool {
 	_, ok := s.index.lookup(id)
 	return ok
+}
+
+// MintedNames returns the execute-api hosts of scope's REST APIs, in no
+// order, for the host entries of Lambda's function containers (ADR 0011).
+func (s *Service) MintedNames(scope aws.Scope) []string {
+	return store.View(s.cells, scope, func(st *State) []string {
+		return lambdaproxy.ExecuteAPIHosts(scope, maps.Keys(st.APIs))
+	})
 }
 
 // reindex rebuilds the API id index from the cells' sections, without

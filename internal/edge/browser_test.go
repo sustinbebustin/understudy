@@ -56,7 +56,7 @@ func TestLocalHostsAnswersLocalNames(t *testing.T) {
 func TestLocalHostsAnswersTheS3BaseDomains(t *testing.T) {
 	h, err := edge.New(edge.Options{
 		Kernel: kernelOf(t), Registry: mustRegistry(t), Admin: &recorder{},
-		S3BaseDomains: []string{"localhost.localstack.cloud"},
+		S3BaseDomains: baseDomains([]string{"localhost.localstack.cloud"}, nil),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -180,7 +180,7 @@ func TestAWSAPIsRefuseQueryGETsFromPagesWithoutFetchMetadata(t *testing.T) {
 	} {
 		f := newFrontWith(t, nil, func(o *edge.Options) {
 			o.Codecs = server.Codecs()
-			o.S3BaseDomains = []string{"localhost.localstack.cloud"}
+			o.S3BaseDomains = baseDomains([]string{"localhost.localstack.cloud"}, nil)
 		})
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "http://localhost.localstack.cloud:4566/?Action=CreateQueue&QueueName=q&Version=2012-11-05", nil)
 		region, err := aws.KnownRegions().Parse("us-east-1")

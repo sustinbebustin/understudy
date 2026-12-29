@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sustinbebustin/understudy/internal/api/apigatewayapi"
+	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awserr"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/ref"
@@ -94,6 +95,47 @@ func TestCoverageMarks(t *testing.T) {
 			if err == nil || err.ID.Status != http.StatusNotImplemented {
 				t.Errorf("%s = %v, want 501", name, err)
 			}
+		}
+	})
+}
+
+// The service's minted names are the execute-api hosts of a scope's REST
+// APIs, gone with the API, and never another account's or region's
+// (ADR 0011, amendment 2026-12-29).
+func TestMintedNamesAreTheHostsOfTheScopesAPIs(t *testing.T) {
+	run(t, func(h *harness) {
+		first, _ := h.api("first")
+		second, _ := h.api("second")
+		here := h.Scope
+		account, err := aws.ParseAccountID("111111111111")
+		if err != nil {
+			t.Fatal(err)
+		}
+		region, err := aws.KnownRegions().Parse("eu-west-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Scope.Account = account
+		h.api("another account's")
+		h.Scope = here
+		h.Scope.Region = region
+		there := h.Scope
+		abroad, _ := h.api("another region's")
+		h.Scope = here
+
+		want := []string{first + ".execute-api.us-east-1.localhost", second + ".execute-api.us-east-1.localhost"}
+		slices.Sort(want)
+		if got := slices.Sorted(slices.Values(h.svc.MintedNames(here))); !slices.Equal(got, want) {
+			t.Errorf("MintedNames = %v, want %v", got, want)
+		}
+		if got, want := h.svc.MintedNames(there), []string{abroad + ".execute-api.eu-west-1.localhost"}; !slices.Equal(got, want) {
+			t.Errorf("MintedNames in eu-west-1 = %v, want %v", got, want)
+		}
+		for _, id := range []string{first, second} {
+			must(h, apigatewayapi.OpDeleteRestApi, &apigatewayapi.DeleteRestApiInput{RestApiId: id})
+		}
+		if got := h.svc.MintedNames(here); len(got) != 0 {
+			t.Errorf("MintedNames after both APIs were deleted = %v, want none", got)
 		}
 	})
 }

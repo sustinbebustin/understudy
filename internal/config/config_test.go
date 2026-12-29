@@ -16,6 +16,7 @@ import (
 	"pgregory.net/rapid"
 
 	"github.com/sustinbebustin/understudy/internal/aws"
+	"github.com/sustinbebustin/understudy/internal/basedomain"
 	"github.com/sustinbebustin/understudy/internal/config"
 )
 
@@ -219,6 +220,10 @@ func TestUnrelatedNamesSuggestNothing(t *testing.T) {
 	err := loadErr(t, nil, nil, files{config.DefaultConfigFile: `{"s3": {"crossRegion": "nowhere"}}`})
 	if err.Closest != "" || !strings.Contains(err.Hint, "aws or lenient") {
 		t.Errorf("s3.crossRegion nowhere = %v, want no suggestion and the values named", err)
+	}
+	err = loadErr(t, nil, nil, files{config.DefaultConfigFile: `{"lambda": {"architecture": "arm64"}}`})
+	if err.Where != "understudy.json: lambda.architecture" || !strings.Contains(err.Error(), "host or strict") {
+		t.Errorf("lambda.architecture arm64 = %v, want the key and its values named", err)
 	}
 }
 
@@ -454,7 +459,7 @@ func TestFileSections(t *testing.T) {
 		"accounts": {"default": "111111111111", "keys": [{"accessKeyId": "LOCALKEY00000001", "secretAccessKey": "sk", "account": "222222222222"}]},
 		"regions": ["local-1"],
 		"s3": {"baseDomains": ["localhost.localstack.cloud", "s3.dev.localhost"], "crossRegion": "lenient"},
-		"lambda": {"network": "bridge", "bridgeGateway": "172.17.0.1", "idleTimeout": "2m", "stateTransitions": "clock",
+		"lambda": {"network": "bridge", "bridgeGateway": "172.17.0.1", "idleTimeout": "2m", "stateTransitions": "clock", "architecture": "host",
 		           "hotReload": [{"function": "worker", "dir": "/src/worker"}, {"function": "edge", "dir": "/src/edge", "account": "333333333333", "region": "local-1"}]},
 		"sqs": {"queueDeletedRecently": "enforce"},
 		"iam": {"assumeRole": "lenient"},
@@ -473,11 +478,17 @@ func TestFileSections(t *testing.T) {
 		{"default account", cfg.Accounts.Default.String(), "111111111111"},
 		{"key account", cfg.Accounts.Keys[0].Account.String(), "222222222222"},
 		{"regions", cfg.Regions[0].String(), "local-1"},
-		{"base domains", cfg.S3.BaseDomains, []string{"localhost", "s3.localhost", "localhost.localstack.cloud", "s3.dev.localhost"}},
+		{"base domains", cfg.S3.BaseDomains, []basedomain.Domain{
+			{Name: "localhost", Loopback: true},
+			{Name: "s3.localhost", Loopback: true},
+			{Name: "localhost.localstack.cloud", Loopback: true},
+			{Name: "s3.dev.localhost", Loopback: true},
+		}},
 		{"cross region", cfg.S3.CrossRegion, config.CrossRegionLenient},
 		{"network", cfg.Lambda.Network, config.NetworkBridge{Gateway: netip.MustParseAddr("172.17.0.1")}},
 		{"idle", cfg.Lambda.IdleTimeout, 2 * time.Minute},
 		{"transitions", cfg.Lambda.StateTransitions, config.TransitionsClock},
+		{"architecture", cfg.Lambda.Architecture, config.ArchitectureHost},
 		{"hot reload", cfg.Lambda.HotReload, []config.HotReload{
 			{Function: "worker", Dir: "/src/worker"},
 			{Function: "edge", Dir: "/src/edge", Account: mustAccount(t, "333333333333"), Region: cfg.Regions[0]},

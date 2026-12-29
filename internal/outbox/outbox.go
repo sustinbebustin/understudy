@@ -41,6 +41,8 @@ type Options struct {
 	// Alarms hears how each delivery with an AlarmAction ended; nil
 	// reports nothing.
 	Alarms AlarmReporter
+	// Notifications hears each failed SNS delivery; nil reports nothing.
+	Notifications NotificationReporter
 }
 
 // AlarmReporter hears the Outcome of each delivery that carries a
@@ -53,6 +55,19 @@ type Options struct {
 // call must not block on the outbox.
 type AlarmReporter interface {
 	ActionEnded(ctx context.Context, c *kernel.Call, req delivery.Request, at clock.Instant, o delivery.Outcome)
+}
+
+// NotificationReporter hears each SNS delivery that failed, so CloudWatch
+// can count it in AWS/SNS NumberOfNotificationsFailed (cloudwatch-alarms.md
+// 3.9). NotificationFailed is called once per failure AWS counts, each
+// failed attempt at an HTTP endpoint and the last one at any other
+// (attempt.countsAsFailed), with the topic and the emulator instant the
+// attempt ended, after the outbox has recorded its outcome: a snapshot cut
+// between the two loses the count, never repeats it. c is the attempt's
+// call, for the reporter's own write; the call must not block on the
+// outbox.
+type NotificationReporter interface {
+	NotificationFailed(ctx context.Context, c *kernel.Call, topic aws.ARN, at clock.Instant)
 }
 
 // Outbox is the delivery engine: the kernel's DeliverSink and a Stateful
@@ -75,6 +90,8 @@ type engine struct {
 	policies PolicySource
 	egress   *egress.Client
 	alarms   AlarmReporter
+	// notifications is Options.Notifications.
+	notifications NotificationReporter
 	// seq is the last Entry.Seq handed out; Import raises it past every
 	// loaded entry's.
 	seq atomic.Uint64
@@ -111,13 +128,14 @@ func (o *Outbox) Bind(k *kernel.Kernel, opts Options) error {
 		return &BindError{}
 	}
 	e := &engine{
-		k:        k,
-		cells:    store.NewPartitioned(k.Gate(), codec(), newState),
-		faults:   opts.Faults,
-		policies: opts.Policies,
-		egress:   opts.Egress,
-		alarms:   opts.Alarms,
-		ready:    sequencer{releases: true},
+		k:             k,
+		cells:         store.NewPartitioned(k.Gate(), codec(), newState),
+		faults:        opts.Faults,
+		policies:      opts.Policies,
+		egress:        opts.Egress,
+		alarms:        opts.Alarms,
+		notifications: opts.Notifications,
+		ready:         sequencer{releases: true},
 	}
 	e.attempt = k.Timers().Handle(TimerAttempt, e.onAttempt)
 	o.e.Store(e)

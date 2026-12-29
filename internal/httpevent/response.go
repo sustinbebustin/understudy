@@ -125,10 +125,48 @@ func InferV2With(payload []byte, d V2Defaults) (Response, error) {
 	return resp, nil
 }
 
-// structured reads a structured 2.0 response's members: statusCode,
-// headers, cookies, body and isBase64Encoded, under d's StatusText,
-// ScalarHeaders and StrictBody.
+// Prelude reads the JSON prelude of a function URL's streamed response
+// (lambda-events.md 7.4): a structured response whose body follows it
+// rather than being a member. statusCode, headers and cookies are held to
+// the rules of InferV2's structured response, a missing Content-Type is
+// application/json, and the returned Body is nil for the caller to set. A
+// prelude without a statusCode is malformed; AWS's answer to one is
+// unrecorded. Other members are ignored.
+func Prelude(raw []byte) (Response, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return Response{}, &MalformedError{Problem: "its streaming prelude is not a JSON object"}
+	}
+	if _, ok := fields["statusCode"]; !ok {
+		return Response{}, &MalformedError{Problem: "its streaming prelude has no statusCode"}
+	}
+	r, err := head(fields, V2Defaults{})
+	if err != nil {
+		return Response{}, err
+	}
+	if r.Header.Get("Content-Type") == "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	return r, nil
+}
+
+// structured reads a structured 2.0 response's members: those head reads,
+// body and isBase64Encoded, under d's StrictBody.
 func structured(fields map[string]json.RawMessage, d V2Defaults) (Response, error) {
+	r, err := head(fields, d)
+	if err != nil {
+		return Response{}, err
+	}
+	if r.Body, err = bodyOf(fields, d.StrictBody); err != nil {
+		return Response{}, err
+	}
+	return r, nil
+}
+
+// head reads the members of a structured 2.0 response that come before
+// its body: statusCode, headers and cookies, under d's StatusText and
+// ScalarHeaders.
+func head(fields map[string]json.RawMessage, d V2Defaults) (Response, error) {
 	status, err := statusOf(fields)
 	if raw := fields["statusCode"]; err != nil && d.StatusText && len(raw) > 0 && raw[0] == '"' {
 		status, err = restStatus(fields)
@@ -155,9 +193,6 @@ func structured(fields map[string]json.RawMessage, d V2Defaults) (Response, erro
 	}
 	if err := member(fields, "cookies", &r.Cookies); err != nil {
 		return Response{}, &MalformedError{Problem: "cookies is not an array of strings"}
-	}
-	if r.Body, err = bodyOf(fields, d.StrictBody); err != nil {
-		return Response{}, err
 	}
 	return r, nil
 }

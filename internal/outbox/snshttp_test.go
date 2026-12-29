@@ -130,9 +130,14 @@ func egressFor(k *kerneltest.K, r *hookReceiver) *egress.Client {
 // through an egress client to r; a nil r binds no client.
 func runHTTP(t *testing.T, r *hookReceiver, fn func(k *kerneltest.K, o *outbox.Outbox)) {
 	t.Helper()
+	runHTTPWith(t, r, outbox.Options{}, fn)
+}
+
+func runHTTPWith(t *testing.T, r *hookReceiver, oo outbox.Options, fn func(k *kerneltest.K, o *outbox.Outbox)) {
+	t.Helper()
 	kerneltest.Run(t, func(k *kerneltest.K) {
 		o := outbox.New()
-		oo := outbox.Options{Faults: k.Faults}
+		oo.Faults = k.Faults
 		if r != nil {
 			oo.Egress = egressFor(k, r)
 		}

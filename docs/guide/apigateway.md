@@ -56,7 +56,9 @@ curl http://localhost:4566/_understudy/execute-api/u8vvg5sx8u/live
 
 ## Calling the API
 
-An API is reached at its `ApiEndpoint`, `http://<api-id>.execute-api.<region>.localhost:4566`, or, where `*.localhost` does not resolve (inside a container, for one), at `/_understudy/execute-api/<api-id>/<path>` on understudy's endpoint. The `$default` stage serves the paths themselves; a named stage `prod` serves them under `/prod/...`.
+An API is reached at its `ApiEndpoint`, `http://<api-id>.execute-api.<region>.localhost:4566`, or, where `*.localhost` does not resolve on your machine, at `/_understudy/execute-api/<api-id>/<path>` on understudy's endpoint. The `$default` stage serves the paths themselves; a named stage `prod` serves them under `/prod/...`.
+
+A Lambda function calls an API at its `ApiEndpoint` too, not at the path form, which answers 404 to a function on a Linux host. Creating or deleting an API costs each function in the account and Region one cold start, and the port in the URL must be the one functions reach understudy on; [Calling a URL from a function](lambda.md#calling-a-url-from-a-function) says what works on Linux, on Docker Desktop and in a container.
 
 ```sh
 curl -i http://wfod7wzey6.execute-api.us-east-1.localhost:4566/hello
@@ -345,7 +347,7 @@ The function gets the REST proxy event (payload format 1.0) and answers in the R
 
 ### Calling a REST API
 
-A REST API has no `ApiEndpoint`. AWS's invoke URL is `https://<api-id>.execute-api.<region>.amazonaws.com/<stage>/`, and understudy never answers an `amazonaws.com` name, so the local invoke URL is `http://<api-id>.execute-api.<region>.localhost:4566/<stage>/`, or, where `*.localhost` does not resolve (inside a container, for one), `http://localhost:4566/_understudy/execute-api/<api-id>/<stage>/`. The stage is always the first path segment:
+A REST API has no `ApiEndpoint`. AWS's invoke URL is `https://<api-id>.execute-api.<region>.amazonaws.com/<stage>/`, and understudy never answers an `amazonaws.com` name, so the local invoke URL is `http://<api-id>.execute-api.<region>.localhost:4566/<stage>/`, or, where `*.localhost` does not resolve on your machine, `http://localhost:4566/_understudy/execute-api/<api-id>/<stage>/`. A Lambda function uses the first form ([Calling a URL from a function](lambda.md#calling-a-url-from-a-function)). The stage is always the first path segment:
 
 ```sh
 curl -i http://localhost:4566/_understudy/execute-api/leb10wzbif/dev/pets/rex
@@ -548,7 +550,7 @@ Stage variables reach the Lambda proxy event. Cache settings, method settings, a
 `aws_api_gateway_rest_api`, `_resource`, `_method`, `_method_response`, `_integration`, `_integration_response`, `_deployment` and `_stage` apply, plan again with no changes, update and destroy with provider 6.68.0 and the provider block in [terraform.md](terraform.md); `conformance/terraform/apigateway.tf` is a complete configuration, with `AWS_PROXY` methods on `/items/{id}` and `/{proxy+}`, a `MOCK` `OPTIONS` method and a deployment replaced on update. As for HTTP APIs:
 
 - `execution_arn` has no account under that provider block, so a permission built from it never matches; build `aws_lambda_permission`'s `source_arn` from `data.aws_caller_identity`, as in [Terraform](#terraform) above.
-- `invoke_url` on `aws_api_gateway_stage` is built by the provider, `https://<api-id>.execute-api.<region>.amazonaws.com/<stage>`, and cannot be pointed at understudy. Build the local URL from the API's `id` and the stage name instead, `http://localhost:4566/_understudy/execute-api/<id>/<stage>/...` ([Calling a REST API](#calling-a-rest-api)).
+- `invoke_url` on `aws_api_gateway_stage` is built by the provider, `https://<api-id>.execute-api.<region>.amazonaws.com/<stage>`, and cannot be pointed at understudy. Build the local URL from the API's `id` and the stage name instead, `http://localhost:4566/_understudy/execute-api/<id>/<stage>/...`, or for a URL a Lambda function calls `http://<id>.execute-api.<region>.localhost:4566/<stage>/...` ([Calling a REST API](#calling-a-rest-api)).
 - A deployment with `triggers` and `create_before_destroy` is replaced on an update: Terraform creates the new deployment, points the stage at it, then deletes the old one, which understudy refuses while a stage serves it. Hash the attributes that change what the API serves (resource paths, method authorization, integration types, URIs and templates) rather than whole resource objects, and hash an unset `request_templates` as `{}`.
 - `body` (an OpenAPI definition) on `aws_api_gateway_rest_api` is not supported: it imports the definition with `PutRestApi`, which answers `NotImplemented`. Declare resources and methods instead.
 
