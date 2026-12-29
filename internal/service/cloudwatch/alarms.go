@@ -32,7 +32,7 @@ const (
 // bindAlarms binds the metric alarm operations.
 func (s *Service) bindAlarms(b cloudwatchapi.Binder) {
 	b.PutMetricAlarm(s.putMetricAlarm,
-		registry.Partial{Note: "alarms on a Statistic with a sliding window are evaluated on the emulator clock; each evaluation of an alarm on AWS/SQS ApproximateNumberOfMessagesVisible, ApproximateNumberOfMessagesNotVisible or ApproximateNumberOfMessagesDelayed by QueueName samples the queue, and any other AWS/* metric has no data; alarms on an ExtendedStatistic, Metrics, a ThresholdMetricId or EvaluationCriteria, or with a WallClockWindow, are stored and never evaluated; SNS and Lambda actions run, and EC2, Auto Scaling, Systems Manager and investigation actions are journaled and never run; EvaluationState is never reported"},
+		registry.Partial{Note: "alarms on a Statistic with a sliding window are evaluated on the emulator clock; each evaluation of an alarm on AWS/SQS ApproximateNumberOfMessagesVisible, ApproximateNumberOfMessagesNotVisible, ApproximateNumberOfMessagesDelayed or ApproximateAgeOfOldestMessage by QueueName samples the queue, and any other AWS/* metric has no data; alarms on an ExtendedStatistic, Metrics, a ThresholdMetricId or EvaluationCriteria, or with a WallClockWindow, are stored and never evaluated; SNS and Lambda actions run, and EC2, Auto Scaling, Systems Manager and investigation actions are journaled and never run; EvaluationState is never reported"},
 		kernel.WithCheck(checkPutMetricAlarm),
 		alarmsNamed(func(in *cloudwatchapi.PutMetricAlarmInput) []string { return []string{in.AlarmName} }),
 		// cloudwatch:TagResource only for an alarm created with tags: a tag

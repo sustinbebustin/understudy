@@ -13,11 +13,29 @@ import (
 	"github.com/sustinbebustin/understudy/internal/service/cloudwatch"
 )
 
-// sampler answers QueueCounts with a function of the queue and the instant.
+// sampler answers QueueCounts with a function of the queue and the instant,
+// and an age of 0 for every queue that function finds.
 type sampler func(scope aws.Scope, queue string, at clock.Instant) (cloudwatch.QueueCounts, bool)
 
 func (f sampler) QueueCounts(scope aws.Scope, queue string, at clock.Instant) (cloudwatch.QueueCounts, bool) {
 	return f(scope, queue, at)
+}
+
+func (f sampler) OldestMessageAge(scope aws.Scope, queue string, at clock.Instant) (time.Duration, bool) {
+	_, ok := f(scope, queue, at)
+	return 0, ok
+}
+
+// aging is a sampler of one queue, "orders", without messages but for one
+// that entered it at the instant aging holds.
+type aging struct{ entered clock.Instant }
+
+func (a *aging) QueueCounts(_ aws.Scope, queue string, _ clock.Instant) (cloudwatch.QueueCounts, bool) {
+	return cloudwatch.QueueCounts{Visible: 1}, queue == "orders"
+}
+
+func (a *aging) OldestMessageAge(_ aws.Scope, queue string, at clock.Instant) (time.Duration, bool) {
+	return at.Sub(a.entered), queue == "orders"
 }
 
 // holding is a sampler of one queue, "orders", whose counts never change.
@@ -27,7 +45,7 @@ func holding(c cloudwatch.QueueCounts) sampler {
 	}
 }
 
-// runQueues runs fn against CloudWatch with its queue counts from q.
+// runQueues runs fn against CloudWatch with its queue metrics from q.
 func runQueues(t *testing.T, q cloudwatch.QueueSampler, fn func(h *harness)) {
 	t.Helper()
 	kerneltest.Run(t, func(k *kerneltest.K) {
@@ -60,9 +78,16 @@ type datapoint struct {
 // with unit Count.
 func (h *harness) datapoints(metric string) []datapoint {
 	h.Helper()
+	return h.datapointsIn(metric, cloudwatchapi.StandardUnitCount)
+}
+
+// datapointsIn are the minutes of orders' metric over the past hour whose
+// unit is unit.
+func (h *harness) datapointsIn(metric string, unit cloudwatchapi.StandardUnit) []datapoint {
+	h.Helper()
 	out := h.stats(&cloudwatchapi.GetMetricStatisticsInput{
 		Namespace: "AWS/SQS", MetricName: metric, Dimensions: queueNamed("orders"),
-		StartTime: h.now().Add(-time.Hour), EndTime: h.now().Add(time.Hour), Period: 60, Unit: new(cloudwatchapi.StandardUnitCount),
+		StartTime: h.now().Add(-time.Hour), EndTime: h.now().Add(time.Hour), Period: 60, Unit: new(unit),
 		Statistics: []cloudwatchapi.Statistic{cloudwatchapi.StatisticMaximum, cloudwatchapi.StatisticSampleCount},
 	})
 	got := make([]datapoint, len(out.Datapoints))
@@ -114,6 +139,39 @@ func TestEvaluationSamplesTheQueueAtItsDueInstant(t *testing.T) {
 	}
 }
 
+// The age of the oldest message is stored in whole Seconds, and read by an
+// alarm that names that unit; a queue that does not exist has none
+// (cloudwatch-alarms.md 3.9).
+func TestEvaluationSamplesTheOldestMessageAge(t *testing.T) {
+	const age = "ApproximateAgeOfOldestMessage"
+	oldest := &aging{}
+	runQueues(t, oldest, func(h *harness) {
+		oldest.entered = h.Clock.Now().Add(-500 * time.Millisecond)
+		for name, queue := range map[string]string{"old": "orders", "gone": "gone"} {
+			in := queueAlarm(name, age, queue)
+			in.Threshold, in.Unit = new(100.0), new(cloudwatchapi.StandardUnitSeconds)
+			must(h, cloudwatchapi.OpPutMetricAlarm, in)
+		}
+		h.advance(2 * time.Minute)
+		want := []datapoint{{h.since(2 * time.Minute), 60, 1}, {h.since(time.Minute), 120, 1}}
+		if got := h.datapointsIn(age, cloudwatchapi.StandardUnitSeconds); !slices.Equal(got, want) {
+			h.Errorf("datapoints = %+v, want %+v", got, want)
+		}
+		if got := h.datapoints(age); len(got) != 0 {
+			h.Errorf("datapoints with unit Count = %+v, want none", got)
+		}
+		if got := *h.one("old").StateValue; got != cloudwatchapi.StateValueAlarm {
+			h.Errorf("state = %s, want ALARM", got)
+		}
+		if got := *h.one("gone").StateValue; got != cloudwatchapi.StateValueInsufficientData {
+			h.Errorf("state of the alarm on a missing queue = %s, want INSUFFICIENT_DATA", got)
+		}
+		if got := h.listed(); !slices.Equal(got, []string{"AWS/SQS " + age}) {
+			h.Errorf("ListMetrics = %v, want the one series", got)
+		}
+	})
+}
+
 // Alarms on one series store one datapoint a minute between them, a
 // sub-minute alarm's six evaluations included.
 func TestAlarmsShareOneSamplePerMinute(t *testing.T) {
@@ -158,15 +216,19 @@ func TestAlarmOnAMissingQueueReadsMissingData(t *testing.T) {
 	}
 }
 
-// Only the three queue counts under the one QueueName dimension are
-// sampled: every other AWS/SQS metric and AWS/* namespace reads as missing
-// (cloudwatch-alarms.md 12.7), and so do alarms that are never evaluated.
+// Only the three queue counts and the oldest message's age under the one
+// QueueName dimension are sampled: every other AWS/SQS metric and AWS/*
+// namespace reads as missing (cloudwatch-alarms.md 12.7), and so do alarms
+// that are never evaluated.
 func TestOtherVendedMetricsStayMissing(t *testing.T) {
 	const visible = "ApproximateNumberOfMessagesVisible"
 	for name, change := range map[string]func(in *cloudwatchapi.PutMetricAlarmInput){
-		"another AWS/SQS metric": func(in *cloudwatchapi.PutMetricAlarmInput) { in.MetricName = new("NumberOfEmptyReceives") },
-		"another namespace":      func(in *cloudwatchapi.PutMetricAlarmInput) { in.Namespace = new("AWS/Lambda") },
-		"no dimension":           func(in *cloudwatchapi.PutMetricAlarmInput) { in.Dimensions = nil },
+		"messages sent":     func(in *cloudwatchapi.PutMetricAlarmInput) { in.MetricName = new("NumberOfMessagesSent") },
+		"messages received": func(in *cloudwatchapi.PutMetricAlarmInput) { in.MetricName = new("NumberOfMessagesReceived") },
+		"messages deleted":  func(in *cloudwatchapi.PutMetricAlarmInput) { in.MetricName = new("NumberOfMessagesDeleted") },
+		"empty receives":    func(in *cloudwatchapi.PutMetricAlarmInput) { in.MetricName = new("NumberOfEmptyReceives") },
+		"another namespace": func(in *cloudwatchapi.PutMetricAlarmInput) { in.Namespace = new("AWS/Lambda") },
+		"no dimension":      func(in *cloudwatchapi.PutMetricAlarmInput) { in.Dimensions = nil },
 		"another dimension": func(in *cloudwatchapi.PutMetricAlarmInput) {
 			in.Dimensions = []cloudwatchapi.Dimension{{Name: "Queue", Value: "orders"}}
 		},

@@ -14,9 +14,10 @@ import (
 	"github.com/sustinbebustin/understudy/internal/server"
 )
 
-// The three AWS/SQS metrics an alarm evaluation samples
-// (cloudwatch-alarms.md 3.9).
+// The AWS/SQS metrics an alarm evaluation samples (cloudwatch-alarms.md
+// 3.9).
 const (
+	ageMetric        = "ApproximateAgeOfOldestMessage"
 	visibleMetric    = "ApproximateNumberOfMessagesVisible"
 	notVisibleMetric = "ApproximateNumberOfMessagesNotVisible"
 	delayedMetric    = "ApproximateNumberOfMessagesDelayed"
@@ -133,6 +134,47 @@ func TestInFlightAndDelayedAlarmsFollowTheirMessage(t *testing.T) {
 	advance(t, c, 5*time.Minute)
 	wantAlarm(t, endpoint, "in-flight", "OK", "12:02:00")
 	wantAlarm(t, endpoint, "delayed", "OK", "12:02:00")
+}
+
+// An alarm on the age of a queue's oldest message fires at the first
+// evaluation past its threshold, during one advance, and recovers once the
+// message is deleted: an empty queue's age is 0, not missing.
+func TestOldestMessageAgeAlarmFollowsTheQueue(t *testing.T) {
+	c, endpoint := adminServer(t, server.Config{})
+	mustSQS(t, endpoint, "CreateQueue", `{"QueueName":"work"}`)
+	alarm := queueAlarm("work", ageMetric, 1)
+	alarm.Set("Threshold", "300")
+	alarm.Set("TreatMissingData", "missing")
+	mustCloudWatch(t, endpoint, alarm)
+	queueURL := endpoint + "/000000000000/work"
+	mustSQS(t, endpoint, "SendMessage", `{"QueueUrl":"`+queueURL+`","MessageBody":"stuck"}`)
+	advance(t, c, 5*time.Minute)
+	wantAlarm(t, endpoint, "work", "OK", "12:01:00")
+	advance(t, c, 5*time.Minute)
+	wantAlarm(t, endpoint, "work", "ALARM", "12:06:00")
+
+	mustSQS(t, endpoint, "DeleteMessage", `{"QueueUrl":"`+queueURL+`","ReceiptHandle":"`+receive(t, endpoint, queueURL, 30)+`"}`)
+	advance(t, c, 5*time.Minute)
+	wantAlarm(t, endpoint, "work", "OK", "12:11:00")
+}
+
+// The alarm conformance/terraform/cloudwatch.tf creates: an age of 300
+// seconds or more in 3 of 5 minutes. The ages 300, 360 and 420 breach, so
+// it fires at the seventh minute.
+func TestTerraformQueueBacklogAlarmFires(t *testing.T) {
+	c, endpoint := adminServer(t, server.Config{})
+	mustSQS(t, endpoint, "CreateQueue", `{"QueueName":"work"}`)
+	alarm := queueAlarm("work", ageMetric, 5)
+	for name, value := range map[string]string{
+		"DatapointsToAlarm": "3", "Threshold": "300", "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+		"TreatMissingData": "missing", "Unit": "Seconds",
+	} {
+		alarm.Set(name, value)
+	}
+	mustCloudWatch(t, endpoint, alarm)
+	mustSQS(t, endpoint, "SendMessage", `{"QueueUrl":"`+endpoint+`/000000000000/work","MessageBody":"stuck"}`)
+	advance(t, c, 10*time.Minute)
+	wantAlarm(t, endpoint, "work", "ALARM", "12:07:00")
 }
 
 // The last link of a failing pipeline: a message its consumer cannot

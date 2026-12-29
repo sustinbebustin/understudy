@@ -742,11 +742,11 @@ func TestAlarmEventsSkippedWithoutEventBridge(t *testing.T) {
 // The bindings carry cwa 12.1's statuses and notes verbatim; composite
 // alarms, mute rules, anomaly detectors and log alarms stay unbound.
 func TestAlarmCoverage(t *testing.T) {
-	const vended = "of the AWS/* namespaces only the three AWS/SQS queue counts an alarm watches hold data (see PutMetricAlarm)"
+	const vended = "of the AWS/* namespaces only the three AWS/SQS queue counts and the oldest message age an alarm watches hold data (see PutMetricAlarm)"
 	run(t, func(h *harness) {
 		status := func(op *registry.Operation) kernel.Status { return h.Kernel.Bindings().Status(op) }
 		for op, want := range map[*registry.Operation]registry.BindCoverage{
-			cloudwatchapi.OpPutMetricAlarm.Descriptor():          registry.Partial{Note: "alarms on a Statistic with a sliding window are evaluated on the emulator clock; each evaluation of an alarm on AWS/SQS ApproximateNumberOfMessagesVisible, ApproximateNumberOfMessagesNotVisible or ApproximateNumberOfMessagesDelayed by QueueName samples the queue, and any other AWS/* metric has no data; alarms on an ExtendedStatistic, Metrics, a ThresholdMetricId or EvaluationCriteria, or with a WallClockWindow, are stored and never evaluated; SNS and Lambda actions run, and EC2, Auto Scaling, Systems Manager and investigation actions are journaled and never run; EvaluationState is never reported"},
+			cloudwatchapi.OpPutMetricAlarm.Descriptor():          registry.Partial{Note: "alarms on a Statistic with a sliding window are evaluated on the emulator clock; each evaluation of an alarm on AWS/SQS ApproximateNumberOfMessagesVisible, ApproximateNumberOfMessagesNotVisible, ApproximateNumberOfMessagesDelayed or ApproximateAgeOfOldestMessage by QueueName samples the queue, and any other AWS/* metric has no data; alarms on an ExtendedStatistic, Metrics, a ThresholdMetricId or EvaluationCriteria, or with a WallClockWindow, are stored and never evaluated; SNS and Lambda actions run, and EC2, Auto Scaling, Systems Manager and investigation actions are journaled and never run; EvaluationState is never reported"},
 			cloudwatchapi.OpSetAlarmState.Descriptor():           registry.Partial{Note: "the state is set and its actions run when it changes; the next evaluation re-derives it, except on alarms that are never evaluated (see PutMetricAlarm)"},
 			cloudwatchapi.OpEnableAlarmActions.Descriptor():      registry.Full{},
 			cloudwatchapi.OpDisableAlarmActions.Descriptor():     registry.Full{},
@@ -786,7 +786,8 @@ func TestAlarmSwitches(t *testing.T) {
 			"cloudwatch.alarm.window-anchor":                   {"evaluation-minute", evidence.AWSDoc},
 			"cloudwatch.alarm.mixed-units":                     {"first-unit-by-name", evidence.Inferred},
 			"cloudwatch.alarm.evaluation-range":                {"n-plus-5-for-60s,n-plus-2-otherwise", evidence.Inferred},
-			"cloudwatch.alarm.vended-metrics":                  {"sqs-queue-counts,sampled-by-evaluations", evidence.AWSDoc},
+			"cloudwatch.alarm.vended-metrics":                  {"sqs-queue-counts-and-oldest-message-age,sampled-by-evaluations", evidence.AWSDoc},
+			"cloudwatch.alarm.oldest-message-age":              {"zero-when-none,restarts-at-move-task,receives-of-its-queue", evidence.Inferred},
 			"cloudwatch.alarm.unaged-breach":                   {"alarm-if-aged-in-range-else-retain", evidence.AWSRecorded},
 			"cloudwatch.alarm.unchanged-state":                 {"no-update", evidence.AWSRecorded},
 			"cloudwatch.alarm.set-same-state":                  {"no-change", evidence.AWSRecorded},

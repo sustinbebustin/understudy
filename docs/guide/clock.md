@@ -140,9 +140,9 @@ aws cloudwatch describe-alarm-history --alarm-name high-load --history-item-type
 
 An alarm with `--extended-statistic`, `--metrics`, a threshold metric, evaluation criteria or a wall-clock window is stored and never evaluated, and the journal says so with an `alarm-not-evaluated` advisory.
 
-### Alarms on a queue's depth
+### Alarms on a queue's depth or age
 
-An alarm on a queue's `ApproximateNumberOfMessagesVisible`, `ApproximateNumberOfMessagesNotVisible` or `ApproximateNumberOfMessagesDelayed` needs no data put: each evaluation samples the queue as it stands at that minute, during an advance too. On a clock frozen at 2026-12-29T12:00:00Z:
+An alarm on a queue's `ApproximateNumberOfMessagesVisible`, `ApproximateNumberOfMessagesNotVisible`, `ApproximateNumberOfMessagesDelayed` or `ApproximateAgeOfOldestMessage` needs no data put: each evaluation samples the queue as it stands at that minute, during an advance too. On a clock frozen at 2026-12-29T12:00:00Z:
 
 ```sh
 aws sqs create-queue --queue-name orders-dlq
@@ -165,11 +165,35 @@ aws cloudwatch describe-alarms --alarm-names orders-dlq-has-messages \
 ]
 ```
 
+An alarm on the age of the oldest message fires once the message has waited past the threshold, here five minutes, from the same start:
+
+```sh
+aws sqs create-queue --queue-name orders
+aws cloudwatch put-metric-alarm --alarm-name orders-too-old \
+  --namespace AWS/SQS --metric-name ApproximateAgeOfOldestMessage \
+  --dimensions Name=QueueName,Value=orders --statistic Maximum --period 60 \
+  --evaluation-periods 1 --threshold 300 --comparison-operator GreaterThanThreshold
+aws sqs send-message --queue-url http://127.0.0.1:4566/000000000000/orders --message-body waiting
+understudy clock advance 10m --settle
+aws cloudwatch describe-alarms --alarm-names orders-too-old \
+  --query 'MetricAlarms[0].[StateValue,StateReason,StateTransitionedTimestamp]'
+```
+
+```
+[
+    "ALARM",
+    "Threshold Crossed: 1 datapoint [360.0 (29/12/26 12:05:00)] was greater than the threshold (300.0).",
+    "2026-12-29T12:06:00+00:00"
+]
+```
+
+The age counts seconds from when a message entered the queue it is in, so it restarts when a redrive or a message move task moves the message. Delayed and in-flight messages count. As on AWS, a standard queue leaves out a message received three times and not deleted; a queue with no other message reports 0.
+
 The samples are ordinary data, one a minute, which `get-metric-data`, `get-metric-statistics` and `list-metrics` return. Reading a metric never samples it, so a queue no alarm names has no `AWS/SQS` data.
 
 ### What differs from AWS
 
-- Those three are the only `AWS/*` metrics understudy publishes. An alarm on another, such as `AWS/SQS` `NumberOfMessagesSent`, sees only missing data, so with `--treat-missing-data breaching` it goes to `ALARM` at its first evaluation: `Threshold Crossed: no datapoints were received for 1 period and 1 missing datapoint was treated as [Breaching].` `put-metric-data` refuses `AWS/` namespaces, so test what such an alarm notifies with `set-alarm-state`.
+- Those four are the only `AWS/*` metrics understudy publishes. An alarm on another, such as `AWS/SQS` `NumberOfMessagesSent`, sees only missing data, so with `--treat-missing-data breaching` it goes to `ALARM` at its first evaluation: `Threshold Crossed: no datapoints were received for 1 period and 1 missing datapoint was treated as [Breaching].` `put-metric-data` refuses `AWS/` namespaces, so test what such an alarm notifies with `set-alarm-state`.
 - Data put without `--timestamp` is stamped with emulator time and always lines up with the alarm's windows. Data stamped with wall time does not when the clock is frozen, set or scaled: with the clock at 12:07 a point put with `--timestamp 2026-10-30T00:38:06Z` falls outside the window, and an alarm with `--treat-missing-data notBreaching` on that metric goes to `OK` over a value of 20 against a threshold of 10.
 
 ## Starting frozen

@@ -1,6 +1,8 @@
 package server
 
 import (
+	"time"
+
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/service/cloudwatch"
@@ -16,4 +18,8 @@ var _ cloudwatch.QueueSampler = queueCounts{}
 func (q queueCounts) QueueCounts(scope aws.Scope, queue string, at clock.Instant) (cloudwatch.QueueCounts, bool) {
 	counts, ok := q.svc.QueueCounts(scope, queue, at)
 	return cloudwatch.QueueCounts(counts), ok
+}
+
+func (q queueCounts) OldestMessageAge(scope aws.Scope, queue string, at clock.Instant) (time.Duration, bool) {
+	return q.svc.OldestMessageAge(scope, queue, at)
 }

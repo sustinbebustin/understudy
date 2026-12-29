@@ -34,7 +34,7 @@ const (
 
 // vendedNote is what the coverage notes of the metric reads say about
 // vended metrics (cloudwatch-alarms.md 3.9).
-const vendedNote = "of the AWS/* namespaces only the three AWS/SQS queue counts an alarm watches hold data (see PutMetricAlarm)"
+const vendedNote = "of the AWS/* namespaces only the three AWS/SQS queue counts and the oldest message age an alarm watches hold data (see PutMetricAlarm)"
 
 // bindMetrics binds the metric data operations.
 func (s *Service) bindMetrics(b cloudwatchapi.Binder) {

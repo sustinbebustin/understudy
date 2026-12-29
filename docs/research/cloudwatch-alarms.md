@@ -197,13 +197,14 @@ An evaluation that yields the current state (or "retain") changes nothing: a `mi
 
 ### 3.9 Vended metrics
 
-AWS services publish metrics about themselves under `AWS/*` namespaces. understudy publishes one only from what it holds or did, never as an invented value (12.7), and today only three of SQS's. Retrieved 2026-12-29; no recording holds `AWS/SQS` metric data, so everything here is aws-doc unless marked.
+AWS services publish metrics about themselves under `AWS/*` namespaces. understudy publishes one only from what it holds or did, never as an invented value (12.7), and today only four of SQS's: three counts and an age. Retrieved 2026-12-29; no recording holds `AWS/SQS` metric data, so everything here is aws-doc unless marked.
 
 - The metrics: `ApproximateNumberOfMessagesVisible`, "The number of messages currently available for retrieval and processing"; `ApproximateNumberOfMessagesNotVisible`, "The number of in-flight messages that have been received but not yet deleted or expired"; `ApproximateNumberOfMessagesDelayed`, "The number of messages in the queue that are delayed and not immediately available for retrieval". Unit `Count`; "a single dimension: `QueueName`" ([sqs-available-cloudwatch-metrics](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-available-cloudwatch-metrics.html)). They count what `GetQueueAttributes` reports as `ApproximateNumberOfMessages`, `ApproximateNumberOfMessagesNotVisible` and `ApproximateNumberOfMessagesDelayed`, which understudy samples (inferred from the matching descriptions).
+- The age: `ApproximateAgeOfOldestMessage`, "The age of the oldest unprocessed message in the queue" (same page), unit `Seconds`, sampled in whole seconds. What restarts it, which messages it leaves out and its 0 for a queue with none are in [sqs.md 9.4](sqs.md#94-age-of-the-oldest-message) (switch `cloudwatch.alarm.oldest-message-age`).
 - AWS pushes them "at one-minute intervals" for active queues, and "considers a queue to be active for up to six hours if it contains any messages, or if any action accesses it"; an inactive queue's metrics stop, and "A delay of up to 15 minutes occurs in CloudWatch metrics when a queue is activated from an inactive state" ([monitoring-using-cloudwatch](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/monitoring-using-cloudwatch.html)). The first page lists `NotVisible` as reported "if in-flight messages exist" and `Delayed` "if delayed messages exist in the queue".
-- understudy samples a queue only as an alarm on one of the three is evaluated, at the evaluation's due instant (switch `cloudwatch.alarm.vended-metrics` `sqs-queue-counts,sampled-by-evaluations`). The point is stamped in the minute before the evaluation, since an evaluation at T0 reads up to and not including T0 (3.2), and a series takes one point a minute however many alarms watch it. So a queue no alarm names has no data; an idle queue keeps reporting 0, with no six-hour cutoff and no activation delay; a count of 0 is reported for all three; and an alarm evaluated once an hour (3.1) adds one point an hour.
+- understudy samples a queue only as an alarm on one of the four is evaluated, at the evaluation's due instant (switch `cloudwatch.alarm.vended-metrics` `sqs-queue-counts-and-oldest-message-age,sampled-by-evaluations`). The point is stamped in the minute before the evaluation, since an evaluation at T0 reads up to and not including T0 (3.2), and a series takes one point a minute however many alarms watch it. So a queue no alarm names has no data; an idle queue keeps reporting 0, with no six-hour cutoff and no activation delay; a 0 is reported for all four; and an alarm evaluated once an hour (3.1) adds one point an hour.
 - A queue that does not exist in the alarm's account and Region yields no point, so its datapoints are missing.
-- Metric reads never sample. Every other `AWS/SQS` metric and every other `AWS/*` namespace has no data, and `PutMetricData` refuses `AWS/` namespaces (3.7).
+- Metric reads never sample. Every other `AWS/SQS` metric, such as the per-minute sums `NumberOfMessagesSent`, `NumberOfMessagesReceived` and `NumberOfMessagesDeleted`, and every other `AWS/*` namespace has no data, and `PutMetricData` refuses `AWS/` namespaces (3.7).
 
 ## 4. StateReason and StateReasonData
 
@@ -445,13 +446,13 @@ From the model docs of `com.amazonaws.cloudwatch#GetMetricStatisticsInput`, iden
 
 | Operation | Status | Coverage note |
 |---|---|---|
-| `PutMetricAlarm` | Partial | `alarms on a Statistic with a sliding window are evaluated on the emulator clock; each evaluation of an alarm on AWS/SQS ApproximateNumberOfMessagesVisible, ApproximateNumberOfMessagesNotVisible or ApproximateNumberOfMessagesDelayed by QueueName samples the queue, and any other AWS/* metric has no data; alarms on an ExtendedStatistic, Metrics, a ThresholdMetricId or EvaluationCriteria, or with a WallClockWindow, are stored and never evaluated; SNS and Lambda actions run, and EC2, Auto Scaling, Systems Manager and investigation actions are journaled and never run; EvaluationState is never reported` |
+| `PutMetricAlarm` | Partial | `alarms on a Statistic with a sliding window are evaluated on the emulator clock; each evaluation of an alarm on AWS/SQS ApproximateNumberOfMessagesVisible, ApproximateNumberOfMessagesNotVisible, ApproximateNumberOfMessagesDelayed or ApproximateAgeOfOldestMessage by QueueName samples the queue, and any other AWS/* metric has no data; alarms on an ExtendedStatistic, Metrics, a ThresholdMetricId or EvaluationCriteria, or with a WallClockWindow, are stored and never evaluated; SNS and Lambda actions run, and EC2, Auto Scaling, Systems Manager and investigation actions are journaled and never run; EvaluationState is never reported` |
 | `SetAlarmState` | Partial | `the state is set and its actions run when it changes; the next evaluation re-derives it, except on alarms that are never evaluated (see PutMetricAlarm)` |
 | `EnableAlarmActions`, `DisableAlarmActions` | Full (from StoredOnly) | they now gate actions; EventBridge events are sent either way (6.2) |
 | `DescribeAlarms` | Partial, note unchanged | `StateReasonData` is now filled by evaluation |
 | `DescribeAlarmHistory` | Partial | `StateUpdate, ConfigurationUpdate and SNS actions' Action items, kept 30 days on the emulator clock and after the alarm is deleted; Lambda actions write no Action item, since no recording shows one, and AlarmContributorId selects nothing; inferred: EnableAlarmActions writes an update item as DisableAlarmActions does, the item's alarm object carries alarmDescription, unit, datapointsToAlarm, evaluateLowSampleCountPercentile and thresholdMetricId only when set and leaves out Metrics, EvaluationCriteria, EvaluationWindow, EvaluationInterval and WarmUpConfiguration, and an Action item's email text shows a description, dimensions, a unit, an ExtendedStatistic and DatapointsToAlarm in unrecorded forms` (8.3) |
 | `DescribeAlarmsForMetric` | Full | exact namespace, name and dimension match, optional statistic, period and unit filters (9.4) |
-| `GetMetricStatistics` | Partial | `Statistics only: ExtendedStatistics answers 501; points are kept until reset, not aged out by resolution; of the AWS/* namespaces only the three AWS/SQS queue counts an alarm watches hold data (see PutMetricAlarm)` |
+| `GetMetricStatistics` | Partial | `Statistics only: ExtendedStatistics answers 501; points are kept until reset, not aged out by resolution; of the AWS/* namespaces only the three AWS/SQS queue counts and the oldest message age an alarm watches hold data (see PutMetricAlarm)` |
 | `GetMetricData`, `ListMetrics` | Partial | their notes end with the same vended metrics clause as `GetMetricStatistics` (3.9) |
 | `PutCompositeAlarm`, `PutAlarmMuteRule` and the other mute rule operations, `PutAnomalyDetector`, `PutLogAlarm` | unbound (501) | composite alarms, mute rules, anomaly bands and log alarms are not evaluated, so binding them would fake behavior |
 
@@ -459,7 +460,7 @@ The guide (`docs/guide/`) must say which vended `AWS/*` metrics understudy publi
 
 ### 12.2 Fidelity switches
 
-Recorded 2026-11-03: every alarm switch's item but `cloudwatch.alarm.vended-metrics`, added 2026-12-29, was recorded; the labels and defaults below are the recorded ones. None is replayed: the alarm items wait on evaluations or read the queues deliveries filled, which `internal/parity` cannot drive (CWA-19 and CWA-20 are replayed but differ on the JSON wire form, 9.3).
+Recorded 2026-11-03: every alarm switch's item but `cloudwatch.alarm.vended-metrics` and `cloudwatch.alarm.oldest-message-age`, added 2026-12-29, was recorded; the labels and defaults below are the recorded ones. None is replayed: the alarm items wait on evaluations or read the queues deliveries filled, which `internal/parity` cannot drive (CWA-19 and CWA-20 are replayed but differ on the JSON wire form, 9.3).
 
 | Switch | Default | Label | Grounded in | Settled by |
 |---|---|---|---|---|
@@ -469,7 +470,8 @@ Recorded 2026-11-03: every alarm switch's item but `cloudwatch.alarm.vended-metr
 | `cloudwatch.alarm.window-anchor` | `evaluation-minute` | aws-doc | 3.2 | CWA-02 recorded sub-minute periods reading a lagged window, which understudy does not (follow-up) |
 | `cloudwatch.alarm.mixed-units` | `first-unit-by-name` | inferred | 3.3 | AWS documents it as undefined |
 | `cloudwatch.alarm.evaluation-range` | `n-plus-5-for-60s,n-plus-2-otherwise` | inferred (recorded at 60 and 300 s) | 3.4 | CWA-01 |
-| `cloudwatch.alarm.vended-metrics` | `sqs-queue-counts,sampled-by-evaluations` | aws-doc | 3.9 | no recording holds `AWS/SQS` metric data |
+| `cloudwatch.alarm.vended-metrics` | `sqs-queue-counts-and-oldest-message-age,sampled-by-evaluations` | aws-doc | 3.9 | no recording holds `AWS/SQS` metric data |
+| `cloudwatch.alarm.oldest-message-age` | `zero-when-none,restarts-at-move-task,receives-of-its-queue` | inferred | 3.9, [sqs.md 9.4](sqs.md#94-age-of-the-oldest-message) | no recording holds `AWS/SQS` metric data |
 | `cloudwatch.alarm.unaged-breach` | `alarm-if-aged-in-range-else-retain` | aws-recorded | 3.5 | CWA-04 |
 | `cloudwatch.alarm.unchanged-state` | `no-update` | aws-recorded | 3.8 | CWA-05 |
 | `cloudwatch.alarm.set-same-state` | `no-change` | aws-recorded | 2.3 | CWA-17 |

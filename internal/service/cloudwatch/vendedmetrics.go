@@ -22,15 +22,17 @@ type QueueCounts struct {
 	Delayed int
 }
 
-// QueueSampler reads a queue's counts for the AWS/SQS metrics an alarm
-// evaluation samples (cloudwatch-alarms.md 3.9). It is called on the timer
-// goroutine with no cell held, so it must neither block nor invoke an
-// operation (ADR 0006); the server binds it to SQS (ADR 0015 amendment of
-// 2026-12-29).
+// QueueSampler reads a queue for the AWS/SQS metrics an alarm evaluation
+// samples (cloudwatch-alarms.md 3.9). It is called on the timer goroutine
+// with no cell held, so it must neither block nor invoke an operation (ADR
+// 0006); the server binds it to SQS (ADR 0015 amendment of 2026-12-29). In
+// each method ok is false when scope has no such queue.
 type QueueSampler interface {
-	// QueueCounts counts the messages of scope's queue at an instant; ok
-	// is false when there is no such queue.
+	// QueueCounts counts the queue's messages at an instant.
 	QueueCounts(scope aws.Scope, queue string, at clock.Instant) (counts QueueCounts, ok bool)
+	// OldestMessageAge is how long before an instant the oldest message
+	// the age metric covers entered the queue, 0 when it covers none.
+	OldestMessageAge(scope aws.Scope, queue string, at clock.Instant) (age time.Duration, ok bool)
 }
 
 // The namespace and the one dimension of the metrics SQS publishes
@@ -40,11 +42,27 @@ const (
 	queueNameDimension = "QueueName"
 )
 
-// queueMetric is a vended metric understudy samples: one count of one
+// queueMetric is a vended metric understudy samples: one value of one
 // queue.
 type queueMetric struct {
 	name, queue string
-	count       func(QueueCounts) int
+	unit        cloudwatchapi.StandardUnit
+	// read reads the metric's value of a queue, as QueueSampler does.
+	read func(q QueueSampler, scope aws.Scope, queue string, at clock.Instant) (v float64, ok bool)
+}
+
+// readCount reads the count pick takes of a queue's counts.
+func readCount(pick func(QueueCounts) int) func(QueueSampler, aws.Scope, string, clock.Instant) (float64, bool) {
+	return func(q QueueSampler, scope aws.Scope, queue string, at clock.Instant) (float64, bool) {
+		counts, ok := q.QueueCounts(scope, queue, at)
+		return float64(pick(counts)), ok
+	}
+}
+
+// readAge reads a queue's oldest message age in whole seconds.
+func readAge(q QueueSampler, scope aws.Scope, queue string, at clock.Instant) (float64, bool) {
+	age, ok := q.OldestMessageAge(scope, queue, at)
+	return float64(age / time.Second), ok
 }
 
 // queueMetricOf is the queue metric an alarm watches; ok is false for any
@@ -54,14 +72,16 @@ func queueMetricOf(in *cloudwatchapi.PutMetricAlarmInput) (m queueMetric, ok boo
 		len(in.Dimensions) != 1 || in.Dimensions[0].Name != queueNameDimension {
 		return queueMetric{}, false
 	}
-	m = queueMetric{name: *in.MetricName, queue: in.Dimensions[0].Value}
+	m = queueMetric{name: *in.MetricName, queue: in.Dimensions[0].Value, unit: cloudwatchapi.StandardUnitCount}
 	switch m.name {
 	case "ApproximateNumberOfMessagesVisible":
-		m.count = func(c QueueCounts) int { return c.Visible }
+		m.read = readCount(func(c QueueCounts) int { return c.Visible })
 	case "ApproximateNumberOfMessagesNotVisible":
-		m.count = func(c QueueCounts) int { return c.NotVisible }
+		m.read = readCount(func(c QueueCounts) int { return c.NotVisible })
 	case "ApproximateNumberOfMessagesDelayed":
-		m.count = func(c QueueCounts) int { return c.Delayed }
+		m.read = readCount(func(c QueueCounts) int { return c.Delayed })
+	case "ApproximateAgeOfOldestMessage":
+		m.unit, m.read = cloudwatchapi.StandardUnitSeconds, readAge
 	default:
 		return queueMetric{}, false
 	}
@@ -102,14 +122,13 @@ func (s *Service) sampleFor(ref alarmRef, due clock.Instant) *sample {
 	if !w.ok {
 		return nil
 	}
-	counts, ok := s.queues.QueueCounts(ref.scope, w.metric.queue, due)
+	v, ok := w.metric.read(s.queues, ref.scope, w.metric.queue, due)
 	if !ok {
 		return nil
 	}
-	v := float64(w.metric.count(counts))
 	return &sample{metric: w.metric, point: Point{
 		At:    sampledMinute(due),
-		Unit:  string(cloudwatchapi.StandardUnitCount),
+		Unit:  string(w.metric.unit),
 		Stats: Stats{SampleCount: 1, Sum: v, Minimum: v, Maximum: v},
 	}}
 }

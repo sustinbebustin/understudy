@@ -71,9 +71,18 @@ func alarmSwitches() []fidelity.Entry {
 			// AWS documents the metrics, their unit and dimension; it
 			// publishes them every minute for every active queue, where
 			// understudy samples a queue as an alarm on it is evaluated.
-			Name: "cloudwatch.alarm.vended-metrics", Value: "sqs-queue-counts,sampled-by-evaluations",
+			Name: "cloudwatch.alarm.vended-metrics", Value: "sqs-queue-counts-and-oldest-message-age,sampled-by-evaluations",
 			Label: evidence.AWSDoc, Ref: alarmResearch + "#39-vended-metrics",
 			Ops:     append(alarmEvaluationOps(), "cloudwatch.GetMetricData", "cloudwatch.GetMetricStatistics", "cloudwatch.ListMetrics"),
+			Settles: fidelity.NoScenario{Reason: "unrecorded: no recording holds AWS/SQS metric data"},
+		},
+		{
+			// What AWS's pages leave open about the age: its value with no
+			// message to report, whether a message move task restarts it,
+			// and whether receives before a redrive count (sqs.md 9.4).
+			Name: "cloudwatch.alarm.oldest-message-age", Value: "zero-when-none,restarts-at-move-task,receives-of-its-queue",
+			Label: evidence.Inferred, Ref: alarmResearch + "#39-vended-metrics",
+			Ops:     append(alarmEvaluationOps(), "cloudwatch.GetMetricData", "cloudwatch.GetMetricStatistics"),
 			Settles: fidelity.NoScenario{Reason: "unrecorded: no recording holds AWS/SQS metric data"},
 		},
 		{
