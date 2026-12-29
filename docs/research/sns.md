@@ -77,7 +77,7 @@ Settable (CreateTopic `Attributes`, `SetTopicAttributes`) per the model ([Smithy
 | `MaximumMessageSize` | 1024 to 1048576, default 262144; above 256 KiB the topic must have 100 or fewer subscriptions, all SQS, Firehose or Lambda, else `InvalidParameter` |
 | `SignatureVersion` | `1` default (SHA1withRSA) or `2` (SHA256withRSA); absent from GetTopicAttributes means 1 |
 | `TracingConfig` | `PassThrough` (default) or `Active`; standard topics only |
-| `KmsMasterKeyId` | SSE key |
+| `KmsMasterKeyId` | SSE key. The KMS call for an EventBridge event into the topic must not carry `aws:SourceArn` or `aws:SourceAccount` (iam-enforcement-surfaces.md 8.1) |
 | `{HTTP,Firehose,Lambda,Application,SQS}{Success,Failure}FeedbackRoleArn`, `...SuccessFeedbackSampleRate` (0-100) | delivery status logging |
 | `ContentBasedDeduplication` | FIFO only; default `false` |
 | `FifoThroughputScope` | FIFO only; `Topic` (default) or `MessageGroup` |

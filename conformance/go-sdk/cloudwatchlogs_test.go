@@ -334,6 +334,11 @@ func TestLogsEvents(t *testing.T) {
 			{`{ ($.user.id = 8) || ($.latency >= 250) }`, nil, []string{appMessages[2], appMessages[3]}},
 			{`{ $.missing NOT EXISTS && $.level = "info" }`, nil, []string{appMessages[3]}},
 			{"%unavail[a-z]+%", nil, []string{appMessages[1]}},
+			// A repetition without its minimum counts from zero: "Either m
+			// or n can be omitted", says the filter pattern syntax page of
+			// {m, n}. Documentation only; no recording sends one.
+			{"%ER{,2}OR%", nil, []string{appMessages[1], "ERROR worker crashed"}},
+			{"%ER{,1}OR%", nil, nil},
 		}
 		for _, c := range cases {
 			if got := filter(c.pattern, c.streams...); !slices.Equal(got, c.want) {

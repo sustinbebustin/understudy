@@ -2,12 +2,14 @@ package kms
 
 import (
 	"context"
+	"strings"
 
 	"github.com/sustinbebustin/understudy/internal/api/kmsapi"
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awserr"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/registry"
+	"github.com/sustinbebustin/understudy/internal/store"
 )
 
 // resolvedFirst is the coverage note of the operations that accept an
@@ -32,29 +34,21 @@ const keyIDResolvedFirst = "under iam.enforce, a key that does not exist answers
 // otherwise fully implemented.
 func keyIDPartial() registry.Partial { return registry.Partial{Note: keyIDResolvedFirst} }
 
-// mintedOnAnyResource is the coverage note of the operations whose first
-// use of an alias/aws/<service> alias creates the AWS managed key it names
-// (keyFor): the call is authorized and access-recorded before the key
-// exists, so it names no key and is asked about "*", and the policy
-// rendered from the record grants the action on "*", an over-grant. Asking
-// about the key instead needs the key created before authorization, and
-// whether AWS creates it for a caller it then denies is unrecorded: AWS
-// documents only that the key is created on first use (iam-sts-kms.md 5.4).
-const mintedOnAnyResource = "the first use of an alias/aws/<service> alias, which creates that AWS managed key, is authorized and recorded on * because the key does not exist yet, so the policy grants the action on * (an over-grant); later uses are recorded on the key; whether AWS creates the key before it authorizes the call is unknown (iam-sts-kms.md 5.4)"
-
 // declareAuthorization states what each KMS operation is authorized on
 // (iam-evaluation.md 2.1, 4): an operation that takes a key id or key ARN
 // only is asked about that key at step 8, once a key that does not exist
 // answered NotFoundException (kernel.ResolveFirst); one that also takes an
 // alias is asked about the key the alias names once KMS resolved it
 // (kernel.AuthorizedAfterResolve), Decrypt and ReEncrypt also about the key
-// the ciphertext names; an alias operation about the alias and its keys. It
-// runs after the bind sites, whose bindings it extends.
+// the ciphertext names; an alias operation about the alias and its keys. An
+// operation whose use creates an AWS managed key is asked about that key
+// from the first use on (usedKeysOf). It runs after the bind sites, whose
+// bindings it extends.
 func (s *Service) declareAuthorization(b *kernel.Binder) {
-	kernel.Declare(b, kmsapi.OpDescribeKey, keyResolved(s, func(in *kmsapi.DescribeKeyInput) *string { return &in.KeyId })...)
-	kernel.Declare(b, kmsapi.OpEncrypt, keyResolved(s, func(in *kmsapi.EncryptInput) *string { return &in.KeyId })...)
-	kernel.Declare(b, kmsapi.OpDecrypt, keyResolved(s, func(in *kmsapi.DecryptInput) *string { return in.KeyId })...)
-	kernel.Declare(b, kmsapi.OpReEncrypt, keyResolved(s, func(in *kmsapi.ReEncryptInput) *string { return &in.DestinationKeyId })...)
+	kernel.Declare(b, kmsapi.OpDescribeKey, keyResolved(s, s.usedKeysOf, func(in *kmsapi.DescribeKeyInput) *string { return &in.KeyId })...)
+	kernel.Declare(b, kmsapi.OpEncrypt, keyResolved(s, s.usedKeysOf, func(in *kmsapi.EncryptInput) *string { return &in.KeyId })...)
+	kernel.Declare(b, kmsapi.OpDecrypt, keyResolved(s, s.keysOf, func(in *kmsapi.DecryptInput) *string { return in.KeyId })...)
+	kernel.Declare(b, kmsapi.OpReEncrypt, keyResolved(s, s.usedKeysOf, func(in *kmsapi.ReEncryptInput) *string { return &in.DestinationKeyId })...)
 	// ReEncrypt needs kms:ReEncryptFrom on the key that sealed the
 	// ciphertext and kms:ReEncryptTo on the destination key, each on its
 	// own key, never crossed (iam-enforcement-surfaces.md 10.2, 12.6; the
@@ -67,10 +61,10 @@ func (s *Service) declareAuthorization(b *kernel.Binder) {
 			return s.sealedBy(c, in.CiphertextBlob)
 		}),
 		kernel.WithResourcesFor([]registry.IAMAction{{Prefix: "kms", Name: "ReEncryptTo"}}, func(c *kernel.Call, in *kmsapi.ReEncryptInput) []aws.ARN {
-			return s.keysOf(c, in.DestinationKeyId)
+			return s.usedKeysOf(c, in.DestinationKeyId)
 		}))
-	kernel.Declare(b, kmsapi.OpGenerateDataKey, keyResolved(s, func(in *kmsapi.GenerateDataKeyInput) *string { return &in.KeyId })...)
-	kernel.Declare(b, kmsapi.OpGenerateDataKeyWithoutPlaintext, keyResolved(s, func(in *kmsapi.GenerateDataKeyWithoutPlaintextInput) *string { return &in.KeyId })...)
+	kernel.Declare(b, kmsapi.OpGenerateDataKey, keyResolved(s, s.usedKeysOf, func(in *kmsapi.GenerateDataKeyInput) *string { return &in.KeyId })...)
+	kernel.Declare(b, kmsapi.OpGenerateDataKeyWithoutPlaintext, keyResolved(s, s.usedKeysOf, func(in *kmsapi.GenerateDataKeyWithoutPlaintextInput) *string { return &in.KeyId })...)
 
 	kernel.Declare(b, kmsapi.OpUpdateKeyDescription, keyNamed(s, func(in *kmsapi.UpdateKeyDescriptionInput) string { return in.KeyId }))
 	kernel.Declare(b, kmsapi.OpEnableKey, keyNamed(s, func(in *kmsapi.EnableKeyInput) string { return in.KeyId }))
@@ -132,19 +126,62 @@ func keyNamed[In any](s *Service, id func(*In) string) kernel.BindOption {
 }
 
 // keyResolved authorizes an operation on the key a key id, key ARN, alias
-// name or alias ARN names once KMS resolved it; the key an alias names is
-// read before the handler, and a reference to nothing names no key, so the
-// handler answers it before anything is asked.
-func keyResolved[In any](s *Service, id func(*In) *string) []kernel.BindOption {
+// name or alias ARN names once KMS resolved it, as resolve (keysOf or
+// usedKeysOf) reads it; the key an alias names is read before the handler,
+// and a reference to nothing names no key, so the handler answers it before
+// anything is asked. These are the operations a service calls for its
+// caller, whose use of the service's AWS managed key that key's policy
+// grants (managedKeyGrants).
+func keyResolved[In any](s *Service, resolve func(*kernel.Call, string) []aws.ARN, id func(*In) *string) []kernel.BindOption {
 	return []kernel.BindOption{
 		kernel.WithResources(func(c *kernel.Call, in *In) []aws.ARN {
 			if ref := id(in); ref != nil {
-				return s.keysOf(c, *ref)
+				return resolve(c, *ref)
 			}
 			return nil
 		}),
 		kernel.AuthorizedAfterResolve(),
+		kernel.GrantedByResource(s.managedKeyGrants),
 	}
+}
+
+// managedKeyGrants reports a call that a service forwards for its caller on
+// that service's own AWS managed key, whose policy grants the account's
+// principals through the service alone (managedKey.policy), so an identity
+// policy need not (iam-evaluation.md 4.3). The DescribeKey CloudWatch Logs
+// forwards on aws/s3 is not one: the key's policy leaves it to the caller's
+// identity policies. Nor is the call SQS forwards for a delivery: the policy
+// grants no service principal (iam-enforcement-surfaces.md 7.1).
+func (s *Service) managedKeyGrants(c *kernel.Call, key aws.ARN) bool {
+	if _, delivery := c.ForwardedDelivery(); delivery {
+		return false
+	}
+	forwarder, forwarded := c.ForwardedBy()
+	id, isKey := strings.CutPrefix(key.Resource, "key/")
+	scope, serr := aws.ScopeOf(key)
+	if !forwarded || !isKey || serr != nil {
+		return false
+	}
+	m, managed := s.managedKeyOf(scope, id)
+	return managed && m.service() == forwarder.SigningName
+}
+
+// managedKeyOf returns which AWS managed key the key id of scope is: one an
+// alias/aws/ alias names, or one a first use named and has not created, as
+// when it was refused.
+func (s *Service) managedKeyOf(scope aws.Scope, id string) (managedKey, bool) {
+	m, ok := store.View2(s.cells, scope, func(st *State) (managedKey, bool) {
+		for _, m := range managedKeys() {
+			if a, ok := st.Aliases[m.alias]; ok && a.KeyID == id {
+				return m, true
+			}
+		}
+		return managedKey{}, false
+	})
+	if ok {
+		return m, true
+	}
+	return s.managed.key(scope, id)
 }
 
 // sealedBy is the key a ciphertext blob names as its sealer; none for

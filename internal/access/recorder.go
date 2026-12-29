@@ -23,7 +23,8 @@ type Mode interface{ isMode() }
 type Direct struct{}
 
 // AsCaller is a forward-access call AWS charges to the original caller: S3,
-// Secrets Manager and SQS calling KMS (iam-sts-kms.md 5.8).
+// Secrets Manager and SQS calling KMS (iam-sts-kms.md 5.8). One made while a
+// service principal delivers is that delivery's, an AsService.
 type AsCaller struct{}
 
 // AsExecutionRole is a call AWS makes as a function's execution role: event
@@ -33,7 +34,8 @@ type AsCaller struct{}
 type AsExecutionRole struct{}
 
 // AsService is a delivery a service principal makes from Source, gated by
-// the target's resource policy. SourceAccount is the aws:SourceAccount the
+// the target's resource policy, or a call the target forwards to store it,
+// such as SQS's to the key of an encrypted queue. SourceAccount is the aws:SourceAccount the
 // delivery sends, zero when it sends none (iam-enforcement-surfaces.md 8.1).
 type AsService struct {
 	Source        aws.ARN
@@ -94,6 +96,11 @@ type Pair struct {
 	// such as "states.amazonaws.com"; "" when it sent none. A policy grants
 	// the pass on that condition (iam-enforcement-surfaces.md 12.6).
 	PassedToService string
+	// GrantedByResource is a pair the resource's own policy grants every
+	// principal of its account, such as an SSE-KMS write under an AWS managed
+	// key (iam-evaluation.md 4.3). The record keeps it; Policy leaves it out,
+	// since the caller needs no permission of its own.
+	GrantedByResource bool
 }
 
 // EntryProblem is why Record refused an Entry.
@@ -173,9 +180,12 @@ type Use struct {
 	// PassedToService is the Pair's: uses of iam:PassRole that pass a role
 	// to different services are kept apart.
 	PassedToService string
-	Calls           int // every call, failures included
-	Failures        int
-	First, Last     time.Time
+	// GrantedByResource is the Pair's: a use the resource's policy grants is
+	// kept apart from one that needs the caller's own permission.
+	GrantedByResource bool
+	Calls             int // every call, failures included
+	Failures          int
+	First, Last       time.Time
 }
 
 // Scope is what a Use's action was called on.
@@ -302,6 +312,7 @@ type useKey struct {
 	action    registry.IAMAction
 	resource  Scope
 	passedTo  string
+	granted   bool
 }
 
 // Record adds a call. It refuses, with an *EntryError and recording
@@ -331,7 +342,10 @@ func (r *Recorder) Record(e Entry) error {
 	for _, k := range useKeys(principal, e) {
 		u, ok := r.uses[k]
 		if !ok {
-			u = &Use{Principal: principal, Mode: e.Mode, Action: k.action, Resource: k.resource, PassedToService: k.passedTo, First: e.At, Last: e.At}
+			u = &Use{
+				Principal: principal, Mode: e.Mode, Action: k.action, Resource: k.resource,
+				PassedToService: k.passedTo, GrantedByResource: k.granted, First: e.At, Last: e.At,
+			}
 			r.uses[k] = u
 		}
 		u.Calls++
@@ -354,25 +368,24 @@ func (r *Recorder) Record(e Entry) error {
 // onto its own source, or a repeated action) counts once.
 func useKeys(principal Principal, e Entry) []useKey {
 	var out []useKey
-	add := func(action registry.IAMAction, res Scope, passedTo string) {
-		k := useKey{principal: principal, mode: e.Mode, action: action, resource: res, passedTo: passedTo}
+	add := func(p Pair) {
+		k := useKey{principal: principal, mode: e.Mode, action: p.Action, resource: p.Resource, passedTo: p.PassedToService, granted: p.GrantedByResource}
 		if !slices.Contains(out, k) {
 			out = append(out, k)
 		}
 	}
 	if e.Pairs != nil {
 		for _, p := range e.Pairs {
-			res := p.Resource
-			if on, ok := res.(OnResource); ok {
-				res = scopeOf(on.ARN)
+			if on, ok := p.Resource.(OnResource); ok {
+				p.Resource = scopeOf(on.ARN)
 			}
-			add(p.Action, res, p.PassedToService)
+			add(p)
 		}
 		return out
 	}
 	for _, action := range e.Actions {
 		for _, res := range scopesFor(action, e.Service, e.Resources) {
-			add(action, res, "")
+			add(Pair{Action: action, Resource: res})
 		}
 	}
 	return out
@@ -437,9 +450,21 @@ func (r *Recorder) Usage(f Filter) []Use {
 			cmp.Compare(a.PassedToService, b.PassedToService),
 			cmp.Compare(modeRank(a.Mode), modeRank(b.Mode)),
 			cmp.Compare(modeSource(a.Mode), modeSource(b.Mode)),
+			compareBools(a.GrantedByResource, b.GrantedByResource),
 		)
 	})
 	return out
+}
+
+// compareBools orders false before true.
+func compareBools(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case b:
+		return -1
+	}
+	return 1
 }
 
 // Policy returns the least-privilege identity policy for principal
@@ -455,7 +480,8 @@ func (r *Recorder) Usage(f Filter) []Use {
 // and a statement left with no action is dropped: the document allows the
 // same pairs and is smaller, while the record itself is unchanged.
 // sts:GetCallerIdentity is left out: it needs no permission
-// and no policy can deny it (iam-enforcement-surfaces.md 5.1, 12.6). A
+// and no policy can deny it (iam-enforcement-surfaces.md 5.1, 12.6). So is a
+// use the resource's own policy grants (Use.GrantedByResource). A
 // Role's policy covers every session of the role. ok is false when
 // principal is nil or has no recorded use but those: there is no policy to
 // write, and IAM rejects one without statements.
@@ -501,13 +527,13 @@ type policyGroups struct {
 	patterns []policydoc.Grant
 }
 
-// groupUses groups uses for Policy, leaving out the actions that need no
-// permission.
+// groupUses groups uses for Policy, leaving out those that need no
+// permission of the caller's.
 func groupUses(uses []Use) policyGroups {
 	gs := policyGroups{actions: map[policyGroup][]string{}, exact: map[policyGroup]aws.ARN{}}
 	for i := range uses {
 		u := &uses[i]
-		if needsNoPermission(u.Action) {
+		if u.GrantedByResource || needsNoPermission(u.Action) {
 			continue
 		}
 		g := policyGroup{service: u.Action.Prefix, resource: renderedScope(u.Mode, u.Resource), passedTo: u.PassedToService}

@@ -101,36 +101,20 @@ func TestDockerStreamPutItemReachesTheFunction(t *testing.T) {
 		t.Fatalf("PutItem answered %d %s", put.Response.Status, put.Response.Body)
 	}
 
-	// The append wakes the reader from a goroutine the work tracker does not
-	// count, so settling alone can end before the reader's step starts:
-	// settle until the function has logged an event, for at most two
-	// minutes of wall time.
-	events := func() []string {
-		var out []string
-		for _, m := range s.logs.messages() {
-			if rest, ok := strings.CutPrefix(m, "EVENT "); ok {
-				out = append(out, strings.TrimSpace(rest))
-			}
-		}
-		return out
+	// One settle is enough, for at most two minutes of wall time: the
+	// PutItem appends to the stream before it answers, the append wakes the
+	// mapping's reader, and that wake is tracked work until the reader's
+	// poll is armed (ARCHITECTURE.md 16), so settle waits for the
+	// invocation.
+	if _, err := s.k.Settle(t.Context(), 2*time.Minute); err != nil {
+		t.Fatalf("%v; logs %q", err, s.logs.messages())
 	}
-	deadline := time.After(2 * time.Minute)
-	tick := time.NewTicker(20 * time.Millisecond)
-	defer tick.Stop()
-	for len(events()) == 0 {
-		if _, err := s.k.Settle(t.Context(), time.Minute); err != nil {
-			t.Fatal(err)
-		}
-		select {
-		case <-deadline:
-			t.Fatalf("no event reached the function within two minutes; logs %q", s.logs.messages())
-		case <-tick.C:
+	var delivered []string
+	for _, m := range s.logs.messages() {
+		if rest, ok := strings.CutPrefix(m, "EVENT "); ok {
+			delivered = append(delivered, strings.TrimSpace(rest))
 		}
 	}
-	if _, err := s.k.Settle(t.Context(), time.Minute); err != nil {
-		t.Fatal(err)
-	}
-	delivered := events()
 	if len(delivered) != 1 {
 		t.Fatalf("the function was invoked with %d events, want 1: %q", len(delivered), delivered)
 	}

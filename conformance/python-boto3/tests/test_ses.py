@@ -156,6 +156,27 @@ def test_template_lifecycle(ses: Any) -> None:
     assert error_code(exc.value) == "TemplateDoesNotExist"
 
 
+def test_deleting_each_page_of_templates_leaves_none(ses: Any, cleanup: Any) -> None:
+    # The teardown loop: walk the paginator and delete each page as it is
+    # read. A template that exists from the first page to the last is listed,
+    # so none is left: understudy's listing rule (inferred), since what AWS
+    # does when templates are deleted between pages is unrecorded (ses.md
+    # 5.3). 25 templates span three pages of the default 10 (model).
+    prefix = uniq("conf-ses-walk")
+    names = [f"{prefix}-{i:02}" for i in range(25)]
+    for name in names:
+        ses.create_template(Template={"TemplateName": name, "TextPart": "t"})
+        cleanup.add(ses.delete_template, TemplateName=name)
+    listed = []
+    for page in ses.get_paginator("list_templates").paginate():
+        ours = [m["Name"] for m in page["TemplatesMetadata"] if m["Name"].startswith(prefix)]
+        listed += ours
+        for name in ours:
+            ses.delete_template(TemplateName=name)
+    assert sorted(listed) == names
+    assert [n for n in _template_names(ses) if n.startswith(prefix)] == []
+
+
 def test_send_templated_email_renders_names(ses: Any, admin: Admin, cleanup: Any) -> None:
     sender = uniq("conf-ses-tmpl") + "@example.com"
     ses.verify_email_identity(EmailAddress=sender)

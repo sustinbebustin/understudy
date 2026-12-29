@@ -23,21 +23,23 @@
 // The shims (ARCHITECTURE.md 15) keep, per account, region and table, what
 // Local drops or answers wrongly: a Table record holds the tags, seeded
 // from CreateTable.Tags, the TTL specification, point-in-time recovery,
-// the table class, KMS encryption, warm throughput, the TableId and the
-// emulator-clock instants of creation and of the last switch to
-// PAY_PER_REQUEST. The tag, TTL and continuous-backup operations are
-// answered from it and never reach Local; in particular a TTL
+// the table class, KMS encryption, warm throughput, on-demand maximums, the
+// TableId and the emulator-clock instants of creation and of the last
+// switch to PAY_PER_REQUEST. The tag, TTL and continuous-backup operations
+// are answered from it and never reach Local; in particular a TTL
 // specification never does, so Local's wall-clock sweeper stays off. Every
 // table description Local writes is completed from it (describe.go): the
 // WarmThroughput Terraform waits on, of the table in DescribeTable and
 // UpdateTable answers and of each global secondary index, TableId,
-// TableClassSummary, SSEDescription, the timestamps, CREATING on
+// TableClassSummary, SSEDescription, the table's on-demand maximums, which
+// Local drops on the next UpdateTable, the timestamps, CREATING on
 // CreateTable, UPDATING on UpdateTable and DELETING on DeleteTable, less
-// the members AWS leaves out of each operation's answer. An
-// UpdateTable of only the members the shims own is answered with Local's
-// description instead of Local's "Nothing to update". The TTL sweep runs on
-// the emulator clock (ttl.go), and snapshot export, import and reset reach
-// Local table by table (snapshot.go, reset.go).
+// the on-demand maximums that are not set and the members AWS leaves out of
+// each operation's answer. An UpdateTable of only the members the shims own
+// is answered with Local's description instead of Local's "Nothing to
+// update". The TTL sweep runs on the emulator clock (ttl.go), and snapshot
+// export, import and reset reach Local table by table (snapshot.go,
+// reset.go).
 //
 // A client request is forwarded as its own bytes (FromClient), {} for an
 // empty body, so Local decodes exactly what the client sent (ADR 0014
@@ -107,10 +109,10 @@
 //   - A table Local holds that the shim does not record (kept under
 //     --persist without the archive) is adopted by the first tag, TTL,
 //     continuous-backup or UpdateTable operation naming it, with Local's
-//     CreationDateTime and last switch to PAY_PER_REQUEST and a TableId
-//     derived from its path; DescribeTable alone adopts nothing. Snapshot
-//     save exports it by Local's own table list, so the load, which
-//     deletes every table of the scope, brings it back.
+//     CreationDateTime, last switch to PAY_PER_REQUEST and on-demand
+//     maximums, and a TableId derived from its path; DescribeTable alone
+//     adopts nothing. Snapshot save exports it by Local's own table list,
+//     so the load, which deletes every table of the scope, brings it back.
 //   - Tags follow AWS's limits: at most 50 per table, and no key starting
 //     with aws: in any letter case.
 //   - Enabling point-in-time recovery without RecoveryPeriodInDays sets 35

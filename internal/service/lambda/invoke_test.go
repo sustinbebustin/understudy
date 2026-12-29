@@ -16,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sustinbebustin/understudy/internal/api/iamapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
 	"github.com/sustinbebustin/understudy/internal/aws"
@@ -42,8 +43,9 @@ import (
 const dockerEndpoint = "unix:///var/run/docker.sock"
 
 // execHarness is a kernel with the Lambda control plane, its Execution
-// over a pool of fake containers, and stub CloudWatch Logs handlers that
-// keep what function logs deliver.
+// over a pool of fake containers, a stub IAM that holds the execution
+// roles, and stub CloudWatch Logs handlers that keep what function logs
+// deliver.
 type execHarness struct {
 	*harness
 	x        *lambda.Execution
@@ -52,6 +54,7 @@ type execHarness struct {
 	images   *fakeImages
 	code     *codestore.Store
 	output   *fakeOutput
+	roles    *iamRoles
 	logs     *logSink
 }
 
@@ -63,6 +66,8 @@ type execConfig struct {
 	svc  lambda.Options
 	pool *pool.Options
 	exec lambda.ExecutionOptions
+	// bindLogs binds CloudWatch Logs; the harness's logSink by default.
+	bindLogs func(k *kerneltest.K)
 }
 
 // execOptions adjusts the harness's execConfig.
@@ -82,7 +87,7 @@ func runExec(t *testing.T, handler pooltest.Handler, fn func(h *execHarness), op
 	t.Helper()
 	kerneltest.Run(t, func(k *kerneltest.K) {
 		withExec(k, handler, nil, fn, opts...)
-	}, kerneltest.Services(lambdaapi.Service(), logsapi.Service()))
+	}, kerneltest.Services(lambdaapi.Service(), iamapi.Service(), logsapi.Service()))
 }
 
 // linkTo forwards the kernel's Linker to the Execution, which is built
@@ -122,7 +127,7 @@ func runLinkedExec(t *testing.T, handler pooltest.Handler, fn func(h *execHarnes
 		if err != nil {
 			t.Fatal(err)
 		}
-		reg, err := registry.New(lambdaapi.Service(), logsapi.Service())
+		reg, err := registry.New(lambdaapi.Service(), iamapi.Service(), logsapi.Service())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,12 +179,15 @@ func withExec(k *kerneltest.K, handler pooltest.Handler, link *linkTo, fn func(h
 		images:   &fakeImages{},
 		code:     code,
 		output:   newFakeOutput(),
+		roles:    newIAMRoles(),
 		logs:     &logSink{},
 	}
 	cfg := execConfig{
 		svc:  lambda.Options{Images: h.images},
-		pool: &pool.Options{Launcher: h.launcher, Runtime: h.runtime, Clock: k.Clock},
+		pool: &pool.Options{Launcher: printingLauncher{FakeLauncher: h.launcher, output: h.output}, Runtime: h.runtime, Clock: k.Clock},
 		exec: lambda.ExecutionOptions{Docker: dockerEndpoint, Images: h.images, Code: code, Logs: h.output},
+
+		bindLogs: func(k *kerneltest.K) { h.logs.stub(k.Kernel) },
 	}
 	for _, opt := range opts {
 		opt(&cfg)
@@ -205,7 +213,8 @@ func withExec(k *kerneltest.K, handler pooltest.Handler, link *linkTo, fn func(h
 	if link != nil {
 		link.set(h.x)
 	}
-	h.logs.stub(k.Kernel)
+	h.roles.stub(k.Kernel)
+	cfg.bindLogs(k)
 	defer func() {
 		if err := h.x.Close(context.Background()); err != nil {
 			k.Errorf("Close: %v", err)
@@ -272,9 +281,17 @@ type fakeImages struct {
 	built map[string]string // tag -> image ID
 	refs  []string
 	pulls []string
+	// during, when set, runs inside every request, before it answers.
+	during func()
 }
 
 func (f *fakeImages) EnsureImage(_ context.Context, image string, arch launcher.Architecture, _ func(docker.Progress)) (launcher.Image, error) {
+	f.mu.Lock()
+	during := f.during
+	f.mu.Unlock()
+	if during != nil {
+		during()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.refs = append(f.refs, image)
@@ -303,6 +320,13 @@ func (f *fakeImages) pulled() []string {
 	return slices.Clone(f.pulls)
 }
 
+// setDuring makes fn run inside every later request.
+func (f *fakeImages) setDuring(fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.during = fn
+}
+
 // build makes tag a local build with image ID id.
 func (f *fakeImages) build(tag, id string) {
 	f.mu.Lock()
@@ -322,6 +346,10 @@ type fakeOutput struct {
 	// the launcher follows a container's output from its start, so a
 	// follower that subscribes late still reads it.
 	unclaimed []launcher.Line
+	// lagging holds what containers print in held until they end, as a
+	// loaded Docker daemon delivers output late.
+	lagging bool
+	held    map[string][]launcher.Line
 }
 
 func newFakeOutput() *fakeOutput { return &fakeOutput{lines: map[string]chan launcher.Line{}} }
@@ -364,17 +392,79 @@ func (f *fakeOutput) End() {
 	}
 }
 
+// EndOf stops one container's output, as killing it does: what it printed
+// arrives first, however late.
+func (f *fakeOutput) EndOf(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if ch, ok := f.lines[id]; ok {
+		for _, line := range f.held[id] {
+			ch <- line
+		}
+		delete(f.held, id)
+		delete(f.lines, id)
+		close(ch)
+	}
+}
+
+// Lag delivers what containers print from now on only once they end.
+func (f *fakeOutput) Lag() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lagging, f.held = true, map[string][]launcher.Line{}
+}
+
 // Print writes text as a line of output of every followed container.
 func (f *fakeOutput) Print(text string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	line := launcher.Line{Stream: docker.Stdout, Text: text}
 	if len(f.lines) == 0 {
-		f.unclaimed = append(f.unclaimed, line)
+		f.unclaimed = append(f.unclaimed, launcher.Line{Stream: docker.Stdout, Text: text})
 	}
-	for _, ch := range f.lines {
+	for id := range f.lines {
+		f.printLocked(id, text)
+	}
+}
+
+// PrintTo writes text as a line of output of one container.
+func (f *fakeOutput) PrintTo(id, text string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.printLocked(id, text)
+}
+
+func (f *fakeOutput) printLocked(id, text string) {
+	line := launcher.Line{Stream: docker.Stdout, Text: text}
+	switch ch, ok := f.lines[id]; {
+	case !ok:
+	case f.lagging:
+		f.held[id] = append(f.held[id], line)
+	default:
 		ch <- line
 	}
+}
+
+// printingLauncher is a FakeLauncher whose containers' output ends when it
+// kills or removes them.
+type printingLauncher struct {
+	*pooltest.FakeLauncher
+	output *fakeOutput
+}
+
+func (l printingLauncher) Kill(ctx context.Context, id string) error {
+	err := l.FakeLauncher.Kill(ctx, id)
+	if err == nil {
+		l.output.EndOf(id)
+	}
+	return err
+}
+
+func (l printingLauncher) Remove(ctx context.Context, id string) error {
+	err := l.FakeLauncher.Remove(ctx, id)
+	if err == nil {
+		l.output.EndOf(id)
+	}
+	return err
 }
 
 // logSink stubs the CloudWatch Logs operations function logs use and keeps

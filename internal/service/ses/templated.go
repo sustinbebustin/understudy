@@ -17,10 +17,10 @@ const sendTemplatedEmailCoverage = "journal-only as SendEmail; the stored templa
 	"and rendered subject and bodies only for {{name}} and dotted-path tags; other Handlebars constructs record a render gap, " +
 	"and the send is still accepted, as SES accepts before rendering; so do a value TemplateData lacks, a string holding " +
 	"a character Handlebars escapes and any value but a string, boolean or integer, whose rendering on SES is unrecorded; " +
-	"TemplateArn answers NotImplemented"
+	"TemplateArn answers NotImplemented; " + sendAuthorizationCoverage
 
-// bindSendTemplated binds v1 SendTemplatedEmail, whose resource is its
-// sender's identity ARN.
+// bindSendTemplated binds v1 SendTemplatedEmail, whose resources are
+// sendResources: the stored template is not one of them.
 func (s *Service) bindSendTemplated(b sesapi.Binder) {
 	b.SendTemplatedEmail(s.sendTemplatedEmail, registry.Partial{Note: sendTemplatedEmailCoverage},
 		kernel.WithoutSecondaryActions(),
@@ -29,11 +29,7 @@ func (s *Service) bindSendTemplated(b sesapi.Binder) {
 			return addressKeys(in.Source, d.ToAddresses, d.CcAddresses, d.BccAddresses)
 		})),
 		kernel.WithResources(func(c *kernel.Call, in *sesapi.SendTemplatedEmailInput) []aws.ARN {
-			a, bad := parseAddress(in.Source)
-			if bad != nil {
-				return nil
-			}
-			return []aws.ARN{identityARN(c.Scope(), a.Address)}
+			return sourceResources(c.Scope(), in.Source, in.ConfigurationSetName)
 		}))
 }
 

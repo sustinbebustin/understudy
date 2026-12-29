@@ -146,7 +146,7 @@ func (s *Service) mint(c *kernel.Call, m mintRef) (Key, *awserr.Error) {
 			tx.Unchanged()
 			return k, nil
 		}
-		k, err := s.newKey(a.in, now, kmsapi.KeyManagerTypeAws, m.key.description, m.key.policy(a.in))
+		k, err := newKey(a.in, s.managed.of(m), now, kmsapi.KeyManagerTypeAws, m.key.description, m.key.policy(a.in))
 		if err != nil {
 			return Key{}, err
 		}
@@ -203,6 +203,10 @@ type managedKey struct {
 	alias, serviceName, description string
 }
 
+// service is the name of m's service in its endpoint, as kms:ViaService
+// carries it: "s3" for alias/aws/s3.
+func (m managedKey) service() string { return strings.TrimPrefix(m.alias, "alias/aws/") }
+
 // unrecordedManagedDescription is the Description of an AWS managed key
 // whose service-specific text AWS has not been recorded giving; it is
 // understudy's own.
@@ -248,7 +252,7 @@ func managedKeys() []managedKey {
 // understudy's own, as is the Id's version suffix -1 (the documented
 // example's is -2).
 func (m managedKey) policy(scope aws.Scope) string {
-	service := strings.TrimPrefix(m.alias, "alias/aws/")
+	service := m.service()
 	account := scope.Account.String()
 	via := service + "." + scope.Region.String() + ".amazonaws.com"
 	sid := "Allow access through " + m.serviceName + " for all principals in the account that are authorized to use " + m.serviceName
@@ -307,9 +311,9 @@ func managedKeyFor(name string) (managedKey, bool) {
 	return managedKeys()[i], true
 }
 
-// newKey makes an enabled key with fresh material in scope: the default key
-// policy when policy is empty.
-func (s *Service) newKey(scope aws.Scope, now clock.Instant, manager kmsapi.KeyManagerType, description, policy string) (Key, *awserr.Error) {
+// newKey makes the enabled key id with fresh material in scope: the default
+// key policy when policy is empty.
+func newKey(scope aws.Scope, id string, now clock.Instant, manager kmsapi.KeyManagerType, description, policy string) (Key, *awserr.Error) {
 	material, err := randomBytes(materialBytes)
 	if err != nil {
 		return Key{}, err
@@ -317,7 +321,6 @@ func (s *Service) newKey(scope aws.Scope, now clock.Instant, manager kmsapi.KeyM
 	if policy == "" {
 		policy = defaultPolicy(scope)
 	}
-	id := string(s.ids.KMSKeyID())
 	return Key{
 		ID:          id,
 		Created:     now,

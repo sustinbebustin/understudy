@@ -8,8 +8,11 @@ import (
 	"net/url"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/ses"
 	"github.com/aws/aws-sdk-go-v2/service/sesv2"
 	"github.com/aws/aws-sdk-go-v2/service/sesv2/types"
@@ -41,6 +44,9 @@ func TestSESv2DomainIdentityLifecycle(t *testing.T) {
 	if created.IdentityType != types.IdentityTypeDomain || created.VerifiedForSendingStatus {
 		t.Errorf("CreateEmailIdentity = %+v, want DOMAIN not verified for sending", created)
 	}
+	if d := created.DkimAttributes; d == nil || d.Status != types.DkimStatusNotStarted || aws.ToString(d.SigningHostedZone) != "dkim.amazonses.com" {
+		t.Errorf("CreateEmailIdentity DKIM = %+v, want NOT_STARTED in dkim.amazonses.com (SES-13)", d)
+	}
 
 	got, err := client.GetEmailIdentity(ctx, &sesv2.GetEmailIdentityInput{EmailIdentity: aws.String(domain)})
 	ok(t, err, "GetEmailIdentity")
@@ -49,6 +55,14 @@ func TestSESv2DomainIdentityLifecycle(t *testing.T) {
 		len(d.Tokens) != 3 || d.NextSigningKeyLength != types.DkimSigningKeyLengthRsa2048Bit ||
 		d.CurrentSigningKeyLength != types.DkimSigningKeyLengthRsa2048Bit || d.LastKeyGenerationTimestamp == nil {
 		t.Errorf("GetEmailIdentity = %+v, DKIM %+v; want the ses.md 5.4 domain column", got, d)
+	} else if zone := aws.ToString(d.SigningHostedZone); zone != "dkim.amazonses.com" {
+		t.Errorf("GetEmailIdentity SigningHostedZone = %q, want dkim.amazonses.com, which the DKIM CNAMEs point into (ses.md 5.4)", zone)
+	}
+	if m := got.MailFromAttributes; m == nil || m.BehaviorOnMxFailure != types.BehaviorOnMxFailureUseDefaultValue || m.MailFromDomain != nil || got.Policies == nil {
+		t.Errorf("GetEmailIdentity MailFromAttributes = %+v, Policies = %v; want the default behavior, no domain and an empty map (SES-13)", m, got.Policies)
+	}
+	if v := got.VerificationInfo; v == nil || v.LastCheckedTimestamp != nil || v.LastSuccessTimestamp != nil || v.ErrorType != "" || v.SOARecord != nil {
+		t.Errorf("GetEmailIdentity VerificationInfo = %+v, want it present and empty (SES-13)", v)
 	}
 
 	listed, err := client.ListEmailIdentities(ctx, &sesv2.ListEmailIdentitiesInput{PageSize: aws.Int32(1000)})
@@ -80,20 +94,56 @@ func TestSESv2DomainIdentityLifecycle(t *testing.T) {
 	}
 }
 
-// An address made through v2 has a DKIM block with NOT_STARTED and no
-// tokens (ses.md 5.4 table), and v1 reads it Pending: one store behind
-// both APIs (2.3, switch ses.store.shared-v1-v2).
+// The Easy DKIM key length asked for, at creation or later, reads back as
+// the next one (ses.md 5.4), and the put names the domain's hosted zone.
+func TestSESv2NextSigningKeyLength(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	client := sesv2.NewFromConfig(awsCfg)
+	domain := name(t, "sesv2-key") + ".example.org"
+
+	_, err := client.CreateEmailIdentity(ctx, &sesv2.CreateEmailIdentityInput{
+		EmailIdentity:         aws.String(domain),
+		DkimSigningAttributes: &types.DkimSigningAttributes{NextSigningKeyLength: types.DkimSigningKeyLengthRsa2048Bit},
+	})
+	ok(t, err, "CreateEmailIdentity")
+	t.Cleanup(func() {
+		_, _ = client.DeleteEmailIdentity(context.Background(), &sesv2.DeleteEmailIdentityInput{EmailIdentity: aws.String(domain)})
+	})
+	put, err := client.PutEmailIdentityDkimSigningAttributes(ctx, &sesv2.PutEmailIdentityDkimSigningAttributesInput{
+		EmailIdentity:           aws.String(domain),
+		SigningAttributesOrigin: types.DkimSigningAttributesOriginAwsSes,
+		SigningAttributes:       &types.DkimSigningAttributes{NextSigningKeyLength: types.DkimSigningKeyLengthRsa1024Bit},
+	})
+	ok(t, err, "PutEmailIdentityDkimSigningAttributes")
+	if zone := aws.ToString(put.SigningHostedZone); zone != "dkim.amazonses.com" {
+		t.Errorf("PutEmailIdentityDkimSigningAttributes SigningHostedZone = %q, want dkim.amazonses.com", zone)
+	}
+	got, err := client.GetEmailIdentity(ctx, &sesv2.GetEmailIdentityInput{EmailIdentity: aws.String(domain)})
+	ok(t, err, "GetEmailIdentity")
+	if d := got.DkimAttributes; d == nil || d.NextSigningKeyLength != types.DkimSigningKeyLengthRsa1024Bit {
+		t.Errorf("GetEmailIdentity DKIM = %+v, want RSA_1024_BIT next", d)
+	}
+}
+
+// An address made through v2 answers its create without a DKIM block (SES-12)
+// and reads one with NOT_STARTED and no tokens (ses.md 5.4 table), and v1
+// reads it Pending: one store behind both APIs (2.3, switch
+// ses.store.shared-v1-v2).
 func TestSESv2EmailIdentitySharedWithV1(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	client := sesv2.NewFromConfig(awsCfg)
 	addr := name(t, "sesv2-address") + "@example.com"
 
-	_, err := client.CreateEmailIdentity(ctx, &sesv2.CreateEmailIdentityInput{EmailIdentity: aws.String(addr)})
+	created, err := client.CreateEmailIdentity(ctx, &sesv2.CreateEmailIdentityInput{EmailIdentity: aws.String(addr)})
 	ok(t, err, "CreateEmailIdentity")
 	t.Cleanup(func() {
 		_, _ = client.DeleteEmailIdentity(context.Background(), &sesv2.DeleteEmailIdentityInput{EmailIdentity: aws.String(addr)})
 	})
+	if created.DkimAttributes != nil {
+		t.Errorf("CreateEmailIdentity of an address: DKIM = %+v, want none", created.DkimAttributes)
+	}
 	got, err := client.GetEmailIdentity(ctx, &sesv2.GetEmailIdentityInput{EmailIdentity: aws.String(addr)})
 	ok(t, err, "GetEmailIdentity")
 	if d := got.DkimAttributes; got.IdentityType != types.IdentityTypeEmailAddress || d == nil || d.Status != types.DkimStatusNotStarted ||
@@ -131,22 +181,7 @@ func TestSESv2SendEmailFromAVerifiedAddressIsRecorded(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = client.DeleteEmailIdentity(context.Background(), &sesv2.DeleteEmailIdentityInput{EmailIdentity: aws.String(addr)})
 	})
-	verification := sesMessages(t, url.Values{"to": {addr}})
-	if len(verification) != 1 {
-		t.Fatalf("messages to %s = %+v, want the verification email", addr, verification)
-	}
-	link := verificationLink.FindString(verification[0].Text.Data)
-	if link == "" {
-		t.Fatalf("verification email has no link: %q", verification[0].Text.Data)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, http.NoBody)
-	ok(t, err, "GET verification link")
-	resp, err := http.DefaultClient.Do(req)
-	ok(t, err, "GET verification link")
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET %s = %d, want 200", link, resp.StatusCode)
-	}
+	clickVerificationLink(t, addr)
 
 	in := simpleV2(addr)
 	in.Content.Simple.Attachments = []types.Attachment{{FileName: aws.String("report.txt"), RawContent: []byte("attached")}}
@@ -158,6 +193,98 @@ func TestSESv2SendEmailFromAVerifiedAddressIsRecorded(t *testing.T) {
 		len(got[0].Attachments) != 1 || got[0].Attachments[0].FileName != "report.txt" || string(got[0].Attachments[0].Content) != "attached" {
 		t.Errorf("recorded %+v, want the v2 send with its attachment", got)
 	}
+}
+
+// clickVerificationLink verifies the address identity addr as its owner
+// would: it opens the link of the verification email understudy recorded
+// for it (ses.md 11.3).
+func clickVerificationLink(t *testing.T, addr string) {
+	t.Helper()
+	verification := sesMessages(t, url.Values{"to": {addr}})
+	if len(verification) != 1 {
+		t.Fatalf("messages to %s = %+v, want the verification email", addr, verification)
+	}
+	link := verificationLink.FindString(verification[0].Text.Data)
+	if link == "" {
+		t.Fatalf("verification email has no link: %q", verification[0].Text.Data)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, link, http.NoBody)
+	ok(t, err, "GET verification link")
+	resp, err := http.DefaultClient.Do(req)
+	ok(t, err, "GET verification link")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s = %d, want 200", link, resp.StatusCode)
+	}
+}
+
+// A user whose policy is the one AWS's guide gives an application,
+// ses:SendEmail on the sender's identity and on the configuration set,
+// sends through that set (iam-enforcement-surfaces.md 10.6; the guide's
+// policy lists identity/* and configuration-set/default-example_com
+// "because SES checks permission for it on every send from your domain").
+// The test guards one thing: the guide's policy is not refused. It passes
+// whether or not the set is asked about, so it does not show that a send
+// needs the grant on the set. That the same user without it is denied is
+// inferred from the guide and unrecorded (SES-34), and a server that does
+// not enforce IAM could not show it, so it is not asserted here;
+// understudy's refusal is tested in internal/server. The IAM loop
+// (conformance/iam-loop) runs this test under enforcement.
+func TestSESv2SendThroughAConfigurationSetWithTheGuidePolicy(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	client := sesv2.NewFromConfig(awsCfg)
+	iamClient := iam.NewFromConfig(awsCfg)
+	addr := name(t, "sesv2-set-sender") + "@example.com"
+	_, err := client.CreateEmailIdentity(ctx, &sesv2.CreateEmailIdentityInput{EmailIdentity: aws.String(addr)})
+	ok(t, err, "CreateEmailIdentity")
+	t.Cleanup(func() {
+		_, _ = client.DeleteEmailIdentity(context.Background(), &sesv2.DeleteEmailIdentityInput{EmailIdentity: aws.String(addr)})
+	})
+	clickVerificationLink(t, addr)
+	set := name(t, "sesv2-set")
+	_, err = client.CreateConfigurationSet(ctx, &sesv2.CreateConfigurationSetInput{ConfigurationSetName: aws.String(set)})
+	ok(t, err, "CreateConfigurationSet")
+	t.Cleanup(func() {
+		_, _ = client.DeleteConfigurationSet(context.Background(), &sesv2.DeleteConfigurationSetInput{ConfigurationSetName: aws.String(set)})
+	})
+
+	userName := name(t, "sesv2-set-sender")
+	_, err = iamClient.CreateUser(ctx, &iam.CreateUserInput{UserName: aws.String(userName)})
+	ok(t, err, "CreateUser")
+	t.Cleanup(func() {
+		_, _ = iamClient.DeleteUser(context.Background(), &iam.DeleteUserInput{UserName: aws.String(userName)})
+	})
+	arns := "arn:aws:ses:" + region() + ":" + account(t) + ":"
+	_, err = iamClient.PutUserPolicy(ctx, &iam.PutUserPolicyInput{
+		UserName: aws.String(userName), PolicyName: aws.String("send"),
+		PolicyDocument: aws.String(`{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:SendEmail","Resource":["` +
+			arns + `identity/` + addr + `","` + arns + `configuration-set/` + set + `"]}]}`),
+	})
+	ok(t, err, "PutUserPolicy")
+	t.Cleanup(func() {
+		_, _ = iamClient.DeleteUserPolicy(context.Background(), &iam.DeleteUserPolicyInput{UserName: aws.String(userName), PolicyName: aws.String("send")})
+	})
+	key, err := iamClient.CreateAccessKey(ctx, &iam.CreateAccessKeyInput{UserName: aws.String(userName)})
+	ok(t, err, "CreateAccessKey")
+	t.Cleanup(func() {
+		_, _ = iamClient.DeleteAccessKey(context.Background(), &iam.DeleteAccessKeyInput{UserName: aws.String(userName), AccessKeyId: key.AccessKey.AccessKeyId})
+	})
+
+	cfg := awsCfg.Copy()
+	cfg.Credentials = credentials.NewStaticCredentialsProvider(aws.ToString(key.AccessKey.AccessKeyId), aws.ToString(key.AccessKey.SecretAccessKey), "")
+	sender := sesv2.NewFromConfig(cfg)
+	in := simpleV2(addr)
+	in.ConfigurationSetName = aws.String(set)
+	// A new access key and its user's policy take a few seconds to reach
+	// every AWS endpoint, so the first send is retried.
+	eventually(t, 30*time.Second, time.Second, "SendEmail through the set as the user allowed on the identity and the set", func() (bool, string) {
+		out, err := sender.SendEmail(ctx, in)
+		if err != nil {
+			return false, err.Error()
+		}
+		return aws.ToString(out.MessageId) != "", "no MessageId"
+	})
 }
 
 // simpleV2 is a v2 Simple send from the given address to the mailbox

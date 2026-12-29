@@ -3,8 +3,6 @@ package ses
 import (
 	"context"
 	"fmt"
-	"strconv"
-	"strings"
 
 	"github.com/sustinbebustin/understudy/internal/api/sesv2api"
 	"github.com/sustinbebustin/understudy/internal/awserr"
@@ -114,8 +112,8 @@ func (v *V2) deleteConfigurationSet(_ context.Context, c *kernel.Call, in *sesv2
 // [] when there are none, narrowed by a CONFIGURATION_SET_NAME_CONTAINS
 // Filter, a case-sensitive substring (inferred, as
 // ListEmailIdentities' IDENTITY_NAME_CONTAINS). PageSize is 1 to
-// ListConfigurationSetsMaxItems, its default (both inferred). NextToken is
-// understudy's own, as ListEmailTemplates' is.
+// ListConfigurationSetsMaxItems, its default (both inferred). NextToken
+// names the next set among those the Filter keeps (listing).
 func (v *V2) listConfigurationSets(_ context.Context, c *kernel.Call, in *sesv2api.ListConfigurationSetsInput) (*sesv2api.ListConfigurationSetsOutput, *awserr.Error) {
 	limit := ListConfigurationSetsMaxItems
 	if in.PageSize != nil {
@@ -124,26 +122,16 @@ func (v *V2) listConfigurationSets(_ context.Context, c *kernel.Call, in *sesv2a
 		}
 		limit = int(*in.PageSize)
 	}
-	start := 0
-	if in.NextToken != nil {
-		n, ok := parseNextToken(*in.NextToken)
-		if !ok {
-			return nil, sesv2api.ErrBadRequestException("NextToken " + strconv.Quote(*in.NextToken) + " was not returned by ListConfigurationSets")
-		}
-		start = n
-	}
 	contains := in.Filter[sesv2api.ConfigurationSetFilterKeyConfigurationSetNameContains]
-	var names []string
-	v.read(c.Scope(), func(st *state) {
-		for _, n := range st.configurationSetNames(v.svc.view(APIv2)) {
-			if strings.Contains(n, contains) {
-				names = append(names, n)
-			}
-		}
-	})
-	items, next := page(names, start, limit)
-	if items == nil {
-		items = []string{}
+	var all []listed
+	v.read(c.Scope(), func(st *state) { all = st.listedConfigurationSets(v.svc.view(APIv2), contains) })
+	part, next, err := page(listingConfigurationSetsV2, all, listed.key, ascending, limit, in.NextToken)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]string, len(part))
+	for i, cs := range part {
+		items[i] = cs.Name
 	}
 	return &sesv2api.ListConfigurationSetsOutput{ConfigurationSets: items, NextToken: next}, nil
 }

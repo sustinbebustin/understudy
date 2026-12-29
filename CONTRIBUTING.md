@@ -110,11 +110,14 @@ A new wire protocol needs an ADR; the protocol compliance corpus already carries
 | Layer | Command | What it proves |
 |---|---|---|
 | Unit and service tests | `just test` | Service semantics on the emulator clock through `kernel.Invoke`; property tests for engines and codecs; generator golden tests; the examples in AWS's models |
+| Stress | `go test -race -run TestStress -count=20 ./internal/journal ./internal/server ./internal/service/kinesis ./internal/service/lambda ./internal/service/sns ./internal/service/sqs` | Under concurrent clients and the race detector, queues, FIFO groups, SNS fan-out, shards, event source mappings and journal streams lose, repeat and reorder nothing, long polls wake when they should, and reset and shutdown under traffic stay clean. `just test` runs each once; `-count` repeats them to look for rare schedules, one package at a time when hunting one |
 | Protocol compliance | `go test -race -run TestCorpus ./internal/protocoltest` | Codecs and error writers against Smithy's official compliance corpus, as a ratchet over `internal/protocoltest/baseline.json` |
 | Parity replay | `go test -race ./internal/parity` | Real AWS exchanges under `testdata/parity` replayed against an in-process server, as a ratchet over `internal/parity/baseline.json` ([testdata/README.md](testdata/README.md#replay-scenarios)) |
+| Fuzzing | `go test -run '^$' -fuzz '^FuzzWildcard$' -fuzztime 60s -fuzzminimizetime 10x ./internal/ruler` | Generated inputs to the parsers, codecs, matchers, SigV4 verifier and Step Functions interpreter find no panic, no broken property and no disagreement with a target's reference; see [Fuzzing](#fuzzing) |
 | Docker integration | `just test-docker` | Lambda execution, DynamoDB Local, container networking, the image |
 | Smoke | `just smoke` | The built binary serves one request per service, over HTTP and TLS |
 | Budgets | `just budgets` | Binary size, startup time, idle memory, cold build time, lint time and the journal ring's defaults stay under their ceilings |
+| Benchmarks | `just bench-check` | Every benchmark still sets up and does the work it is named for; see [Benchmarks](#benchmarks) for measuring with them |
 | Generated code | `go run ./internal/cmd/gen -all -check` | Regenerating from the vendored inputs reproduces what is committed; CI runs `just generate-check`, which also fails on any uncommitted change |
 | Coverage page | `just coverage-check` | `docs/coverage.md` matches the binary |
 | Web UI | `just ui-check` | The UI's `bun test` passes, and `ui/src/labels.gen.ts` and the embedded build in `internal/server/ui/dist` are what `just ui` produces from the Go enumerations and `ui/`; after changing either, run `just ui` and commit both |
@@ -125,6 +128,46 @@ A new wire protocol needs an ADR; the protocol compliance corpus already carries
 When a fix makes a protocol compliance case pass, record it with `just protocoltest-baseline`. A case understudy cannot pass yet goes in `internal/protocoltest/skips.json` with its reason; the ratchet fails if a passing case regresses or the baseline would shrink.
 
 The parity ratchet fails when a replayed step's outcome or a claim's result changes, naming the step. Once the change is intended, record it with `just parity-baseline` and regenerate the coverage page with `just coverage-check`. A step that newly differs from its recording is a finding: fix understudy or the research, never the scenario.
+
+## Fuzzing
+
+`just test` runs a fuzz target on its seeds only, and nothing runs `-fuzz` for you: after changing a parser, a codec, a matcher or `internal/auth`, fuzz each of its targets for a minute or more. `git grep '^func Fuzz'` lists them. `-fuzz` takes one target in one package, so anchor its name with `^` and `$`. Keep `-fuzzminimizetime 10x`: by default Go spends up to a minute shrinking each new input, which for the 16 KiB seeds of the targets that run a `rapid` property is the whole run. Add `-parallel 4` on a shared machine, since the default is one worker per core.
+
+A failure is written to `testdata/fuzz/<target>/` in the package, where `just test` replays it: commit that file with the fix, or add the input as an `f.Add` seed. When the expectation is AWS's behaviour, as it is for the Step Functions targets, make the input a named test beside the fix instead and delete the file. A target built on `rapid.MakeFuzz` reads its input as a stream of random draws and prints what it drew; its file is good only until the generators change, so turn such a failure into a table case instead. When the fix is not yours to make, report the input, and keep the target fuzzing by leaving such inputs out under a `Known defect, reported and not fixed here` comment.
+
+Under `-fuzz` the `internal/api` targets add the compliance corpus and the recorded requests to their seeds, so replay a failing `seed#N` that plain `go test` does not have with a `-fuzz` that matches no target: `go test -run 'FuzzDecodeRESTXML/seed#N$' -fuzz '^$' ./internal/api`.
+
+The Step Functions targets:
+
+| Package | Targets |
+|---|---|
+| `./internal/service/sfn/asl` | `FuzzParse` (the definition parser), `FuzzRun` (a definition, an input and scripted Lambda answers, run to an outcome and across saves and loads), `FuzzMachines` (the same over generated state machines) |
+| `./internal/service/sfn/asl/jsonpath` | `FuzzParse`, `FuzzEval`, `FuzzPlace` |
+| `./internal/service/sfn/asl/intrinsic` | `FuzzParse`, `FuzzEval` |
+
+Under `-fuzz` an ASL run goes on to the 25,000-event history limit; in `just test` a run that loops is left after 200 steps, so the seeds stay fast.
+
+## Benchmarks
+
+`internal/server/bench_*_test.go` sends signed requests through the main listener's handler of a serving emulator, in process. `internal/auth`, `internal/policydoc`, `internal/ruler` and `internal/journal` hold micro benchmarks of the parts on that path. Compare a change to a hot path before and after it, on an otherwise idle machine:
+
+```sh
+go test -run '^$' -bench '^BenchmarkSQSCycle$/^standard$/^depth=1000$' -count 10 ./internal/server > old.txt   # then new.txt, with the change
+go run golang.org/x/perf/cmd/benchstat@latest old.txt new.txt
+```
+
+`-cpuprofile`, `-memprofile` and `-mutexprofile` name what an operation costs. Two benchmarks need flags of their own:
+
+```sh
+# which lock parallel workers wait on
+go test -run '^$' -bench '^BenchmarkParallel$' -cpu 1,4,16 -mutexprofile mutex.out ./internal/server
+# fails when a step that leaves nothing behind retains memory; with fewer than 10,000 iterations it only reports
+go test -run '^$' -bench '^BenchmarkRetainedHeap$' -benchtime 20000x ./internal/server
+```
+
+`BenchmarkPersist*` measures what `--persist` costs, so it needs a disk: where `/tmp` is a tmpfs, a sync is free and `TMPDIR` has to name a directory on a real file system. Say which one with the figures.
+
+Running every benchmark of `internal/server` takes about ten minutes, which is go test's default timeout: pass `-timeout 30m`, or `-short` to leave out the largest sizes.
 
 ## Conformance suites
 

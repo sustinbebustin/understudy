@@ -12,6 +12,7 @@ import hashlib
 import http.client
 import json
 import re
+import time
 import urllib.parse
 from collections.abc import Callable
 from typing import Any
@@ -460,6 +461,44 @@ def test_the_log_group_appears_with_the_first_invocation(lambda_: Any, logs: Any
     assert [g["logGroupName"] for g in logs.describe_log_groups(logGroupNamePrefix=f"/aws/lambda/{name}")["logGroups"]] == [f"/aws/lambda/{name}"]
 
 
+def test_a_replaced_environment_logs_nothing_of_its_runtime(
+    lambda_: Any, logs: Any, admin: Admin, make_function: Callable[..., dict[str, Any]]
+) -> None:
+    """Lambda freezes an idle environment and ends it with SIGKILL
+    (docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html), so the
+    log group holds what the function and Lambda wrote and no error of the runtime."""
+    name = make_function()["FunctionName"]
+    invoke_json(lambda_, name, {})
+    lambda_.update_function_configuration(FunctionName=name, Timeout=9)
+    lambda_.get_waiter("function_updated_v2").wait(FunctionName=name, WaiterConfig={"Delay": 1, "MaxAttempts": 60})
+    invoke_json(lambda_, name, {})
+    # Whatever the replaced runtime printed needs a moment to arrive.
+    time.sleep(2)
+    admin.settle()
+    events = logs.filter_log_events(logGroupName=f"/aws/lambda/{name}")["events"]
+    messages = [e["message"] for e in events]
+    assert sum(m.startswith("REPORT ") for m in messages) == 2
+    ours = ("INIT_START ", "START ", "END ", "REPORT ", "conformance-marker ")
+    assert [m for m in messages if not m.startswith(ours)] == []
+
+
+def test_the_log_group_of_a_deleted_function_stays_deleted(
+    lambda_: Any, logs: Any, admin: Admin, make_function: Callable[..., dict[str, Any]]
+) -> None:
+    """Removing a deleted function's environments must not write to its log group.
+    That nothing does so later, at the idle timeout, is a unit test's to show."""
+    name = make_function()["FunctionName"]
+    group = f"/aws/lambda/{name}"
+    invoke_json(lambda_, name, {})
+    admin.settle()
+    lambda_.delete_function(FunctionName=name)
+    logs.delete_log_group(logGroupName=group)
+    time.sleep(2)
+    admin.settle()
+    assert logs.describe_log_groups(logGroupNamePrefix=group)["logGroups"] == []
+    logs.create_log_group(logGroupName=group)
+
+
 def test_sdk_calls_inside_a_function_reach_understudy(
     lambda_: Any, sqs: Any, make_function: Callable[..., dict[str, Any]], make_queue: Callable[..., str]
 ) -> None:
@@ -479,6 +518,33 @@ def handler(event, context):
     assert re.fullmatch(r"arn:aws:sts::\d{12}:assumed-role/conf-lambda-role-[0-9a-f]{10}/.+", body["arn"])
     messages = eventually(lambda: sqs.receive_message(QueueUrl=queue, WaitTimeSeconds=1).get("Messages", []), bool, what="the message from the function")
     assert messages[0]["Body"] == "sent from inside a function"
+
+
+def test_sdk_calls_inside_a_function_carry_the_roles_unique_id(
+    lambda_: Any, iam: Any, sqs: Any, role_arn: str, make_function: Callable[..., dict[str, Any]], make_queue: Callable[..., str]
+) -> None:
+    # A role session's calls carry <role id>:<session name>
+    # (docs/research/iam-sts-kms.md 4.1). The session name Lambda uses is
+    # unrecorded, so only the role id is asserted.
+    queue = make_queue("conf-from-lambda-id")
+    code = """
+import boto3
+
+def handler(event, context):
+    boto3.client("sqs").send_message(QueueUrl=event["queue"], MessageBody="who sent this")
+    return boto3.client("sts").get_caller_identity()["UserId"]
+"""
+    role_id = iam.get_role(RoleName=role_arn.rpartition("/")[2])["Role"]["RoleId"]
+    assert re.fullmatch(r"AROA[A-Z0-9]{17}", role_id)
+    out, user_id = invoke_json(lambda_, make_function(code, Timeout=30)["FunctionName"], {"queue": queue})
+    assert "FunctionError" not in out, user_id
+    assert re.fullmatch(rf"{role_id}:[\w+=,.@-]+", user_id)
+    messages = eventually(
+        lambda: sqs.receive_message(QueueUrl=queue, WaitTimeSeconds=1, MessageSystemAttributeNames=["SenderId"]).get("Messages", []),
+        bool,
+        what="the message from the function",
+    )
+    assert messages[0]["Attributes"]["SenderId"] == user_id
 
 
 BATCH_HANDLER = """
@@ -966,3 +1032,68 @@ def test_kinesis_stream_mapping(
         lambda m: m["LastProcessingResult"] == "OK",
         what="LastProcessingResult OK",
     )
+
+
+POISON_HANDLER = """
+import base64
+
+def handler(event, context):
+    for record in event["Records"]:
+        data = base64.b64decode(record["kinesis"]["data"]).decode()
+        print("conformance-shard " + record["eventID"].split(":")[0] + " " + data)
+        if data == "poison":
+            raise RuntimeError("poison record")
+"""
+
+
+def test_kinesis_failing_shard_does_not_block_other_shards(
+    lambda_: Any,
+    kinesis: Any,
+    logs: Any,
+    cleanup: Any,
+    make_function: Callable[..., dict[str, Any]],
+    make_mapping: Callable[..., dict[str, Any]],
+) -> None:
+    stream = uniq("conf-esm-shards")
+    kinesis.create_stream(StreamName=stream, ShardCount=2)
+    cleanup.add(kinesis.delete_stream, StreamName=stream)
+    kinesis.get_waiter("stream_exists").wait(StreamName=stream, WaiterConfig={"Delay": 1, "MaxAttempts": 60})
+    arn = kinesis.describe_stream_summary(StreamName=stream)["StreamDescriptionSummary"]["StreamARN"]
+    function = make_function(POISON_HANDLER)["FunctionName"]
+    # MaximumRetryAttempts stays at its default of -1 (lambda-stream-sources.md 3.5): the failing batch is retried
+    # for as long as the test runs.
+    mapping = make_mapping(function, arn, StartingPosition="TRIM_HORIZON")
+    eventually(
+        lambda: lambda_.get_event_source_mapping(UUID=mapping["UUID"]),
+        lambda m: m["State"] == "Enabled",
+        what="the mapping to be Enabled",
+    )
+
+    def delivered(data: str) -> Callable[[list[str]], list[str]]:
+        return lambda lines: [line for line in lines if line.split()[2].startswith(data)]
+
+    def lines() -> list[str]:
+        return _log_messages(logs, function, "conformance-shard")
+
+    # The two ends of the hash key space are the first and the last shard (kinesis.md 3.3).
+    bad = kinesis.put_record(StreamName=stream, PartitionKey="a", ExplicitHashKey="0", Data=b"poison")
+    eventually(lines, lambda s: len(delivered("poison")(s)) >= 2, timeout=60, what="the failing batch to be retried")
+    good = [
+        kinesis.put_record(StreamName=stream, PartitionKey="b", ExplicitHashKey=str(2**128 - 1), Data=f"good-{i}".encode())
+        for i in range(3)
+    ]
+    assert bad["ShardId"] != good[0]["ShardId"]
+
+    # lambda-stream-sources.md 5.1 (aws-doc): "To ensure in-order processing, the event source mapping pauses
+    # processing for the affected shard until the error is resolved"; 4.3 (aws-doc): "It stops processing additional
+    # records in a shard if your function returns an error." The other shard's records arrive, once each and in order.
+    seen = eventually(
+        lines,
+        lambda s: len(delivered("good-")(s)) >= 3,
+        timeout=60,
+        what="the other shard's records to reach the function while one shard's batch keeps failing",
+    )
+    assert [line.split()[1:] for line in delivered("good-")(seen)] == [[good[0]["ShardId"], f"good-{i}"] for i in range(3)]
+    retried = len(delivered("poison")(seen))
+    eventually(lines, lambda s: len(delivered("poison")(s)) > retried, timeout=60, what="the failing batch still being retried")
+    assert {line.split()[1] for line in delivered("poison")(lines())} == {bad["ShardId"]}

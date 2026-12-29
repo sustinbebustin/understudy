@@ -19,18 +19,20 @@ const v2SendEmailCoverage = "journal-only as the v1 sends, for Simple (with Head
 	"FeedbackForwardingEmailAddress must be verified, as ReturnPath (inferred); " +
 	"ConfigurationOverrides, EndpointId, TenantName, ListManagementOptions, Template.TemplateArn and the identity ARN members " +
 	"answer NotImplemented; the SDKs sign a send with EndpointId SigV4A, which understudy refuses, so it answers sesv2's " +
-	"unknown operation at the edge and only a SigV4-signed one reaches the NotImplemented answer"
+	"unknown operation at the edge and only a SigV4-signed one reaches the NotImplemented answer; " + sendAuthorizationCoverage
 
-// bindV2Send binds v2 SendEmail, whose resource is its sender's identity
-// ARN: FromEmailAddress, else, for Raw content, the first From header
-// address. Raw content is authorized as ses:SendRawEmail, which the
-// generated list does not hold, so the input chooses the primary action
-// (kernel.WithPrimaryAction): step 8 keeps asking before the handler's
-// checks, with the condition keys and, for a sender that does not parse,
-// on any resource, none of which a handler's kernel.Authorize does. Simple
-// and Template content supply ses:FromAddress and ses:Recipients as the v1
-// sends do; Raw content supplies neither, so its call refuses them
-// (iam-enforcement-surfaces.md 12.5).
+// bindV2Send binds v2 SendEmail, whose resources are sendResources: its
+// sender is FromEmailAddress, else, for Raw content, the first From header
+// address, and Template content's stored template is not one of them
+// (iam-enforcement-surfaces.md 10.6). Raw content is authorized as
+// ses:SendRawEmail, which the generated list does not hold, so the input
+// chooses the primary action (kernel.WithPrimaryAction): step 8 keeps
+// asking before the handler's checks, with the condition keys and, for a
+// sender that does not parse, on any resource, none of which a handler's
+// kernel.Authorize does. Simple and Template content supply
+// ses:FromAddress and ses:Recipients as the v1 sends do; Raw content
+// supplies neither, so its call refuses them (iam-enforcement-surfaces.md
+// 12.5).
 func (v *V2) bindV2Send(b sesv2api.Binder) {
 	b.SendEmail(v.sendEmail, registry.Partial{Note: v2SendEmailCoverage},
 		kernel.WithoutSecondaryActions(), v2ConditionKeys(),
@@ -53,16 +55,12 @@ func (v *V2) bindV2Send(b sesv2api.Binder) {
 		}),
 		kernel.WithResources(func(c *kernel.Call, in *sesv2api.SendEmailInput) []aws.ARN {
 			if in.Content.Raw != nil {
-				return rawSenderARN(c.Scope(), in.FromEmailAddress, in.Content.Raw.Data)
+				return rawSendResources(c.Scope(), in.FromEmailAddress, in.ConfigurationSetName, in.Content.Raw.Data)
 			}
 			if in.FromEmailAddress == nil {
 				return nil
 			}
-			a, bad := parseAddress(*in.FromEmailAddress)
-			if bad != nil {
-				return nil
-			}
-			return []aws.ARN{identityARN(c.Scope(), a.Address)}
+			return sourceResources(c.Scope(), *in.FromEmailAddress, in.ConfigurationSetName)
 		}))
 }
 

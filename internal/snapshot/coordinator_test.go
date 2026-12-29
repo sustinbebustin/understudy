@@ -5,6 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -255,7 +258,7 @@ func newDiskEmulator(t *testing.T, dir string) *emulator {
 			t.Error(err)
 		}
 	})
-	bs, err := blob.NewDisk(root)
+	bs, err := blob.NewDisk(root, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,11 +318,76 @@ func (e *emulator) saveWith(t *testing.T, ld snapshot.LateData, placement snapsh
 
 func (e *emulator) load(t *testing.T, saved []byte) error {
 	t.Helper()
+	return e.coord.Load(context.Background(), e.archive(t, saved))
+}
+
+// archive reads saved as a load does, against the emulator's schema versions.
+func (e *emulator) archive(t *testing.T, saved []byte) *snapshot.Archive {
+	t.Helper()
 	a, err := snapshot.Read(bytes.NewReader(saved), snapshot.ReadOptions{MaxBytes: 1 << 20, Schemas: e.coord.Schemas()})
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
-	return e.coord.Load(context.Background(), a)
+	return a
+}
+
+// stores opens an emulator over each kind of blob store a load runs against:
+// a memory store, and a disk store as --persist keeps <dir>/blobs.
+func stores() map[string]func(*testing.T) *emulator {
+	return map[string]func(*testing.T) *emulator{
+		"memory": newEmulator,
+		"disk": func(t *testing.T) *emulator {
+			t.Helper()
+			return newDiskEmulator(t, t.TempDir())
+		},
+	}
+}
+
+// importWatch is an archive's blob source that shows a test how far the
+// load's blob import has come. When the load exports a second blob, the
+// import has stored or found the first and moved on: onSecond then runs with
+// that first blob, and a non-nil result fails the second export.
+type importWatch struct {
+	snapshot.BlobSource
+	exported []blob.Ref
+	onSecond func(first blob.Ref) error
+}
+
+func (w *importWatch) Export(r blob.Ref) (io.ReadCloser, error) {
+	if w.exported = append(w.exported, r); len(w.exported) == 2 {
+		if err := w.onSecond(w.exported[0]); err != nil {
+			return nil, err
+		}
+	}
+	return w.BlobSource.Export(r)
+}
+
+// wantRefs fails unless bs holds exactly the blobs of want, each with that
+// many references: a blob left with none, one the load still holds and one
+// the state lost all show. It releases every reference, so it runs last.
+func wantRefs(t *testing.T, bs *blob.Store, want map[string]int) {
+	t.Helper()
+	refs := bs.Refs()
+	stored := make([]string, 0, len(refs))
+	for _, r := range refs {
+		stored = append(stored, r.String())
+	}
+	if names := slices.Sorted(maps.Keys(want)); !slices.Equal(stored, names) {
+		t.Errorf("the store holds the blobs %v; want %v", stored, names)
+		return
+	}
+	for h, n := range want {
+		r := ref256(t, h)
+		for i := range n {
+			if err := bs.Release(r); err != nil {
+				t.Errorf("blob %s holds %d references; want %d: %v", h, i, n, err)
+				break
+			}
+		}
+		if _, err := bs.Size(r); !errors.As(err, new(*blob.NotFoundError)) {
+			t.Errorf("blob %s holds more than %d references (%v); something kept a hold on it", h, n, err)
+		}
+	}
 }
 
 func ref256(t *testing.T, h string) blob.Ref {
@@ -775,6 +843,112 @@ func TestLoadSurvivesAConcurrentReleaseOfABlobItNeeds(t *testing.T) {
 	if _, err := dst.blobs.Size(r); !errors.As(err, new(*blob.NotFoundError)) {
 		t.Errorf("the blob outlived its one loaded reference (%v); the load kept its pin", err)
 	}
+}
+
+// A client that releases the last reference to a blob the archive also holds
+// (an S3 overwrite or DeleteObject) once the load's import has passed that
+// blob does not fail the load: the import takes the load's hold on each blob
+// as it stores or finds it, so Load's promise that "a concurrent delete
+// cannot remove one the load needs" holds from the first imported blob on.
+func TestLoadSurvivesAReleaseOfABlobItsImportHasPassed(t *testing.T) {
+	t.Parallel()
+	for name, open := range stores() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			src := newEmulator(t)
+			bodies := []string{src.put(t, "body one"), src.put(t, "body two")}
+			src.sqs.set("orders", queues{Bodies: bodies})
+			saved := src.save(t)
+
+			// The current state holds the same two blobs.
+			dst := open(t)
+			dst.put(t, "body one")
+			dst.put(t, "body two")
+			dst.sqs.set("orders", queues{Bodies: bodies})
+			a := dst.archive(t, saved)
+			a.Blobs = &importWatch{BlobSource: a.Blobs, onSecond: func(passed blob.Ref) error {
+				dst.sqs.set("orders", queues{Bodies: without(bodies, passed)})
+				return dst.blobs.Release(passed)
+			}}
+			if err := dst.coord.Load(context.Background(), a); err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := dst.sqs.get("orders"); !slices.Equal(got.Bodies, bodies) {
+				t.Errorf("orders queue after load %+v; want the archived bodies", got)
+			}
+			wantRefs(t, dst.blobs, map[string]int{bodies[0]: 1, bodies[1]: 1})
+		})
+	}
+}
+
+// A load that fails after its blob import drops its hold and nothing else:
+// a blob the current state also holds keeps the state's reference count, and
+// a blob only the archive held is gone.
+func TestFailedLoadKeepsTheReferenceCountsOfTheBlobsItFound(t *testing.T) {
+	t.Parallel()
+	for name, open := range stores() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			src := newEmulator(t)
+			held := src.put(t, "body one")
+			src.sqs.set("orders", queues{Bodies: []string{held, src.put(t, "body two")}})
+			saved := src.save(t)
+
+			dst := open(t)
+			dst.put(t, "body one")
+			dst.sqs.set("orders", queues{Bodies: []string{held}})
+			dst.late.onImportLate = func() error { return errors.New("the DynamoDB Local container is gone") }
+			if err := dst.load(t, saved); !errors.As(err, new(*snapshot.LoadError)) {
+				t.Fatalf("Load error %v; want *snapshot.LoadError", err)
+			}
+			if got := dst.sqs.get("orders"); !slices.Equal(got.Bodies, []string{held}) {
+				t.Errorf("orders queue after the failed load %+v; want it unchanged", got)
+			}
+			wantRefs(t, dst.blobs, map[string]int{held: 1})
+		})
+	}
+}
+
+// An import that fails part-way drops the holds it took on the blobs before
+// the failure: one a client released meanwhile is gone, not left without a
+// reference, and the load changes nothing else.
+func TestLoadWhoseImportFailsPartWayLeavesNoBlob(t *testing.T) {
+	t.Parallel()
+	for name, open := range stores() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			src := newEmulator(t)
+			bodies := []string{src.put(t, "body one"), src.put(t, "body two")}
+			src.sqs.set("orders", queues{Bodies: bodies})
+			saved := src.save(t)
+
+			dst := open(t)
+			dst.put(t, "body one")
+			dst.put(t, "body two")
+			dst.sqs.set("orders", queues{Bodies: bodies})
+			unreadable := errors.New("the archive's second blob does not read")
+			var kept []string
+			a := dst.archive(t, saved)
+			a.Blobs = &importWatch{BlobSource: a.Blobs, onSecond: func(passed blob.Ref) error {
+				kept = without(bodies, passed)
+				dst.sqs.set("orders", queues{Bodies: kept})
+				return errors.Join(unreadable, dst.blobs.Release(passed))
+			}}
+			err := dst.coord.Load(context.Background(), a)
+			if !errors.Is(err, unreadable) || errors.As(err, new(*snapshot.LoadError)) {
+				t.Fatalf("Load error %v; want the blob's read failure, before any state changed", err)
+			}
+			if got := dst.sqs.get("orders"); !slices.Equal(got.Bodies, kept) {
+				t.Errorf("orders queue after the failed load %+v; want what the client left, %v", got, kept)
+			}
+			wantRefs(t, dst.blobs, map[string]int{kept[0]: 1})
+		})
+	}
+}
+
+// without returns bodies less the blob r.
+func without(bodies []string, r blob.Ref) []string {
+	return slices.DeleteFunc(slices.Clone(bodies), func(h string) bool { return h == r.String() })
 }
 
 // The --persist round trip: the checkpoint names the blobs <dir>/blobs keeps,

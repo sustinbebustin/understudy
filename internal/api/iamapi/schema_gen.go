@@ -209,7 +209,7 @@ var schemaCertificateChainType = smithy.Schema{ID: "com.amazonaws.iam#certificat
 
 var schemaCertificateIdType = smithy.Schema{ID: "com.amazonaws.iam#certificateIdType", Type: smithy.TypeString}
 
-var schemaCertificateListType = smithy.Schema{ID: "com.amazonaws.iam#certificateListType", Type: smithy.TypeList}
+var schemaCertificateListType = smithy.Schema{ID: "com.amazonaws.iam#certificateListType", Type: smithy.TypeList, Members: []*smithy.Member{&memberCertificateListType_member}}
 
 var memberCertificateListType_member = smithy.Member{Name: "member", Index: 0, Target: &schemaSigningCertificate}
 
@@ -591,7 +591,7 @@ var schemaDeleteInstanceProfileInput = smithy.Schema{ID: "com.amazonaws.iam#Dele
 
 var memberDeleteInstanceProfileInput_InstanceProfileName = smithy.Member{Name: "InstanceProfileName", Index: 0, Target: &schemaInstanceProfileNameType, Required: true}
 
-var schemaDeleteLoginProfileInput = smithy.Schema{ID: "com.amazonaws.iam#DeleteLoginProfileRequest", Type: smithy.TypeStructure}
+var schemaDeleteLoginProfileInput = smithy.Schema{ID: "com.amazonaws.iam#DeleteLoginProfileRequest", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberDeleteLoginProfileInput_UserName}}
 
 var memberDeleteLoginProfileInput_UserName = smithy.Member{Name: "UserName", Index: 0, Target: &schemaUserNameType}
 
@@ -1671,7 +1671,7 @@ var memberListMFADeviceTagsOutput_IsTruncated = smithy.Member{Name: "IsTruncated
 
 var memberListMFADeviceTagsOutput_Marker = smithy.Member{Name: "Marker", Index: 2, Target: &schemaResponseMarkerType}
 
-var schemaListMFADevicesInput = smithy.Schema{ID: "com.amazonaws.iam#ListMFADevicesRequest", Type: smithy.TypeStructure}
+var schemaListMFADevicesInput = smithy.Schema{ID: "com.amazonaws.iam#ListMFADevicesRequest", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberListMFADevicesInput_UserName, &memberListMFADevicesInput_Marker, &memberListMFADevicesInput_MaxItems}}
 
 var memberListMFADevicesInput_UserName = smithy.Member{Name: "UserName", Index: 0, Target: &schemaExistingUserNameType}
 
@@ -1679,7 +1679,7 @@ var memberListMFADevicesInput_Marker = smithy.Member{Name: "Marker", Index: 1, T
 
 var memberListMFADevicesInput_MaxItems = smithy.Member{Name: "MaxItems", Index: 2, Target: &schemaMaxItemsType}
 
-var schemaListMFADevicesOutput = smithy.Schema{ID: "com.amazonaws.iam#ListMFADevicesResponse", Type: smithy.TypeStructure}
+var schemaListMFADevicesOutput = smithy.Schema{ID: "com.amazonaws.iam#ListMFADevicesResponse", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberListMFADevicesOutput_MFADevices, &memberListMFADevicesOutput_IsTruncated, &memberListMFADevicesOutput_Marker}}
 
 var memberListMFADevicesOutput_MFADevices = smithy.Member{Name: "MFADevices", Index: 0, Target: &schemaMfaDeviceListType, Required: true}
 
@@ -1867,7 +1867,7 @@ var schemaListSAMLProvidersOutput = smithy.Schema{ID: "com.amazonaws.iam#ListSAM
 
 var memberListSAMLProvidersOutput_SAMLProviderList = smithy.Member{Name: "SAMLProviderList", Index: 0, Target: &schemaSAMLProviderListType}
 
-var schemaListSSHPublicKeysInput = smithy.Schema{ID: "com.amazonaws.iam#ListSSHPublicKeysRequest", Type: smithy.TypeStructure}
+var schemaListSSHPublicKeysInput = smithy.Schema{ID: "com.amazonaws.iam#ListSSHPublicKeysRequest", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberListSSHPublicKeysInput_UserName, &memberListSSHPublicKeysInput_Marker, &memberListSSHPublicKeysInput_MaxItems}}
 
 var memberListSSHPublicKeysInput_UserName = smithy.Member{Name: "UserName", Index: 0, Target: &schemaUserNameType}
 
@@ -1875,7 +1875,7 @@ var memberListSSHPublicKeysInput_Marker = smithy.Member{Name: "Marker", Index: 1
 
 var memberListSSHPublicKeysInput_MaxItems = smithy.Member{Name: "MaxItems", Index: 2, Target: &schemaMaxItemsType}
 
-var schemaListSSHPublicKeysOutput = smithy.Schema{ID: "com.amazonaws.iam#ListSSHPublicKeysResponse", Type: smithy.TypeStructure}
+var schemaListSSHPublicKeysOutput = smithy.Schema{ID: "com.amazonaws.iam#ListSSHPublicKeysResponse", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberListSSHPublicKeysOutput_SSHPublicKeys, &memberListSSHPublicKeysOutput_IsTruncated, &memberListSSHPublicKeysOutput_Marker}}
 
 var memberListSSHPublicKeysOutput_SSHPublicKeys = smithy.Member{Name: "SSHPublicKeys", Index: 0, Target: &schemaSSHPublicKeyListType}
 
@@ -1915,7 +1915,7 @@ var memberListServerCertificatesOutput_IsTruncated = smithy.Member{Name: "IsTrun
 
 var memberListServerCertificatesOutput_Marker = smithy.Member{Name: "Marker", Index: 2, Target: &schemaResponseMarkerType}
 
-var schemaListServiceSpecificCredentialsInput = smithy.Schema{ID: "com.amazonaws.iam#ListServiceSpecificCredentialsRequest", Type: smithy.TypeStructure}
+var schemaListServiceSpecificCredentialsInput = smithy.Schema{ID: "com.amazonaws.iam#ListServiceSpecificCredentialsRequest", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberListServiceSpecificCredentialsInput_UserName, &memberListServiceSpecificCredentialsInput_ServiceName, &memberListServiceSpecificCredentialsInput_AllUsers, &memberListServiceSpecificCredentialsInput_Marker, &memberListServiceSpecificCredentialsInput_MaxItems}}
 
 var memberListServiceSpecificCredentialsInput_UserName = smithy.Member{Name: "UserName", Index: 0, Target: &schemaUserNameType}
 
@@ -1927,7 +1927,7 @@ var memberListServiceSpecificCredentialsInput_Marker = smithy.Member{Name: "Mark
 
 var memberListServiceSpecificCredentialsInput_MaxItems = smithy.Member{Name: "MaxItems", Index: 4, Target: &schemaMaxItemsType}
 
-var schemaListServiceSpecificCredentialsOutput = smithy.Schema{ID: "com.amazonaws.iam#ListServiceSpecificCredentialsResponse", Type: smithy.TypeStructure}
+var schemaListServiceSpecificCredentialsOutput = smithy.Schema{ID: "com.amazonaws.iam#ListServiceSpecificCredentialsResponse", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberListServiceSpecificCredentialsOutput_ServiceSpecificCredentials, &memberListServiceSpecificCredentialsOutput_Marker, &memberListServiceSpecificCredentialsOutput_IsTruncated}}
 
 var memberListServiceSpecificCredentialsOutput_ServiceSpecificCredentials = smithy.Member{Name: "ServiceSpecificCredentials", Index: 0, Target: &schemaServiceSpecificCredentialsListType}
 
@@ -1935,7 +1935,7 @@ var memberListServiceSpecificCredentialsOutput_Marker = smithy.Member{Name: "Mar
 
 var memberListServiceSpecificCredentialsOutput_IsTruncated = smithy.Member{Name: "IsTruncated", Index: 2, Target: &schemaBooleanType, Default: document.Bool(false)}
 
-var schemaListSigningCertificatesInput = smithy.Schema{ID: "com.amazonaws.iam#ListSigningCertificatesRequest", Type: smithy.TypeStructure}
+var schemaListSigningCertificatesInput = smithy.Schema{ID: "com.amazonaws.iam#ListSigningCertificatesRequest", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberListSigningCertificatesInput_UserName, &memberListSigningCertificatesInput_Marker, &memberListSigningCertificatesInput_MaxItems}}
 
 var memberListSigningCertificatesInput_UserName = smithy.Member{Name: "UserName", Index: 0, Target: &schemaExistingUserNameType}
 
@@ -1943,7 +1943,7 @@ var memberListSigningCertificatesInput_Marker = smithy.Member{Name: "Marker", In
 
 var memberListSigningCertificatesInput_MaxItems = smithy.Member{Name: "MaxItems", Index: 2, Target: &schemaMaxItemsType}
 
-var schemaListSigningCertificatesOutput = smithy.Schema{ID: "com.amazonaws.iam#ListSigningCertificatesResponse", Type: smithy.TypeStructure}
+var schemaListSigningCertificatesOutput = smithy.Schema{ID: "com.amazonaws.iam#ListSigningCertificatesResponse", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberListSigningCertificatesOutput_Certificates, &memberListSigningCertificatesOutput_IsTruncated, &memberListSigningCertificatesOutput_Marker}}
 
 var memberListSigningCertificatesOutput_Certificates = smithy.Member{Name: "Certificates", Index: 0, Target: &schemaCertificateListType, Required: true}
 
@@ -1999,7 +1999,7 @@ var memberListUsersOutput_IsTruncated = smithy.Member{Name: "IsTruncated", Index
 
 var memberListUsersOutput_Marker = smithy.Member{Name: "Marker", Index: 2, Target: &schemaResponseMarkerType}
 
-var schemaListVirtualMFADevicesInput = smithy.Schema{ID: "com.amazonaws.iam#ListVirtualMFADevicesRequest", Type: smithy.TypeStructure}
+var schemaListVirtualMFADevicesInput = smithy.Schema{ID: "com.amazonaws.iam#ListVirtualMFADevicesRequest", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberListVirtualMFADevicesInput_AssignmentStatus, &memberListVirtualMFADevicesInput_Marker, &memberListVirtualMFADevicesInput_MaxItems}}
 
 var memberListVirtualMFADevicesInput_AssignmentStatus = smithy.Member{Name: "AssignmentStatus", Index: 0, Target: &schemaAssignmentStatusType}
 
@@ -2007,7 +2007,7 @@ var memberListVirtualMFADevicesInput_Marker = smithy.Member{Name: "Marker", Inde
 
 var memberListVirtualMFADevicesInput_MaxItems = smithy.Member{Name: "MaxItems", Index: 2, Target: &schemaMaxItemsType}
 
-var schemaListVirtualMFADevicesOutput = smithy.Schema{ID: "com.amazonaws.iam#ListVirtualMFADevicesResponse", Type: smithy.TypeStructure}
+var schemaListVirtualMFADevicesOutput = smithy.Schema{ID: "com.amazonaws.iam#ListVirtualMFADevicesResponse", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberListVirtualMFADevicesOutput_VirtualMFADevices, &memberListVirtualMFADevicesOutput_IsTruncated, &memberListVirtualMFADevicesOutput_Marker}}
 
 var memberListVirtualMFADevicesOutput_VirtualMFADevices = smithy.Member{Name: "VirtualMFADevices", Index: 0, Target: &schemaVirtualMFADeviceListType, Required: true}
 
@@ -2025,7 +2025,7 @@ var memberLoginProfile_CreateDate = smithy.Member{Name: "CreateDate", Index: 1, 
 
 var memberLoginProfile_PasswordResetRequired = smithy.Member{Name: "PasswordResetRequired", Index: 2, Target: &schemaBooleanType, Default: document.Bool(false)}
 
-var schemaMFADevice = smithy.Schema{ID: "com.amazonaws.iam#MFADevice", Type: smithy.TypeStructure}
+var schemaMFADevice = smithy.Schema{ID: "com.amazonaws.iam#MFADevice", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberMFADevice_UserName, &memberMFADevice_SerialNumber, &memberMFADevice_EnableDate}}
 
 var memberMFADevice_UserName = smithy.Member{Name: "UserName", Index: 0, Target: &schemaUserNameType, Required: true}
 
@@ -2095,7 +2095,7 @@ var schemaMaxItemsType = smithy.Schema{ID: "com.amazonaws.iam#maxItemsType", Typ
 
 var schemaMaxPasswordAgeType = smithy.Schema{ID: "com.amazonaws.iam#maxPasswordAgeType", Type: smithy.TypeInteger}
 
-var schemaMfaDeviceListType = smithy.Schema{ID: "com.amazonaws.iam#mfaDeviceListType", Type: smithy.TypeList}
+var schemaMfaDeviceListType = smithy.Schema{ID: "com.amazonaws.iam#mfaDeviceListType", Type: smithy.TypeList, Members: []*smithy.Member{&memberMfaDeviceListType_member}}
 
 var memberMfaDeviceListType_member = smithy.Member{Name: "member", Index: 0, Target: &schemaMFADevice}
 
@@ -2797,11 +2797,11 @@ var memberSSHPublicKey_Status = smithy.Member{Name: "Status", Index: 4, Target: 
 
 var memberSSHPublicKey_UploadDate = smithy.Member{Name: "UploadDate", Index: 5, Target: &schemaDateType}
 
-var schemaSSHPublicKeyListType = smithy.Schema{ID: "com.amazonaws.iam#SSHPublicKeyListType", Type: smithy.TypeList}
+var schemaSSHPublicKeyListType = smithy.Schema{ID: "com.amazonaws.iam#SSHPublicKeyListType", Type: smithy.TypeList, Members: []*smithy.Member{&memberSSHPublicKeyListType_member}}
 
 var memberSSHPublicKeyListType_member = smithy.Member{Name: "member", Index: 0, Target: &schemaSSHPublicKeyMetadata}
 
-var schemaSSHPublicKeyMetadata = smithy.Schema{ID: "com.amazonaws.iam#SSHPublicKeyMetadata", Type: smithy.TypeStructure}
+var schemaSSHPublicKeyMetadata = smithy.Schema{ID: "com.amazonaws.iam#SSHPublicKeyMetadata", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberSSHPublicKeyMetadata_UserName, &memberSSHPublicKeyMetadata_SSHPublicKeyId, &memberSSHPublicKeyMetadata_Status, &memberSSHPublicKeyMetadata_UploadDate}}
 
 var memberSSHPublicKeyMetadata_UserName = smithy.Member{Name: "UserName", Index: 0, Target: &schemaUserNameType, Required: true}
 
@@ -2919,7 +2919,7 @@ var memberServiceSpecificCredential_Status = smithy.Member{Name: "Status", Index
 
 var schemaServiceSpecificCredentialId = smithy.Schema{ID: "com.amazonaws.iam#serviceSpecificCredentialId", Type: smithy.TypeString}
 
-var schemaServiceSpecificCredentialMetadata = smithy.Schema{ID: "com.amazonaws.iam#ServiceSpecificCredentialMetadata", Type: smithy.TypeStructure}
+var schemaServiceSpecificCredentialMetadata = smithy.Schema{ID: "com.amazonaws.iam#ServiceSpecificCredentialMetadata", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberServiceSpecificCredentialMetadata_UserName, &memberServiceSpecificCredentialMetadata_Status, &memberServiceSpecificCredentialMetadata_ServiceUserName, &memberServiceSpecificCredentialMetadata_ServiceCredentialAlias, &memberServiceSpecificCredentialMetadata_CreateDate, &memberServiceSpecificCredentialMetadata_ExpirationDate, &memberServiceSpecificCredentialMetadata_ServiceSpecificCredentialId, &memberServiceSpecificCredentialMetadata_ServiceName}}
 
 var memberServiceSpecificCredentialMetadata_UserName = smithy.Member{Name: "UserName", Index: 0, Target: &schemaUserNameType, Required: true}
 
@@ -2937,7 +2937,7 @@ var memberServiceSpecificCredentialMetadata_ServiceSpecificCredentialId = smithy
 
 var memberServiceSpecificCredentialMetadata_ServiceName = smithy.Member{Name: "ServiceName", Index: 7, Target: &schemaServiceName, Required: true}
 
-var schemaServiceSpecificCredentialsListType = smithy.Schema{ID: "com.amazonaws.iam#ServiceSpecificCredentialsListType", Type: smithy.TypeList}
+var schemaServiceSpecificCredentialsListType = smithy.Schema{ID: "com.amazonaws.iam#ServiceSpecificCredentialsListType", Type: smithy.TypeList, Members: []*smithy.Member{&memberServiceSpecificCredentialsListType_member}}
 
 var memberServiceSpecificCredentialsListType_member = smithy.Member{Name: "member", Index: 0, Target: &schemaServiceSpecificCredentialMetadata}
 
@@ -2963,7 +2963,7 @@ var schemaSignatureDoesNotMatch = smithy.Schema{ID: "com.amazon.coral.service#Si
 
 var memberSignatureDoesNotMatch_message = smithy.Member{Name: "message", Index: 0, Target: &schemaSmithyString}
 
-var schemaSigningCertificate = smithy.Schema{ID: "com.amazonaws.iam#SigningCertificate", Type: smithy.TypeStructure}
+var schemaSigningCertificate = smithy.Schema{ID: "com.amazonaws.iam#SigningCertificate", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberSigningCertificate_UserName, &memberSigningCertificate_CertificateId, &memberSigningCertificate_CertificateBody, &memberSigningCertificate_Status, &memberSigningCertificate_UploadDate}}
 
 var memberSigningCertificate_UserName = smithy.Member{Name: "UserName", Index: 0, Target: &schemaUserNameType, Required: true}
 
@@ -3483,7 +3483,7 @@ var schemaValidationException = smithy.Schema{ID: "com.amazon.coral.validate#Val
 
 var memberValidationException_message = smithy.Member{Name: "message", Index: 0, Target: &schemaSmithyString}
 
-var schemaVirtualMFADevice = smithy.Schema{ID: "com.amazonaws.iam#VirtualMFADevice", Type: smithy.TypeStructure}
+var schemaVirtualMFADevice = smithy.Schema{ID: "com.amazonaws.iam#VirtualMFADevice", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberVirtualMFADevice_SerialNumber, &memberVirtualMFADevice_Base32StringSeed, &memberVirtualMFADevice_QRCodePNG, &memberVirtualMFADevice_User, &memberVirtualMFADevice_EnableDate, &memberVirtualMFADevice_Tags}}
 
 var memberVirtualMFADevice_SerialNumber = smithy.Member{Name: "SerialNumber", Index: 0, Target: &schemaSerialNumberType, Required: true}
 
@@ -3497,7 +3497,7 @@ var memberVirtualMFADevice_EnableDate = smithy.Member{Name: "EnableDate", Index:
 
 var memberVirtualMFADevice_Tags = smithy.Member{Name: "Tags", Index: 5, Target: &schemaTagListType}
 
-var schemaVirtualMFADeviceListType = smithy.Schema{ID: "com.amazonaws.iam#virtualMFADeviceListType", Type: smithy.TypeList}
+var schemaVirtualMFADeviceListType = smithy.Schema{ID: "com.amazonaws.iam#virtualMFADeviceListType", Type: smithy.TypeList, Members: []*smithy.Member{&memberVirtualMFADeviceListType_member}}
 
 var memberVirtualMFADeviceListType_member = smithy.Member{Name: "member", Index: 0, Target: &schemaVirtualMFADevice}
 

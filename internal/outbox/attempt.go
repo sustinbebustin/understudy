@@ -53,7 +53,7 @@ func (e *engine) onAttempt(c *kernel.Call, key clock.TimerKey, due clock.Instant
 	}
 	var handOver <-chan struct{}
 	entry := store.Update(cell, func(st *State) (*Entry, bool) {
-		en, ok := st.Entries[id]
+		en, ok := st.entries[id]
 		if cell.Retired() || !ok || en.Running || en.NextAt.Compare(due) != 0 {
 			return nil, false
 		}
@@ -69,7 +69,7 @@ func (e *engine) onAttempt(c *kernel.Call, key clock.TimerKey, due clock.Instant
 			}
 		}
 		en.Running = true
-		st.Entries[id] = en
+		st.update(en)
 		return &en, false
 	})
 	if handOver != nil {
@@ -102,7 +102,7 @@ func (e *engine) awaitHandOver(ctx context.Context, changed <-chan struct{}, cel
 		return
 	}
 	store.Read(cell, func(st *State) struct{} {
-		if en, ok := st.Entries[id]; ok && !cell.Retired() && !en.Running && en.NextAt.Compare(due) == 0 {
+		if en, ok := st.entries[id]; ok && !cell.Retired() && !en.Running && en.NextAt.Compare(due) == 0 {
 			e.k.Timers().Scheduler().Arm(key, due)
 		}
 		return struct{}{}
@@ -137,7 +137,8 @@ type attempt struct {
 	e *engine
 	c *kernel.Call
 	// cell is the cell the entry was read from; once a reset or snapshot
-	// load retires it, the attempt's outcome is stale.
+	// load retires it, the attempt makes no further call (overtaken) and
+	// its outcome is stale (finish).
 	cell     *store.Cell[State]
 	scope    aws.Scope
 	entry    Entry
@@ -286,26 +287,56 @@ func (a *attempt) fifoRefusal() (string, bool) {
 func (a *attempt) release() {
 	id := a.entry.ID
 	store.Update(a.cell, func(st *State) (struct{}, bool) {
-		cur, ok := st.Entries[id]
+		cur, ok := st.entries[id]
 		if a.cell.Retired() || !ok || !cur.Running || cur.Attempt != a.entry.Attempt {
 			return struct{}{}, false
 		}
 		cur.Running = false
-		st.Entries[id] = cur
+		st.update(cur)
 		return struct{}{}, false
 	})
 }
 
-// run makes the attempt and returns how it ended; false when the kernel
-// stopped first, which leaves the delivery pending for the next Rearm.
+// overtaken reports whether the attempt's delivery is no longer its own to
+// make: the kernel stopped, which leaves the delivery pending for the next
+// Rearm, or a reset or snapshot load retired the cell the entry was read
+// from, which dropped the delivery or handed it to the loaded state for
+// Rearm to attempt afresh. Either way the attempt makes no further call:
+// its outcome would be discarded (finish), so a call would commit for a
+// delivery that is gone or will be made again.
 //
-// An attempt the stop finds still queued neither advises nor calls its
-// target: kernel.Invoke does not refuse a done context, so the call would
-// commit while its outcome is discarded, and the Rearm would deliver it
-// again. It journals only the fault hits onAttempt decided for it, whose
-// budgets are spent.
+// The answer does not hold across the call that follows: the call takes
+// the gate itself, so the gate cannot be held over it. The kernel therefore
+// asks again on the attempt's behalf (as, kernel.Target.Withdrawn): when a
+// request-phase latency rule's hold on the call ends, and at the write its
+// handler makes, under the gate, where no reset can come between the
+// answer and the write. What a reset cannot recall is a call doing its work
+// outside a write when the reset lands: a function a synchronous invoke
+// waits for, a POST to an HTTP endpoint.
+func (a *attempt) overtaken(ctx context.Context) bool {
+	return ctx.Err() != nil || a.retired()
+}
+
+// retired reports whether a reset or snapshot load retired the cell the
+// attempt's entry was read from. It reads Retired under the gate's shared
+// side, whose exclusive side Reset and Import retire cells under, so an
+// attempt that asks during a reset or load waits for it and sees the
+// retirement.
+func (a *attempt) retired() bool {
+	return store.Read(a.cell, func(*State) bool { return a.cell.Retired() })
+}
+
+// run makes the attempt and returns how it ended; false when the attempt
+// was overtaken first.
+//
+// An attempt overtaken while still queued neither advises nor calls its
+// target: kernel.Invoke refuses neither a done context nor a delivery a
+// reset dropped, so the call would commit while its outcome is discarded,
+// in a queue created after the reset or a second time after the Rearm. It
+// journals only the fault hits onAttempt decided for it, whose budgets are
+// spent.
 func (a *attempt) run(ctx context.Context) (journal.DeliveryOutcome, bool) {
-	if ctx.Err() != nil {
+	if a.overtaken(ctx) {
 		a.journalSpent(ctx, a.decision)
 		return nil, false
 	}
@@ -359,7 +390,8 @@ func rendered(req delivery.Request, attempt int) delivery.Target {
 }
 
 // end is the outcome of an attempt whose target call answered err, nil
-// when it delivered; false when the kernel stopped first.
+// when it delivered; false when the kernel stopped first, or a reset or
+// load overtook the attempt before its dead letter (overtaken).
 func (a *attempt) end(ctx context.Context, err *awserr.Error) (journal.DeliveryOutcome, bool) {
 	if ctx.Err() != nil {
 		return nil, false
@@ -426,7 +458,8 @@ func (a *attempt) permanent(ctx context.Context, f failure) (journal.DeliveryOut
 }
 
 // endHTTP is the outcome of an HTTPEndpoint attempt that ended as r; false
-// when the kernel stopped first. By the reading sns-http-delivery.md 6.1
+// when the kernel stopped first, or a reset or load overtook the attempt
+// before its dead letter (overtaken). By the reading sns-http-delivery.md 6.1
 // recommends and SNSH-05 recorded, 429, 5xx and a failed or timed-out
 // exchange are retried; any other answer delivers, 3xx and 4xx included.
 // 6.1 leaves UNVERIFIED whether a connection-level failure is retried
@@ -473,8 +506,9 @@ func (a *attempt) retry(ctx context.Context, f failure, ended clock.Instant) (jo
 // retry is scheduled from the end of the 15-second deadline it stands for
 // (3.1), as a real timeout's is under a running or scaled clock; on a
 // frozen clock that end is the due instant. decided is true when a rule
-// decided the attempt; ok is false when the kernel stopped during an
-// injected delay.
+// decided the attempt; ok is false when the attempt was overtaken during an
+// injected delay, which it waits out on its own goroutine, where a reset or
+// load does not find it.
 func (a *attempt) faults(ctx context.Context) (outcome journal.DeliveryOutcome, decided, ok bool) {
 	decision := a.decision
 	for {
@@ -492,7 +526,8 @@ func (a *attempt) faults(ctx context.Context) (outcome journal.DeliveryOutcome, 
 			return outcome, true, ok
 		case fault.Delay:
 			a.journal(ctx, journal.FaultInjected{Rule: d.Rule, Hit: d.Hit, Of: d.Of})
-			if !a.wait(ctx, d.Wall) {
+			a.wait(ctx, d.Wall)
+			if a.overtaken(ctx) {
 				a.journalSpent(ctx, d.Then)
 				return nil, false, false
 			}
@@ -527,11 +562,10 @@ func (a *attempt) journalSpent(ctx context.Context, decision fault.Decision) {
 }
 
 // wait holds the attempt for d of wall time, which a frozen clock cannot
-// stretch; false when the kernel stopped first.
-func (a *attempt) wait(ctx context.Context, d time.Duration) bool {
+// stretch, or until the kernel stops.
+func (a *attempt) wait(ctx context.Context, d time.Duration) {
 	clk := a.e.k.Clock()
 	<-clk.Until(ctx, clk.WallDeadline(clk.Wall().Add(d)))
-	return ctx.Err() == nil
 }
 
 // advise journals an Advisory when the target's stored resource policy
@@ -548,11 +582,18 @@ func (a *attempt) wait(ctx context.Context, d time.Duration) bool {
 // destination's resource policy must grant the role as well
 // (iam-evaluation.md 2.4). A Scheduler delivery (req.As) runs as a session
 // of the schedule's execution role too, which needs no grant in the
-// target's resource policy (scheduler.md 1 item 1, 14.4.4). Under
-// iam.enforce the attempt's calls are decided as the principal as() names:
+// target's resource policy (scheduler.md 1 item 1, 14.4.4), and so does an
+// events-to-states delivery, whose state machine has no resource policy.
+// Under iam.enforce the attempt's calls are decided as the principal as()
+// names:
 // an event bus target with a RoleArn as a session of that role
 // (iam-enforcement-surfaces.md 8.4), one without as events.amazonaws.com
 // against the receiving bus's policy.
+//
+// The advice reads the account keys the delivery sends: the
+// aws:SourceAccount of the request, and the aws:SourceOwner the enforcer
+// would supply for the same call (authz.SourceOwner), so a topic's default
+// policy is advised on under off as it is decided under enforce.
 func (a *attempt) advise(ctx context.Context) {
 	req := a.entry.Request
 	if a.e.policies == nil || req.Mechanism == delivery.EventsToEvents || req.Sender != nil || req.As != nil {
@@ -568,7 +609,8 @@ func (a *attempt) advise(ctx context.Context) {
 		return
 	}
 	principal := access.ServicePrincipal{Name: servicePrincipal(req.Mechanism)}
-	if d, ok := access.AdviseWith(doc, principal, op.IAM[0], req.Source, req.SourceAccount, target).(access.WouldDeny); ok {
+	sent := access.SourceKeys{Account: req.SourceAccount, Owner: authz.SourceOwner(principal.Name, op, req.Source)}
+	if d, ok := access.AdviseWith(doc, principal, op.IAM[0], req.Source, sent, target).(access.WouldDeny); ok {
 		a.journal(ctx, journal.Advisory{Kind: journal.AdvisoryPolicyWouldDeny, Resource: target, Text: d.Reason})
 	}
 }
@@ -576,15 +618,17 @@ func (a *attempt) advise(ctx context.Context) {
 // as is how every call of the attempt runs: in scope, as the delivering
 // service on behalf of the source, with the aws:SourceAccount the request
 // says it sends, as the function's execution role for a Lambda delivery
-// (lambda-destinations-layers.md 2.5, 11.3.2), or as the session of the
-// schedule's execution role a Scheduler delivery names in Request.As
-// (scheduler.md 14.4.4), admitted at the due instant
+// (lambda-destinations-layers.md 2.5, 11.3.2), or as the role session
+// Request.As names, a schedule's execution role (scheduler.md 14.4.4) or an
+// EventBridge target's RoleArn (asTargetRole), admitted at the due instant
 // and caused by the source call, like the attempt's Delivery event. A dead
-// letter is sent the same way: AWS documents only aws:SourceArn for an
-// EventBridge dead letter (iam-enforcement-surfaces.md 8.1), so its
-// aws:SourceAccount following the delivery's is inferred. A request-phase
-// latency on any of these calls, the dead letter's included, hands the
-// sequencer on (sequencer).
+// letter is sent as deadLetterAs says. A request-phase latency on any of
+// these calls, the dead letter's included, hands the sequencer on
+// (sequencer). Every call is withdrawn once a reset or load has retired the
+// attempt's cell (kernel.Target.Withdrawn): the kernel asks when such a hold
+// ends and again at the handler's write, under the gate, so the target
+// commits nothing for a delivery that is gone, and the attempt records no
+// outcome for the answer it gets (finish).
 func (a *attempt) as(scope aws.Scope) kernel.Target {
 	req := a.entry.Request
 	var as kernel.PrincipalMode = kernel.AsService{Name: servicePrincipal(req.Mechanism), Source: req.Source, SourceAccount: req.SourceAccount}
@@ -603,26 +647,36 @@ func (a *attempt) as(scope aws.Scope) kernel.Target {
 		At:        a.due,
 		Resume:    a.entry.Cause,
 		OnLatency: a.onLatency,
+		// The atomic flag, not retired: the kernel asks under the gate.
+		Withdrawn: a.cell.Retired,
 	}
 }
 
 // deadLetterAs is how the delivery's dead letter is sent: as every call of
-// the attempt (as), except that an event bus target's dead letter is sent
+// the attempt (as), except that an EventBridge target's dead letter is sent
 // as events.amazonaws.com even when the delivery runs as its RoleArn: the
 // queue's policy grants EventBridge, not the role (eb-rule-dlq.html;
-// iam-enforcement-surfaces.md 8.1). A Scheduler dead letter is sent as the
-// execution role (scheduler.md 14.4.4).
+// iam-enforcement-surfaces.md 8.1). It then carries the rule's account as
+// aws:SourceAccount, which the delivery to the target does not, so one queue
+// policy admits the dead letters of all of a rule's targets. That an
+// EventBridge dead letter carries the key is inferred from its deliveries to
+// queues (events.delivery.source-account-sqs): the page names only
+// aws:SourceArn. A Scheduler dead letter is sent as the execution role
+// (scheduler.md 14.4.4).
 func (a *attempt) deadLetterAs(scope aws.Scope) kernel.Target {
 	t := a.as(scope)
-	if a.entry.Request.Mechanism == delivery.EventsToEvents {
-		t.As = kernel.AsService{Name: servicePrincipal(delivery.EventsToEvents), Source: a.entry.Request.Source, SourceAccount: a.entry.Request.SourceAccount}
+	if req := a.entry.Request; asTargetRole(req.Mechanism) {
+		t.As = kernel.AsService{Name: servicePrincipal(req.Mechanism), Source: req.Source, SourceAccount: accountOf(req.Source)}
 	}
 	return t
 }
 
 // deadLetter sends the delivery's dead letter to its dead-letter queue, or
 // drops it when it has none or the queue refuses it. f is how the last
-// attempt failed and end why it was not retried again.
+// attempt failed and end why it was not retried again. false when the
+// attempt was overtaken: its target call can have taken wall time, or
+// failed because a reset dropped the target, and a delivery that is gone
+// or reloaded sends no dead letter.
 func (a *attempt) deadLetter(ctx context.Context, f failure, end ending) (journal.DeliveryOutcome, bool) {
 	a.failure = f
 	why := end.reason(f)
@@ -638,6 +692,9 @@ func (a *attempt) deadLetter(ctx context.Context, f failure, end ending) (journa
 	if msgErr != nil {
 		return journal.Dropped{Reason: fmt.Sprintf("%s; its dead letter for %s could not be written: %v", why, dlq, msgErr)}, true
 	}
+	if a.overtaken(ctx) {
+		return nil, false
+	}
 	sendErr := a.sendSQS(ctx, a.deadLetterAs(scope), m)
 	if ctx.Err() != nil {
 		return nil, false
@@ -650,9 +707,9 @@ func (a *attempt) deadLetter(ctx context.Context, f failure, end ending) (journa
 
 // finish records the outcome: the entry is rescheduled when retrying and
 // removed otherwise, then the attempt is journaled with the source call as
-// its parent. A terminal outcome arms the next delivery of the entry's FIFO
-// lane, due no earlier than this attempt, so a later message never carries
-// an earlier instant than the one it waited for.
+// its parent. In a FIFO lane either outcome arms the lane's head, due no
+// earlier than this attempt, so a later message never carries an earlier
+// instant than the one it waited for.
 //
 // A Delivery event claims the state change it describes, so it is
 // journaled only when the write made that change. The write is stale, and
@@ -677,32 +734,38 @@ func (a *attempt) finish(ctx context.Context, outcome journal.DeliveryOutcome) b
 	changed, err := kernel.Write(a.c, a.e.cells, a.scope, func(st *State, _ clock.Instant, tx *kernel.Tx) (bool, *awserr.Error) {
 		// Import and Reset retire cells under the gate's exclusive side and
 		// Write holds its shared side, so the check cannot race them.
-		cur, ok := st.Entries[id]
+		cur, ok := st.entries[id]
 		if a.cell.Retired() || !ok || cur.Attempt != a.entry.Attempt {
 			tx.Unchanged()
 			return false, nil
 		}
 		a.journal(ctx, event)
-		if r, retry := outcome.(journal.Retrying); retry {
+		r, retry := outcome.(journal.Retrying)
+		if retry {
 			// The claim ends in the write that arms the retry, so a retry
 			// due at once finds the entry free when its timer fires.
 			cur.Attempt++
 			cur.NextAt = r.Next
 			cur.Running = false
-			st.Entries[id] = cur
-			tx.Arm(a.e.attempt, timerID(a.scope, id), r.Next)
+			st.update(cur)
+		} else {
+			st.remove(id)
+		}
+		// In a lane the head goes next, which after a retry is another
+		// entry when an earlier commit's delivery arrived during the
+		// attempt: enqueue left it for this write to arm.
+		next, ok := cur, retry
+		if l, inLane := laneOf(&cur); inLane {
+			next, ok = st.nextInLane(l)
+		}
+		if !ok {
 			return true, nil
 		}
-		delete(st.Entries, id)
-		if l, ok := laneOf(&cur); ok {
-			if next, ok := st.nextInLane(l); ok {
-				if next.NextAt.Compare(a.due) < 0 {
-					next.NextAt = a.due
-					st.Entries[next.ID] = next
-				}
-				tx.Arm(a.e.attempt, timerID(a.scope, next.ID), next.NextAt)
-			}
+		if next.NextAt.Compare(a.due) < 0 {
+			next.NextAt = a.due
+			st.update(next)
 		}
+		tx.Arm(a.e.attempt, timerID(a.scope, next.ID), next.NextAt)
 		return true, nil
 	})
 	if err != nil {
@@ -735,8 +798,8 @@ func servicePrincipal(m delivery.Mechanism) string {
 		return "sns.amazonaws.com"
 	case delivery.S3ToSQS, delivery.S3ToSNS, delivery.S3ToLambda:
 		return "s3.amazonaws.com"
-	case delivery.EventsToLambda, delivery.EventsToSQS, delivery.EventsToSNS, delivery.EventsToEvents:
-		return "events.amazonaws.com"
+	case delivery.EventsToLambda, delivery.EventsToSQS, delivery.EventsToSNS, delivery.EventsToEvents, delivery.EventsToStates:
+		return eventsPrincipal
 	case delivery.CloudWatchToSNS:
 		// The topic policy grants cloudwatch.amazonaws.com SNS:Publish
 		// (cloudwatch-alarms.md 5.3).

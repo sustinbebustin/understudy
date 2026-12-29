@@ -536,6 +536,26 @@ describe("S3 bucket subresources: round trips", () => {
     expect(got.Rules).toEqual(rules);
   });
 
+  // A rule's ID is optional (API_LifecycleRule: "ID ... Required: No") and
+  // AWS's SDK documentation says S3 generates the missing one; no recording
+  // shows it. Only the ID's presence is asserted: its form is unrecorded too
+  // (docs/research/s3.md 4.2.8).
+  test("lifecycle rule without an ID reads back with a generated one", async () => {
+    const bucket = await makeBucket();
+    const rules = [
+      { Status: "Enabled" as const, Filter: { Prefix: "tmp/" }, Expiration: { Days: 1 } },
+      { Status: "Enabled" as const, Filter: { Prefix: "logs/" }, Expiration: { Days: 30 } },
+    ];
+    await s3.send(new PutBucketLifecycleConfigurationCommand({ Bucket: bucket, LifecycleConfiguration: { Rules: rules } }));
+    const got = (await s3.send(new GetBucketLifecycleConfigurationCommand({ Bucket: bucket }))).Rules ?? [];
+    const ids = got.map((rule) => rule.ID ?? "");
+    expect(ids.every((id) => id.length >= 1 && id.length <= 255)).toBe(true);
+    expect(new Set(ids).size).toBe(rules.length);
+    expect(got.map(({ ID: _generated, ...rest }) => rest)).toEqual(rules);
+    const again = (await s3.send(new GetBucketLifecycleConfigurationCommand({ Bucket: bucket }))).Rules ?? [];
+    expect(again.map((rule) => rule.ID)).toEqual(ids);
+  });
+
   test("lifecycle rule without an ID or Filter fails MalformedXML", async () => {
     const bucket = await makeBucket();
     await expectFailure(

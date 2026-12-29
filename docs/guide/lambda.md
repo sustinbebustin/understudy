@@ -39,10 +39,14 @@ def handler(event, context):
 ```sh
 python3 -m zipfile -c function.zip handler.py
 aws sqs create-queue --queue-name results
+aws iam create-role --role-name worker --assume-role-policy-document \
+  '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}'
 aws lambda create-function --function-name hello --runtime python3.13 --handler handler.handler \
   --role arn:aws:iam::000000000000:role/worker --zip-file fileb://function.zip
 aws lambda invoke --function-name hello --cli-binary-format raw-in-base64-out --payload '{"name":"world"}' out.json
 ```
+
+The examples below use the same role. By default a function also runs with a role that was never created, but [its calls then carry no role id](#calls-from-inside-a-function).
 
 The function is `Active` when `create-function` returns. The first invoke starts a container (a cold start of a few hundred milliseconds once the image is present); later invokes reuse it while it is warm. Concurrent invokes get separate containers.
 
@@ -173,6 +177,11 @@ aws lambda invoke --function-name layered out.json && cat out.json
 ## Calls from inside a function
 
 understudy sets `AWS_ENDPOINT_URL` in the function's environment to an address the container can reach, and mints execution-role credentials for the function's role. An SDK built with default configuration therefore calls understudy, as that role, with no code change. Those calls appear in [the journal](journal.md) under the invocation that made them, and in the role's [generated policy](policy.md).
+
+The credentials are a session of the role that carries the role's unique id, as on AWS. For a role IAM holds, `sts:GetCallerIdentity` inside a function `hello` returns a `UserId` such as `AROAFUS2SGX4OYXZVBXMJ:hello`, the role's `RoleId` and the session name. SQS shows the same as a message's `SenderId`, S3 as a notification's `principalId`, and a policy can test it as `aws:userid`. Lambda reads the id when it starts an execution environment:
+
+- A role created with CloudFormation, Terraform or `create-role` has an id. Without `--iam-enforce`, a function may name a role that was never created; it runs, its calls show `:hello`, with no id before the colon, and each environment started adds a failed `iam.ResolveRole` (`NoSuchEntityException`) to the journal, which `understudy journal --errors` lists. Create the role to have neither. That holds under `--iam-assume-role lenient` too, although a client's `assume-role` of such a role then returns an id understudy made up.
+- A role deleted and created again has a new id. Environments started before keep the old one until they are replaced: after an update of the function, 10 minutes idle, a timeout or a crash.
 
 understudy links a call to its invocation by the credentials it minted, so a function whose configuration sets its own credentials, such as `AWS_ACCESS_KEY_ID=test`, makes calls that are served as usual but root traces of their own. Where understudy sees the function container's own address on the call, it journals an `unminted-credentials` advisory naming the function for each such call:
 
@@ -329,6 +338,15 @@ aws logs describe-log-streams --log-group-name /aws/lambda/hello --query 'logStr
 aws logs filter-log-events --log-group-name /aws/lambda/hello --filter-pattern '"got"' --query 'events[].message'
 ```
 
+As on AWS, the group appears with the first invoke and outlives the function. Delete it after the function and it stays deleted:
+
+```sh
+aws lambda delete-function --function-name hello
+aws logs delete-log-group --log-group-name /aws/lambda/hello
+```
+
+`delete-function` removes the function's idle containers before it answers; one still running an invocation finishes first, and its log lines create the group again if they arrive after it was deleted. Run `understudy settle` before deleting the group when an asynchronous invocation may still run.
+
 ## Hot reload
 
 Point a function at a directory on the host and every change to it takes effect on the next invoke:
@@ -366,7 +384,7 @@ A configuration written for LocalStack works unchanged: code in the bucket `hot-
 
 ```sh
 aws lambda create-function --function-name hello --runtime provided.al2023 --handler bootstrap \
-  --role arn:aws:iam::000000000000:role/lambda-role --code S3Bucket=hot-reload,S3Key=$PWD/fn
+  --role arn:aws:iam::000000000000:role/worker --code S3Bucket=hot-reload,S3Key=$PWD/fn
 ```
 
 In Terraform, `s3_bucket = "hot-reload"` and `s3_key = abspath("fn")` do the same. `UpdateFunctionCode` takes the bucket too. Edits cold-start the next invoke, as with any binding. The function reports a `CodeSha256` derived from the path rather than the contents, so it stays the same across edits and a second `plan` stays empty. `GetFunction` reports `RepositoryType` `S3` with no `Location`, since there is no package to download. The directory is saved with snapshots and bound again after a reset or load. A binding made with `understudy lambda hot-reload` or `lambda.hotReload` wins over it.
@@ -375,7 +393,7 @@ The directory passes the checks `understudy lambda hot-reload` applies, `lambda.
 
 ```console
 $ aws lambda create-function --function-name bad --runtime provided.al2023 --handler bootstrap \
-  --role arn:aws:iam::000000000000:role/lambda-role --code S3Bucket=hot-reload,S3Key=fn
+  --role arn:aws:iam::000000000000:role/worker --code S3Bucket=hot-reload,S3Key=fn
 An error occurred (InvalidParameterValueException) when calling the CreateFunction operation: The hot-reload bucket's S3Key names a directory to run, but "fn" is not an absolute path; nothing was stored. To fix it, give the directory's absolute host path, such as $PWD/build.
 ```
 
@@ -406,7 +424,9 @@ aws lambda add-permission --function-name hello --statement-id url-invoke --acti
   --principal '*' --invoked-via-function-url
 ```
 
-As on AWS, a public URL needs both statements; without them it answers 403. Payloads use format 2.0, and responses are buffered, not streamed.
+As on AWS, a public URL needs both statements; without them it answers 403. Payloads use format 2.0.
+
+With `--invoke-mode RESPONSE_STREAM`, the URL answers a streaming handler (`awslambda.streamifyResponse`) with its status, headers, cookies and body, but in one piece once the function ends: responses are buffered, not streamed, and limited to 6 MB. [Function URLs](differences.md#function-urls) lists what else differs from AWS.
 
 The URL has the form `http://<url-id>.lambda-url.us-east-1.localhost:4566/`. Where `*.localhost` does not resolve, use the path form `http://127.0.0.1:4566/_understudy/lambda-url/<url-id>/`.
 

@@ -20,7 +20,7 @@ const oracleMaxLen = 8 << 10
 // oracleDigest is the big-endian digest the reference libraries give for p:
 // cespare/xxhash for XXH64 and zeebo/xxh3 for XXH3-64 and XXH3-128 (ADR 0016),
 // in the wire byte order the port uses, XXH3-128 as high64 || low64.
-func oracleDigest(t *rapid.T, alg checksum.Algorithm, p []byte) []byte {
+func oracleDigest(t rapid.TB, alg checksum.Algorithm, p []byte) []byte {
 	switch alg {
 	case checksum.XXHASH64:
 		return binary.BigEndian.AppendUint64(nil, xxhash.Sum64(p))

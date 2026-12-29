@@ -13,7 +13,7 @@ const (
 	SNSDelivery       Via = iota + 1 // SNS delivering to a subscription
 	LambdaESM                        // an event source mapping polling or invoking
 	EventsTarget                     // EventBridge invoking a rule target
-	S3Notification                   // S3 delivering an event notification
+	S3Notification                   // S3 delivering an event notification, or sending an object event to EventBridge
 	LambdaLogs                       // function output written to CloudWatch Logs
 	DynamoDBTTL                      // the TTL shim deleting expired items
 	Timer                            // a scheduler timer callback
@@ -29,6 +29,8 @@ const (
 	CloudWatchAlarm                  // a CloudWatch alarm running an action or sending its EventBridge event
 	SchedulerTarget                  // EventBridge Scheduler invoking a schedule's target, or sending its dead letter, as the execution role, or reading that role from IAM before the invocation
 	SSMParameter                     // a Parameter Store change sending its EventBridge event
+	LambdaRole                       // Lambda reading a function's execution role from IAM, before it starts an execution environment
+	SFNExecution                     // a Step Functions execution's status change sending its EventBridge event
 
 	// endVia follows the last value and is no Via: valid, ParseVia and the
 	// ViaError text count up to it, so a new value is one line above it
@@ -86,6 +88,10 @@ func (v Via) String() string {
 		return "scheduler-target"
 	case SSMParameter:
 		return "ssm-parameter"
+	case LambdaRole:
+		return "lambda-role"
+	case SFNExecution:
+		return "sfn-execution"
 	default:
 		return fmt.Sprintf("Via(%d)", uint8(v))
 	}

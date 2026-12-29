@@ -139,6 +139,7 @@ func (s *Service) Switches() []fidelity.Entry {
 		// (aws-doc); the recorded message writes the action "SNS:<Name>".
 		authz.RecordedSwitch("sns.denial.text", "AuthorizationError 403 with the grammar of 4.1, the action's prefix written SNS", "3.2", "IAM-ENF-03",
 			authz.SessionUnreplayed, s.bindings.AuthorizedOps(snsapi.Service())),
+		passRoleDenied(),
 		deliverySourceAccount(), subscribePolicyCheck(), defaultPolicyDirectCalls(s.bindings.AuthorizedOps(snsapi.Service())),
 		authz.DeliveryResolveFirstSwitch("sns", "8.4", "IAM-ENF-22", s.bindings.DeliveryResolvedFirstOps(snsapi.Service())),
 	}

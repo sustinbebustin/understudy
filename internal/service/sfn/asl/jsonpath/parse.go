@@ -313,9 +313,13 @@ func (p *parser) bracket() (step, error) {
 	c := p.peek()
 	switch {
 	case c == '\'' || c == '"':
-		name, err := p.quoted(c)
+		start := p.pos - 1
+		name, err := p.quotedName(c)
 		if err != nil {
 			return nil, err
+		}
+		if strings.HasPrefix(strings.TrimLeft(p.src[p.pos:], " "), ",") {
+			return nil, p.refuseNames(start)
 		}
 		return child{name: name}, p.close()
 	case c == '*':
@@ -342,6 +346,27 @@ func (p *parser) bracket() (step, error) {
 	return nil, p.syntax("unexpected character in brackets at offset " + strconv.Itoa(p.pos))
 }
 
+// refuseNames reads the names after the first of a bracket such as
+// ['bucket', 'key'], whose "[" is at start, and refuses the bracket: AWS
+// publishes a workflow using one, but not what it returns
+// (stepfunctions-asl.md 4.5, ASL-19).
+func (p *parser) refuseNames(start int) error {
+	for p.skipSpace(); p.eat(","); p.skipSpace() {
+		p.skipSpace()
+		q := p.peek()
+		if q != '\'' && q != '"' {
+			return p.syntax("a quoted name is expected after ','")
+		}
+		if _, err := p.quotedName(q); err != nil {
+			return err
+		}
+	}
+	if err := p.close(); err != nil {
+		return err
+	}
+	return p.unsupported(p.src[start:p.pos])
+}
+
 func (p *parser) close() error {
 	if !p.eat("]") {
 		return p.syntax("']' expected at offset " + strconv.Itoa(p.pos))
@@ -349,9 +374,21 @@ func (p *parser) close() error {
 	return nil
 }
 
-// quoted reads a quoted name; a backslash takes the next character
-// literally ($['Test\\\"\"Name\"'], stepfunctions-asl.md 4.5 recorded).
-func (p *parser) quoted(q byte) (string, error) {
+// quotedName reads a bracket name quoted with q. A backslash before a double
+// quote is part of a single-quoted name: AWS finds the key Test\""Name" at
+// $['Test\""Name"'] (stepfunctions-asl.md 4.5 recorded). No other escape is
+// recorded; those read as quoted has them.
+func (p *parser) quotedName(q byte) (string, error) {
+	if q == '\'' {
+		return p.quoted(q, '"')
+	}
+	return p.quoted(q, 0)
+}
+
+// quoted reads text quoted with q. A backslash takes the next character
+// literally and is dropped, by understudy's choice (ASL-19), but stays before
+// kept, when that is not 0.
+func (p *parser) quoted(q, kept byte) (string, error) {
 	p.pos++
 	var b strings.Builder
 	for p.pos < len(p.src) {
@@ -363,7 +400,10 @@ func (p *parser) quoted(q byte) (string, error) {
 		case '\\':
 			r, size := utf8.DecodeRuneInString(p.src[p.pos+1:])
 			if size == 0 {
-				return "", p.syntax("unterminated quoted name")
+				return "", p.syntax("unterminated quoted text")
+			}
+			if kept != 0 && r == rune(kept) {
+				b.WriteByte(c)
 			}
 			b.WriteRune(r)
 			p.pos += 1 + size
@@ -373,7 +413,7 @@ func (p *parser) quoted(q byte) (string, error) {
 			p.pos += size
 		}
 	}
-	return "", p.syntax("unterminated quoted name")
+	return "", p.syntax("unterminated quoted text")
 }
 
 // integer reads an optional sign and digits.
@@ -461,7 +501,11 @@ func (p *parser) skipSpace() {
 	}
 }
 
-// filter reads "(@<ref> <op> <literal>)]" after "[?".
+// filter reads "(@<ref> <op> <literal>)]" after "[?". Another form, such as
+// (@.b), (@.b =~ /x/) or (1 == @.b), is refused as unsupported and not as
+// malformed: no source says AWS refuses it, and the guide bars word operators
+// and regular expressions from Reference Paths only (stepfunctions-asl.md
+// 4.5, ASL-19).
 func (p *parser) filter() (step, error) {
 	open := p.pos
 	if !p.eat("(") {
@@ -478,12 +522,21 @@ func (p *parser) filter() (step, error) {
 		}
 	}
 	p.skipSpace()
-	ref, err := p.current()
+	if p.pos == end {
+		return nil, p.syntax("a filter needs a comparison")
+	}
+	whole := p.src[open-1 : end+1] // "?(...)"
+	ref, err := p.current(whole)
 	if err != nil {
 		return nil, err
 	}
 	f := filter{ref: ref}
 	p.skipSpace()
+	if p.pos > end {
+		// A backslash took the closing parenthesis into a name.
+		return nil, p.syntax("unterminated filter")
+	}
+	comparison := p.pos
 	for _, op := range []string{"==", "!=", "<=", ">=", "<", ">"} {
 		if p.eat(op) {
 			f.op = op
@@ -491,14 +544,13 @@ func (p *parser) filter() (step, error) {
 		}
 	}
 	if f.op == "" {
-		return nil, p.syntax("a filter needs one of == != < <= > >=")
+		return nil, p.unsupported(whole)
 	}
 	p.skipSpace()
-	lit, err := p.literal()
+	f.literal, err = p.literal(comparison, f.op, end)
 	if err != nil {
 		return nil, err
 	}
-	f.literal = lit
 	p.skipSpace()
 	if p.pos != end {
 		return nil, p.syntax("a filter holds one comparison")
@@ -507,16 +559,20 @@ func (p *parser) filter() (step, error) {
 	return f, p.close()
 }
 
-// current reads "@" and the name and index steps after it.
-func (p *parser) current() ([]step, error) {
+// current reads "@" and the name and index steps after it. A filter starting
+// otherwise is refused, named by its whole text.
+func (p *parser) current(whole string) ([]step, error) {
 	if !p.eat("@") {
-		return nil, p.syntax("a filter compares a member of '@'")
+		return nil, p.unsupported(whole)
 	}
 	var ref []step
 	for p.peek() == '.' || p.peek() == '[' {
 		var s step
 		var err error
 		if p.eat(".") {
+			if c := p.peek(); c == '.' || c == '*' || c == '[' {
+				return nil, p.unsupported(whole)
+			}
 			s, err = p.dotName()
 		} else {
 			p.pos++
@@ -532,35 +588,50 @@ func (p *parser) current() ([]step, error) {
 			// A function in a filter keeps the filter-script refusal.
 			return nil, p.unsupported(f.text)
 		case wildcard, descend, slice, union, filter:
-			return nil, p.syntax("a filter reads '@' by names and indexes only")
+			return nil, p.unsupported(whole)
 		}
 	}
 	return ref, nil
 }
 
-// literal reads a JSON number, a quoted string, true, false or null.
-func (p *parser) literal() (document.Value, error) {
-	c := p.peek()
-	switch {
-	case c == '\'' || c == '"':
-		s, err := p.quoted(c)
+// literal reads what a filter compares with, up to end, by the op written at
+// start: a quoted string, true, false, null, a JSON number, or after == a
+// bare word, which stands for the string it spells as in AWS's
+// $..interests[?(@.category==home)] (stepfunctions-asl.md 4.5). Any other
+// unquoted text, a path included, is refused: AWS's result is unrecorded
+// (ASL-19).
+func (p *parser) literal(start int, op string, end int) (document.Value, error) {
+	if q := p.peek(); q == '\'' || q == '"' {
+		s, err := p.quoted(q, 0)
 		return document.String(s), err
-	case p.eat("true"):
+	}
+	text := strings.TrimRight(p.src[p.pos:end], " ")
+	p.pos = end
+	switch text {
+	case "":
+		return nil, p.syntax("a filter compares with a value")
+	case "true":
 		return document.Bool(true), nil
-	case p.eat("false"):
+	case "false":
 		return document.Bool(false), nil
-	case p.eat("null"):
+	case "null":
 		return document.Null{}, nil
 	}
-	start := p.pos
-	for p.pos < len(p.src) && strings.IndexByte("+-.eE0123456789", p.src[p.pos]) >= 0 {
-		p.pos++
+	if n, err := document.ParseNumber(text); err == nil {
+		return n, nil
 	}
-	n, err := document.ParseNumber(p.src[start:p.pos])
-	if err != nil {
-		return nil, p.syntax("a filter compares with a number, a string, true, false or null")
+	if op == "==" && bareWord(text) {
+		return document.String(text), nil
 	}
-	return n, nil
+	return nil, p.unsupported(strings.TrimRight(p.src[start:end], " "))
+}
+
+// bareWord reports whether text is of ASCII letters and _ only, as every
+// bare word AWS publishes is.
+func bareWord(text string) bool {
+	return strings.IndexFunc(text, func(r rune) bool {
+		return r != '_' && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z')
+	}) < 0
 }
 
 // matching returns the index of the ")" closing the "(" at open, skipping

@@ -513,6 +513,10 @@ func TestDecideKeyPolicyVectors(t *testing.T) {
 		{"I12", ext, "kms:Decrypt", k, nil, policySet{resource: kp(kStar)}, implicit()},
 		{"I13", app, "kms:CreateGrant", k, contextKeys("kms:GrantIsForAWSResource", "true"), policySet{resource: kp(kNoAcct)}, allow()},
 		{"I14", app, "kms:CreateGrant", k, contextKeys("kms:GrantIsForAWSResource", "false"), policySet{resource: kp(kNoAcct)}, implicit()},
+		{"I15", alice, "kms:Decrypt", k, nil, policySet{resource: kp(kStar)}, allow()},
+		{"I16", app, "kms:Decrypt", k, nil, policySet{resource: kp(kStar)}, allow()},
+		{"I17", alice, "kms:Decrypt", k, nil, policySet{resource: kp(kStar), identity: iamOn("Deny", "kms:Decrypt", key)}, explicit(authz.IdentityBased, "")},
+		{"I18", alice, "kms:Encrypt", k, nil, policySet{resource: kp(kStar), identity: iamOn("Allow", "kms:Encrypt", key)}, implicit()},
 	})
 }
 

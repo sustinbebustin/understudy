@@ -100,12 +100,11 @@ func (s *Service) listAccessKeys(_ context.Context, c *kernel.Call, in *iamapi.L
 	var name string
 	switch who := who.(type) {
 	case accountRoot:
-		p, err := paginate("access-keys", []AccessKey(nil), func(k AccessKey) string { return string(k.ID) }, in.Marker, in.MaxItems)
-		if err != nil {
+		if err := nonePage("access-keys", in.Marker, in.MaxItems); err != nil {
 			return nil, err
 		}
 		c.Touch(rootARN(account))
-		return &iamapi.ListAccessKeysOutput{AccessKeyMetadata: []iamapi.AccessKeyMetadata{}, IsTruncated: p.Truncated, Marker: p.Next}, nil
+		return &iamapi.ListAccessKeysOutput{AccessKeyMetadata: []iamapi.AccessKeyMetadata{}}, nil
 	case namedUser:
 		name = who.name
 	}

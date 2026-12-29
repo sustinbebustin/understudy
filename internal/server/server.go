@@ -235,7 +235,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		s.setPhase(built)
 		return err
 	}
-	eps := Endpoints{Main: advertised("http", main), TLS: advertisedTLS(secure)}
+	eps := Endpoints{Main: advertised("http", main).String(), TLS: advertisedTLS(secure)}
 	sess, err := s.start(ctx, main, secure)
 	if err != nil {
 		return errors.Join(err, s.shutdown(ctx, sess))
@@ -385,14 +385,14 @@ func (s *Server) start(ctx context.Context, main, secure net.Listener) (*session
 
 // recordOwn returns the main listener's bound address and records it, the
 // TLS listener's when there is one and a tcp:// Docker Engine's as
-// understudy's own, which SNS HTTP delivery refuses, before the kernel
-// runs a delivery.
+// understudy's own, which SNS HTTP delivery refuses and the links of a
+// service's publish name, before the kernel runs a delivery.
 func (w *wiring) recordOwn(ctx context.Context, main, secure net.Listener, log *slog.Logger) (netip.AddrPort, error) {
 	bound, err := netip.ParseAddrPort(main.Addr().String())
 	if err != nil {
 		return netip.AddrPort{}, fmt.Errorf("server: reading the listener's address %s: %w", main.Addr(), err)
 	}
-	w.own.add(bound)
+	w.own.addMain(bound, advertised("http", main))
 	if secure != nil {
 		if err := w.own.addTLS(secure); err != nil {
 			return netip.AddrPort{}, err

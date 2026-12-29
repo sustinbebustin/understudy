@@ -198,11 +198,11 @@ func (e *engine) enqueue(req delivery.Request, cause ref.Cause, accepted clock.I
 			if inLane {
 				head, busy = st.nextInLane(l)
 			}
-			st.Entries[entry.ID] = entry
+			st.put(entry)
 			switch {
 			case !busy:
 				sched.Arm(key, accepted)
-			case !head.Running && inLaneBefore(&entry, &head) < 0:
+			case !head.Running && placeOf(&entry).compare(placeOf(&head)) < 0:
 				sched.Disarm(e.attempt.Key(timerID(scope, head.ID)))
 				sched.Arm(key, accepted)
 			}
@@ -277,15 +277,14 @@ func checkRequest(req delivery.Request) (aws.Scope, *RequestError) {
 // the Scheduler mechanisms, which run as the schedule's execution role and
 // render each attempt's payload from the invocation (scheduler.md 14.4.2,
 // 14.4.4); a Scheduler delivery has no Lambda sender. An events-to-events
-// delivery may run as the event bus target's RoleArn
-// (iam-enforcement-surfaces.md 8.4) and has no invocation. Every other
-// mechanism has neither.
+// or events-to-states delivery may run as the target's RoleArn
+// (asTargetRole) and has no invocation. Every other mechanism has neither.
 func checkPrincipal(req delivery.Request) *RequestError {
 	m := req.Mechanism
 	if m.Via() != ref.SchedulerTarget {
 		switch {
-		case req.As != nil && m != delivery.EventsToEvents:
-			return &RequestError{Field: "As", Reason: "is set, but only the Scheduler mechanisms and events-to-events run as a principal they name, and this delivery is " + m.String()}
+		case req.As != nil && !asTargetRole(m):
+			return &RequestError{Field: "As", Reason: "is set, but only the Scheduler mechanisms, events-to-events and events-to-states run as a principal they name, and this delivery is " + m.String()}
 		case req.Invocation != nil:
 			return &RequestError{Field: "Invocation", Reason: "is set, but only the Scheduler mechanisms render their payload from a schedule invocation, and this delivery is " + m.String()}
 		}

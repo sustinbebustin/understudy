@@ -171,6 +171,11 @@ type filterSwitch struct {
 // name. A name it lacks gets no label, operations or settles, which the
 // coverage checks refuse. FilterLogEvents is the one bound operation that
 // takes a filter pattern.
+//
+// logs.filter.regex-omitted-minimum is aws-doc: the syntax page says of
+// {m, n} that "either m or n can be omitted" and shows no example, and no
+// recording sends a %regex% pattern, so AWS reading {,n} as text or
+// refusing it is not ruled out (logs-filter-patterns.md rule N4).
 func filterSwitches() map[string]filterSwitch {
 	ops := []string{"logs.FilterLogEvents"}
 	r10 := func(step string) fidelity.Settles {
@@ -182,5 +187,9 @@ func filterSwitches() map[string]filterSwitch {
 			fidelity.NoScenario{Reason: "logs/R10/03-filter-01.json is recorded; a replay of it lists the recorded events but differs beside them, in the searchStatistics member AWS sends outside its model, so no scenario replays it"},
 		},
 		"logs.filter.delimited-field-count": {evidence.Inferred, ops, r10("03-filter-11")},
+		"logs.filter.regex-omitted-minimum": {
+			evidence.AWSDoc, ops,
+			fidelity.NoScenario{Reason: "unrecorded: no recording sends a %regex% filter pattern"},
+		},
 	}
 }

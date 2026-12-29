@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sustinbebustin/understudy/internal/access"
+	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awserr"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
@@ -70,6 +71,29 @@ func TestTheAccessRecordKeepsAnInHandlerPrimaryOnlyWhereTheHandlerAsked(t *testi
 			})
 		})
 	}
+}
+
+// GrantedByResource marks the pairs on the resources it names and no
+// other, and step 8 still asks about every one.
+func TestTheAccessRecordMarksWhatTheResourceGrants(t *testing.T) {
+	g := newGuard(guardDenial())
+	a := &fakeAuthorizer{}
+	runGuard(t, g, a, func(k *kerneltest.K) {
+		bindGuard(k, g.run, guardDone,
+			kernel.WithResources(func(*kernel.Call, *guardInput) []aws.ARN { return []aws.ARN{guardThing1, guardThing2} }),
+			kernel.GrantedByResource(func(_ *kernel.Call, r aws.ARN) bool { return r == guardThing1 }))
+		if _, err := k.Invoke(k.Context(), g.run, &guardInput{}); err != nil {
+			k.Fatalf("call = %s", err.Message)
+		}
+		for thing, want := range map[aws.ARN]bool{guardThing1: true, guardThing2: false} {
+			if u, ok := useOf(k, guardRun, access.OnResource{ARN: thing}); !ok || u.GrantedByResource != want {
+				k.Errorf("access record of %s on %s = %+v (found %v), want GrantedByResource %v", guardRun, thing, u, ok, want)
+			}
+		}
+		if got := a.questions(); len(got) != 1 || len(got[0].Query.Pairs) != 2 {
+			k.Errorf("step 8 asked %+v, want one question about both things", got)
+		}
+	})
 }
 
 // An AuthorizedAfterResolve binding is asked at its first Write, Invoke or

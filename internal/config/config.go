@@ -20,8 +20,8 @@ type Config struct {
 	Persistence Persistence
 	Snapshot    Snapshot
 	SigV4       SigV4Mode
-	// Seed makes every generated id reproducible; nil draws from
-	// crypto/rand.
+	// Seed makes generated ids reproducible, as far as ADR 0018 goes; nil
+	// draws from crypto/rand.
 	Seed     *uint64
 	Clock    ClockStart
 	Accounts Accounts

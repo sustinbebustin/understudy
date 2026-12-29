@@ -154,7 +154,8 @@ func (sc scope) selectFrom(sel selector, v document.Value) (document.Value, Fail
 }
 
 // render evaluates a payload template on input (stepfunctions-asl.md 4.3):
-// ".$" members are evaluated and renamed, everything else is copied.
+// ".$" members are evaluated and renamed, in objects inside arrays too, and
+// everything else is copied.
 func (sc scope) render(t template, input document.Value) (document.Value, Failure) {
 	switch t := t.(type) {
 	case templateObject:
@@ -165,6 +166,16 @@ func (sc scope) render(t template, input document.Value) (document.Value, Failur
 				return nil, f
 			}
 			out = append(out, document.Entry{Key: m.key, Value: v})
+		}
+		return out, nil
+	case templateList:
+		out := make(document.List, 0, len(t.elements))
+		for _, e := range t.elements {
+			v, f := sc.render(e, input)
+			if f != nil {
+				return nil, f
+			}
+			out = append(out, v)
 		}
 		return out, nil
 	case templateLiteral:

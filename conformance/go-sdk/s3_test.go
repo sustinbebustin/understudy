@@ -391,6 +391,47 @@ func TestS3Buckets(t *testing.T) {
 		apiErr(t, err, "GetBucketLifecycleConfiguration after delete", "NoSuchLifecycleConfiguration")
 	})
 
+	// A rule's ID is optional (API_LifecycleRule: "ID ... Required: No"),
+	// and AWS's SDK documentation says S3 stores a rule sent without one
+	// under an ID it generates; no recording shows it. The test asserts only
+	// that an ID is there: its form is unrecorded too
+	// (docs/research/s3.md 4.2.8).
+	t.Run("lifecycle rule without an ID", func(t *testing.T) {
+		b := createBucket(t, client)
+		rules := []types.LifecycleRule{
+			{Status: types.ExpirationStatusEnabled, Filter: &types.LifecycleRuleFilter{Prefix: aws.String("tmp/")}, Expiration: &types.LifecycleExpiration{Days: aws.Int32(1)}},
+			{Status: types.ExpirationStatusEnabled, Filter: &types.LifecycleRuleFilter{Prefix: aws.String("logs/")}, Expiration: &types.LifecycleExpiration{Days: aws.Int32(30)}},
+		}
+		_, err := client.PutBucketLifecycleConfiguration(ctx, &s3.PutBucketLifecycleConfigurationInput{
+			Bucket: aws.String(b), LifecycleConfiguration: &types.BucketLifecycleConfiguration{Rules: rules},
+		})
+		ok(t, err, "PutBucketLifecycleConfiguration with rules without an ID")
+		got, err := client.GetBucketLifecycleConfiguration(ctx, &s3.GetBucketLifecycleConfigurationInput{Bucket: aws.String(b)})
+		ok(t, err, "GetBucketLifecycleConfiguration")
+		if len(got.Rules) != len(rules) {
+			t.Fatalf("GetBucketLifecycleConfiguration returned %d rules, want the %d put", len(got.Rules), len(rules))
+		}
+		for i, r := range got.Rules {
+			if id := aws.ToString(r.ID); id == "" || len(id) > 255 {
+				t.Errorf("rule %d ID = %q, want a generated ID of 1 to 255 characters", i, id)
+			}
+			if r.Filter == nil || aws.ToString(r.Filter.Prefix) != aws.ToString(rules[i].Filter.Prefix) || r.Expiration == nil ||
+				aws.ToInt32(r.Expiration.Days) != aws.ToInt32(rules[i].Expiration.Days) || r.Status != types.ExpirationStatusEnabled {
+				t.Errorf("rule %d = %+v, want the rule as put beside its ID", i, r)
+			}
+		}
+		if first, second := aws.ToString(got.Rules[0].ID), aws.ToString(got.Rules[1].ID); first == second {
+			t.Errorf("both rules have the ID %q, want one of its own for each", first)
+		}
+		again, err := client.GetBucketLifecycleConfiguration(ctx, &s3.GetBucketLifecycleConfigurationInput{Bucket: aws.String(b)})
+		ok(t, err, "GetBucketLifecycleConfiguration again")
+		for i, r := range again.Rules {
+			if aws.ToString(r.ID) != aws.ToString(got.Rules[i].ID) {
+				t.Errorf("rule %d ID = %q on a second read, want %q again", i, aws.ToString(r.ID), aws.ToString(got.Rules[i].ID))
+			}
+		}
+	})
+
 	t.Run("public access block and ownership deletes", func(t *testing.T) {
 		b := createBucket(t, client)
 		_, err := client.DeletePublicAccessBlock(ctx, &s3.DeletePublicAccessBlockInput{Bucket: aws.String(b)})

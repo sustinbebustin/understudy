@@ -12,6 +12,7 @@ import (
 
 	"github.com/sustinbebustin/understudy/internal/service/lambda/launcher"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/pool"
+	"github.com/sustinbebustin/understudy/internal/service/lambda/runtimeapi"
 )
 
 const (
@@ -30,16 +31,18 @@ type machine struct {
 	generation map[string]uint64
 	// leased are the environments the machine holds, in lease order.
 	leased []*pool.Env
-	// all is every environment ever leased.
-	all map[*pool.Env]bool
+	// all is every environment ever leased, in the order of its first lease.
+	all []*pool.Env
+	// served are the environments that ran an invocation.
+	served map[*pool.Env]bool
 }
 
 func newMachine(t *rapid.T) *machine {
 	return &machine{
+		served:     map[*pool.Env]bool{},
 		h:          newHarness(t, pool.Options{IdleCap: machineIdleCap, GlobalCap: machineGlobalCap, IdleTimeout: machineIdleTimeout}, outcomeHandler),
 		functions:  []string{"alpha", "beta"},
 		generation: map[string]uint64{"alpha": 1, "beta": 1},
-		all:        map[*pool.Env]bool{},
 	}
 }
 
@@ -62,7 +65,23 @@ func (m *machine) acquire(t *rapid.T) {
 		t.Fatalf("Acquire for generation %d returned an environment of generation %d", m.generation[fn], e.Key().Generation)
 	}
 	m.leased = append(m.leased, e)
-	m.all[e] = true
+	if !slices.Contains(m.all, e) {
+		m.all = append(m.all, e)
+	}
+}
+
+func (m *machine) reserve(t *rapid.T) {
+	if len(m.all) == 0 {
+		t.Skip("no environment yet")
+	}
+	e := m.all[rapid.IntRange(0, len(m.all)-1).Draw(t, "environment")]
+	_, idle := e.State().(pool.Idle)
+	if got := e.Reserve(); got != idle {
+		t.Fatalf("Reserve of an environment that is idle: %t = %t", idle, got)
+	}
+	if idle {
+		m.leased = append(m.leased, e)
+	}
 }
 
 func (m *machine) release(t *rapid.T) {
@@ -79,7 +98,21 @@ func (m *machine) release(t *rapid.T) {
 		}
 		return
 	}
+	if isFaulted(e.State()) && m.served[e] {
+		o, err := e.Invoke(context.Background(), invocationOf(payload))
+		if _, ok := errors.AsType[*runtimeapi.ExitedError](err); !ok {
+			t.Fatalf("Invoke in an environment that served before and crashed = %#v, %v; want *ExitedError", o, err)
+		}
+		if err := m.h.pool.Release(context.Background(), e, nil); err != nil {
+			t.Fatalf("Release: %v", err)
+		}
+		if !isGone(e.State()) {
+			t.Fatalf("after a crash the released environment is %#v, want Gone", e.State())
+		}
+		return
+	}
 	m.h.invoke(t, e, payload)
+	m.served[e] = true
 	switch payload {
 	case "timeout", "exit":
 		if !isGone(e.State()) {
@@ -95,7 +128,7 @@ func (m *machine) crash(t *rapid.T) {
 	}
 	id := rapid.SampledFrom(live).Draw(t, "container")
 	var victim *pool.Env
-	for e := range m.all {
+	for _, e := range m.all {
 		if e.Container().ID == id {
 			victim = e
 		}
@@ -117,7 +150,7 @@ func (m *machine) advance(t *rapid.T) {
 	if err := m.h.pool.Reap(context.Background()); err != nil {
 		t.Fatalf("Reap: %v", err)
 	}
-	for e := range m.all {
+	for _, e := range m.all {
 		if idle, ok := e.State().(pool.Idle); ok && idle.Elapsed() >= machineIdleTimeout {
 			t.Fatalf("environment %s idle for %s after Reap", e.ID(), idle.Elapsed())
 		}
@@ -133,7 +166,7 @@ func (m *machine) reset(t *rapid.T) {
 	if err := m.h.pool.Drain(context.Background(), pool.All{}, pool.Reset); err != nil {
 		t.Fatalf("Drain: %v", err)
 	}
-	for e := range m.all {
+	for _, e := range m.all {
 		if _, idle := e.State().(pool.Idle); idle {
 			t.Fatalf("environment %s still idle after a reset", e.ID())
 		}
@@ -158,7 +191,7 @@ func (m *machine) check(t *rapid.T) {
 		t.Fatalf("%d live containers for %d environments (%d crashed and leased)", live, n, crashedLeased)
 	}
 	idlePer := map[string]int{}
-	for e := range m.all {
+	for _, e := range m.all {
 		state := e.State()
 		leased := slices.Contains(m.leased, e)
 		switch s := state.(type) {
@@ -208,7 +241,7 @@ func (m *machine) functionOf(e *pool.Env) string {
 // the environments it holds or held.
 func (m *machine) newestAcquired(fn string) uint64 {
 	var newest uint64
-	for e := range m.all {
+	for _, e := range m.all {
 		if m.functionOf(e) == fn {
 			newest = max(newest, e.Key().Generation)
 		}
@@ -234,6 +267,7 @@ func checkPoolStateMachine(t rapid.TB) {
 		})
 		t.Repeat(map[string]func(*rapid.T){
 			"acquire": m.acquire,
+			"reserve": m.reserve,
 			"release": m.release,
 			"crash":   m.crash,
 			"advance": m.advance,

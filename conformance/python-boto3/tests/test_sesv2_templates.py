@@ -36,6 +36,32 @@ def test_email_template_lifecycle(sesv2: Any, ses: Any, cleanup: Any) -> None:
     assert status_of(info.value) == 404
 
 
+def test_deleting_each_page_of_email_templates_leaves_none(sesv2: Any, cleanup: Any) -> None:
+    # As test_deleting_each_page_of_templates_leaves_none in test_ses.py,
+    # following NextToken by hand: botocore ships no paginator for
+    # ListEmailTemplates. The rule is understudy's (inferred); AWS's answer
+    # is unrecorded (ses.md 5.3).
+    prefix = uniq("conf-sesv2-walk")
+    names = [f"{prefix}-{i:02}" for i in range(12)]
+    for name in names:
+        sesv2.create_email_template(TemplateName=name, TemplateContent={"Text": "t"})
+        cleanup.add(sesv2.delete_email_template, TemplateName=name)
+    listed = []
+    args: dict[str, Any] = {"PageSize": 4}
+    while True:
+        page = sesv2.list_email_templates(**args)
+        ours = [m["TemplateName"] for m in page["TemplatesMetadata"] if m["TemplateName"].startswith(prefix)]
+        listed += ours
+        for name in ours:
+            sesv2.delete_email_template(TemplateName=name)
+        if "NextToken" not in page:
+            break
+        args["NextToken"] = page["NextToken"]
+    assert sorted(listed) == names
+    left = [m["TemplateName"] for m in sesv2.list_email_templates(PageSize=100)["TemplatesMetadata"]]
+    assert [n for n in left if n.startswith(prefix)] == []
+
+
 def test_legacy_email_address_operations(ses: Any, cleanup: Any) -> None:
     addr = uniq("conf-ses-legacy") + "@example.com"
     # VerifyEmailAddress is the deprecated VerifyEmailIdentity (ses.md 5.3).

@@ -10,17 +10,20 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sustinbebustin/understudy/internal/api/iamapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
 	"github.com/sustinbebustin/understudy/internal/aws"
@@ -86,7 +89,7 @@ def handler(event, context):
 
 // dockerStack is the whole Lambda path on a real Docker daemon: a running
 // kernel with the Lambda service, its Execution over the real runtime API,
-// launcher and pool, and stub CloudWatch Logs handlers.
+// launcher and pool, and stub IAM and CloudWatch Logs handlers.
 type dockerStack struct {
 	k     *kernel.Kernel
 	clock *clock.Clock
@@ -96,6 +99,19 @@ type dockerStack struct {
 	// top is the detected topology the launcher and the runtime API
 	// were built for.
 	top topology.Topology
+	// client and owner find the containers the stack started.
+	client *docker.Client
+	owner  string
+}
+
+// containers lists the function containers of the stack that exist.
+func (s *dockerStack) containers(t *testing.T) []docker.ContainerSummary {
+	t.Helper()
+	list, err := s.client.ContainerList(t.Context(), map[string]string{docker.LabelOwner: s.owner, docker.LabelTest: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return list
 }
 
 func randomID(t *testing.T) string {
@@ -133,7 +149,7 @@ func newDockerStack(t *testing.T, extra ...stackServices) *dockerStack {
 	if err != nil {
 		t.Fatal(err)
 	}
-	apis := []*registry.Service{lambdaapi.Service(), logsapi.Service()}
+	apis := []*registry.Service{lambdaapi.Service(), iamapi.Service(), logsapi.Service()}
 	for _, e := range extra {
 		apis = append(apis, e.apis...)
 	}
@@ -184,6 +200,8 @@ func newDockerStack(t *testing.T, extra ...stackServices) *dockerStack {
 		t.Fatal(err)
 	}
 	link.set(x)
+	x.BindFunctionURLs(deps, lambda.FunctionURLOptions{})
+	newIAMRoles().stub(k)
 	logs := &logSink{}
 	logs.stub(k)
 	for _, e := range extra {
@@ -228,7 +246,7 @@ func newDockerStack(t *testing.T, extra ...stackServices) *dockerStack {
 	return &dockerStack{
 		k: k, clock: clk, x: x, logs: logs,
 		scope: aws.Scope{Partition: aws.PartitionAWS(), Account: aws.DefaultAccount(), Region: aws.DefaultRegion()},
-		top:   top,
+		top:   top, client: client, owner: owner,
 	}
 }
 
@@ -408,6 +426,118 @@ func TestDockerLogsArriveWithTheSynthesizedLinesInOrder(t *testing.T) {
 	}
 	if want := []string{"INIT_START", "START", "output", "END", "REPORT"}; strings.Join(kinds, " ") != strings.Join(want, " ") {
 		t.Errorf("log lines %q, want %v in order", got, want)
+	}
+}
+
+// A real runtime waiting in GET /next prints a traceback when its Runtime
+// API goes away; its function's log group must not hold it, while what the
+// function printed after its last invocation arrives.
+func TestDockerARetiredEnvironmentLogsNothingOfItsRuntime(t *testing.T) {
+	s := newDockerStack(t)
+	s.create(t, "py", "python3.13", "app.handler", 10, map[string]string{"app.py": `import threading
+
+
+def handler(event, context):
+    threading.Timer(0.3, lambda: print("background work", flush=True)).start()
+    print("in the handler")
+    return 1
+`})
+	s.invoke(t, "py", `{}`)
+	time.Sleep(time.Second)
+	mustDispatch(t, s, lambdaapi.OpUpdateFunctionConfiguration, &lambdaapi.UpdateFunctionConfigurationInput{FunctionName: "py", Timeout: new(int32(9))})
+	s.invoke(t, "py", `{}`)
+	mustDispatch(t, s, lambdaapi.OpDeleteFunction, &lambdaapi.DeleteFunctionInput{FunctionName: "py"})
+	if left := s.containers(t); len(left) != 0 {
+		t.Errorf("%d containers run after DeleteFunction, want none", len(left))
+	}
+	// A dying runtime's output takes a moment to arrive: give it one, so an
+	// absence means something.
+	time.Sleep(time.Second)
+	if _, err := s.k.Settle(t.Context(), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	printed := s.printed()
+	if !slices.Contains(printed, "background work\n") {
+		t.Error("the line printed after the first invocation was lost")
+	}
+	for _, m := range printed {
+		if m != "background work\n" && m != "in the handler\n" {
+			t.Errorf("the log group holds %q, which neither the function nor Lambda wrote", m)
+		}
+	}
+}
+
+// printed is what the log groups hold beyond the lines Lambda writes.
+func (s *dockerStack) printed() []string {
+	return slices.DeleteFunc(s.logs.messages(), func(m string) bool {
+		return strings.HasPrefix(m, "INIT_START ") || strings.HasPrefix(m, "START ") || strings.HasPrefix(m, "END ") || strings.HasPrefix(m, "REPORT ")
+	})
+}
+
+// An invocation that prints more than the daemon delivers within the settle
+// barrier keeps every line when its environment is removed as it ends, and
+// the drain that removes it returns once they are written.
+func TestDockerADrainKeepsAllTheOutputOfARunningInvocation(t *testing.T) {
+	const lines = 20_000
+	s := newDockerStack(t)
+	s.create(t, "py", "python3.13", "app.handler", 60, map[string]string{"app.py": `def handler(event, context):
+    for i in range(event["lines"]):
+        print("line", i)
+    return event["lines"]
+`})
+	done := make(chan *awserr.Error, 1)
+	go func() {
+		_, err := dispatch(t, s, lambdaapi.OpInvoke, &lambdaapi.InvokeInput{FunctionName: "py", Payload: fmt.Appendf(nil, `{"lines": %d}`, lines)})
+		done <- err
+	}()
+	for len(s.containers(t)) == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := s.x.Drain(t.Context(), kernel.ResetScope{}); err != nil {
+		t.Fatal(err)
+	}
+	s.x.RearmPollers()
+	if left := s.containers(t); len(left) != 0 {
+		t.Errorf("%d containers run after the drain, want none", len(left))
+	}
+	printed := s.printed()
+	if err := <-done; err != nil {
+		t.Fatalf("Invoke: %s %s", err.ID.Shape.Name(), err.Message)
+	}
+	for i, m := range printed {
+		if want := fmt.Sprintf("line %d\n", i); m != want {
+			t.Fatalf("message %d is %q, want %q", i, m, want)
+		}
+	}
+	if len(printed) != lines {
+		t.Errorf("%d of %d lines are logged once the drain returned", len(printed), lines)
+	}
+}
+
+// A handler that returns just after its timeout has its runtime post a
+// response nobody takes; AWS killed that runtime at the timeout, so the log
+// group holds no complaint of it.
+func TestDockerATimedOutRuntimeLogsNothingOfItsLateResponse(t *testing.T) {
+	s := newDockerStack(t)
+	s.create(t, "py", "python3.13", "app.handler", 1, map[string]string{"app.py": `import time
+
+
+def handler(event, context):
+    print("in the handler")
+    time.sleep(context.get_remaining_time_in_millis() / 1000)
+    return 1
+`})
+	for range 3 {
+		s.invoke(t, "py", `{}`)
+	}
+	time.Sleep(time.Second)
+	if _, err := s.k.Settle(t.Context(), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range s.printed() {
+		if m != "in the handler\n" {
+			t.Errorf("the log group holds %q, which neither the function nor Lambda wrote", m)
+		}
 	}
 }
 

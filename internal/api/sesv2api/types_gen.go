@@ -2997,8 +2997,8 @@ type ListTenantsOutput struct {
 
 // MailFromAttributes is com.amazonaws.sesv2#MailFromAttributes.
 type MailFromAttributes struct {
-	MailFromDomain       string
-	MailFromDomainStatus MailFromDomainStatus
+	MailFromDomain       *string
+	MailFromDomainStatus *MailFromDomainStatus
 	BehaviorOnMxFailure  BehaviorOnMxFailure
 }
 

@@ -44,8 +44,11 @@ type Call struct {
 	// forwarder is the service of the call that made this forward-access
 	// call (AsCaller); nil for every other call.
 	forwarder *registry.Service
-	op        *registry.Operation // nil only for an operation the service does not model
-	opID      ref.OperationID
+	// forwardedFor is the delivery whose call made this forward-access
+	// call; the zero AsService for every other call.
+	forwardedFor AsService
+	op           *registry.Operation // nil only for an operation the service does not model
+	opID         ref.OperationID
 	// label names the call in diagnostics: its operation, or the timer kind
 	// of a timer callback.
 	label string
@@ -60,6 +63,9 @@ type Call struct {
 	// onLatency is the internal call's Target.OnLatency; nil for every
 	// other call, and once called.
 	onLatency func()
+	// withdrawn is the internal call's Target.Withdrawn; nil for every
+	// other call.
+	withdrawn func() bool
 	admitted  clock.Instant
 	endpoint  Endpoint
 	trace     string
@@ -74,10 +80,12 @@ type Call struct {
 	// once at step 7 before the handler runs; nil without the option.
 	scoped scoping
 	// keys are the binding's WithConditionKeys for the input, set once at
-	// step 8; the access record keeps iam:PassedToService from them.
+	// step 8.
 	keys ConditionKeys
 	// actionKeys are the binding's WithConditionKeysFor for the input, set
-	// once at step 8 beside keys; nil without the option.
+	// once at step 8 beside keys; nil without the option. The access
+	// record keeps the iam:PassedToService an iam:PassRole pair carries
+	// from the two.
 	actionKeys ActionKeys
 	// denialResource is the binding's WithDenialResource for the input,
 	// set once at step 7; "" without the option.
@@ -120,8 +128,8 @@ type roleAsk struct {
 	query     AuthzQuery
 }
 
-// Endpoint is the scheme and host a client addressed the emulator with, as
-// emulator-minted URLs echo it (ADR 0013).
+// Endpoint is a scheme and host the emulator is reached at, as
+// emulator-minted URLs carry it (ADR 0013).
 type Endpoint struct {
 	Scheme string // "http" or "https"
 	Host   string // the Host header as received, port included
@@ -177,6 +185,16 @@ func (c *Call) Mode() PrincipalMode { return c.mode }
 // and for one a timer callback made.
 func (c *Call) ForwardedBy() (*registry.Service, bool) { return c.forwarder, c.forwarder != nil }
 
+// ForwardedDelivery returns the delivery this forward-access call
+// (AsCaller) is made for, when the call that made it is one a service
+// principal delivers (AsService): KMS generating the data key SQS needs to
+// store what SNS delivers. The original principal is then the service
+// principal, and the source keys it sent are its own
+// (iam-enforcement-surfaces.md 8.1). It is false for every other call.
+func (c *Call) ForwardedDelivery() (AsService, bool) {
+	return c.forwardedFor, c.forwardedFor != (AsService{})
+}
+
 // Op returns the operation's descriptor. It is nil only for a request that
 // names an operation its service does not model, which never reaches a
 // handler.
@@ -202,8 +220,9 @@ func (c *Call) Cause() ref.Cause { return c.cause }
 // State deadlines use the commit instant Write passes instead.
 func (c *Call) Admitted() clock.Instant { return c.admitted }
 
-// Endpoint returns the scheme and host the client addressed; internal calls
-// inherit their parent's.
+// Endpoint returns the scheme and host the client addressed. An internal
+// call inherits its parent's, and a timer's call, which every delivery runs
+// under, has understudy's own (Options.Endpoint).
 func (c *Call) Endpoint() Endpoint { return c.endpoint }
 
 // Trace returns the X-Amzn-Trace-Id the request carried, or the parent

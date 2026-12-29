@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "item": "SFN-09",
+  "account": "123456789012",
+  "region": "us-east-2",
+  "client": "aws-cli",
+  "setup": [
+    {
+      "service": "sfn",
+      "operation": "CreateStateMachine",
+      "input": {
+        "name": "us1103-pass",
+        "roleArn": "arn:aws:iam::123456789012:role/us1103-sfn",
+        "definition": "{\"StartAt\":\"P\",\"States\":{\"P\":{\"Type\":\"Pass\",\"Result\":{\"ok\":true},\"End\":true}}}"
+      }
+    },
+    {
+      "service": "eventbridge",
+      "operation": "PutRule",
+      "input": {
+        "Name": "us1103-sfn-rule",
+        "EventPattern": "{\"source\":[\"us1103.test\"]}"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "fixture": "events/SFN-09/01-target-without-role.json",
+      "compare": "all"
+    },
+    {
+      "fixture": "events/SFN-09/02-target.json",
+      "compare": "all"
+    },
+    {
+      "fixture": "events/SFN-09/03-put-events.json",
+      "compare": "all",
+      "bind": [
+        {
+          "path": "body/Entries/0/EventId",
+          "shape": {
+            "kind": "uuid"
+          }
+        }
+      ]
+    }
+  ]
+}

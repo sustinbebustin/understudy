@@ -100,7 +100,10 @@
 //     startup is NewDisk, Load (which prunes) and nothing else.
 //   - Load learns the blob references of the state it replaces by exporting
 //     every Stateful service under the gate before ResetAll, and releases
-//     them after the retain pass; it pins the archive's blobs until then.
+//     them after the retain pass; it holds the archive's blobs until then,
+//     an embedded one from the moment the import stores or finds it (the
+//     import takes long enough for a client to delete an object meanwhile)
+//     and the external ones by one Pin.
 //   - Archive.Journal is bytes, not an io.Reader: a tar header needs the
 //     size before the body, and an Archive must write the same bytes twice.
 //   - ReadOptions.Schemas checks section versions in Read when set; nil

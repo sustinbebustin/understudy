@@ -546,6 +546,8 @@ test_scheduled_rule_delivers_scheduled_event() {
   assert_jq_match '.time' '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
   assert_jq_true ".resources == [\"$RULE_ARN\"]"
   assert_jq_true '.detail == {}'
+  aws_ok events remove-targets --rule "$RULE" --ids q
+  aws_ok events delete-rule --name "$RULE"
 }
 
 # Custom buses (eventbridge-buses.md)

@@ -3,9 +3,11 @@
 # latter looked up by name through the aws_iam_policy data source, which lists
 # every policy, then reads the one named and its default version. Its ARN,
 # path and actions are the ones the AWS Managed Policy Reference Guide
-# publishes (iam-evaluation.md 10.3). The update step changes the role
-# description, session duration and tags, adds a statement to the managed
-# policy (a new default version) and rewrites the inline policy.
+# publishes (iam-evaluation.md 10.3). A user with force_destroy, which the
+# destroy empties of every kind of credential before deleting it. The
+# update step changes the role description, session duration and tags, adds
+# a statement to the managed policy (a new default version), rewrites the
+# inline policy, and changes the user's tags.
 
 data "aws_iam_policy" "basic_execution" {
   name = "AWSLambdaBasicExecutionRole"
@@ -101,6 +103,28 @@ resource "aws_iam_role_policy_attachment" "worker_basic_execution" {
   policy_arn = data.aws_iam_policy.basic_execution.arn
 }
 
+# A user Terraform deletes whatever it holds (force_destroy = true): the
+# destroy lists the user's inline and attached policies, access keys, SSH
+# public keys, MFA devices, signing certificates and service-specific
+# credentials, removes its password, and gives up on any answer but success
+# or NoSuchEntity, so every one of those calls must answer as AWS does for
+# a user that holds none (tf-remaining.md 3.1). The update step changes the
+# user's tags.
+resource "aws_iam_user" "deployer" {
+  name          = "${var.name_prefix}-deployer"
+  path          = "/pipeline/"
+  force_destroy = true
+
+  tags = merge(
+    { Purpose = "deploy" },
+    local.updated ? { Stage = "updated" } : {},
+  )
+}
+
 output "iam_role_arn" {
   value = aws_iam_role.worker.arn
+}
+
+output "iam_user_arn" {
+  value = aws_iam_user.deployer.arn
 }

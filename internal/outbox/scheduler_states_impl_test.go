@@ -105,8 +105,9 @@ func TestSchedulerStateMachineTargetDeadLetter(t *testing.T) {
 	}, kerneltest.Services(sfnapi.Service()))
 }
 
-// The outbox takes a StateMachine target only under SchedulerToStates,
-// naming a state machine (a version or alias too) and an execution name.
+// The outbox takes a StateMachine target only under a mechanism that
+// delivers to Step Functions, naming a state machine (a version or alias
+// too) and an execution name.
 func TestStateMachineTargetIsChecked(t *testing.T) {
 	run(t, func(k *kerneltest.K, o *outbox.Outbox) {
 		cause := source(k)

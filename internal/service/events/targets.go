@@ -23,14 +23,19 @@ const maxTargets = 5
 // bindTargets binds the target operations.
 func (s *Service) bindTargets(b eventbridgeapi.Binder) {
 	b.PutTargets(s.putTargets,
-		registry.Partial{Note: "Lambda function, SQS queue and SNS topic targets in the rule's region, and event bus targets in any served account and region; " +
+		registry.Partial{Note: "Lambda function, SQS queue and SNS topic targets in the rule's region, Step Functions state machine targets in the rule's account and region, and event bus targets in any served account and region; " +
 			"RoleArn, RetryPolicy and DeadLetterConfig are stored, and the retry policy and dead-letter queue apply to deliveries; " +
-			"an event bus target with a RoleArn is delivered as a session of that role, which under iam.enforce=enforce must trust events.amazonaws.com and be allowed events:PutEvents on the bus, " +
+			"an event bus or state machine target with a RoleArn is delivered as a session of that role, which under iam.enforce=enforce must trust events.amazonaws.com and be allowed events:PutEvents on the bus or states:StartExecution on the state machine, " +
 			"and one events.amazonaws.com cannot assume is not retried and goes to the dead-letter queue with ERROR_CODE FAILED_TO_ASSUME_ROLE; the session name and the trust request's aws:SourceArn and aws:SourceAccount are inferred; " +
-			"the RoleArn of a function, queue or topic target is not assumed, so under iam.enforce=enforce those deliveries and a bus target whose RoleArn names no IAM role (which AWS fails with FAILED_TO_ASSUME_ROLE) are decided for events.amazonaws.com against the target's policy; " +
+			"the RoleArn of a function, queue or topic target is not assumed, so under iam.enforce=enforce those deliveries and a bus or state machine target whose RoleArn names no IAM role (which AWS fails with FAILED_TO_ASSUME_ROLE) are decided for events.amazonaws.com against the target's policy; " +
+			"PutTargets does not check that a state machine exists, and an event for one that does not is not retried and goes to the dead-letter queue with ERROR_CODE NO_RESOURCE, as does every event for a version or alias ARN, since understudy publishes neither; " +
+			"a retry names the same execution, so one made after that execution ended goes to the dead-letter queue with ERROR_CODE ERROR_FROM_TARGET (Execution Already Exists) though the event's execution ran; " +
+			"these and that a put without RoleArn is refused on a state machine target that has one are inferred (SFN-09 recorded none of them); " +
+			"that the dead letter of a bus or state machine target is sent with aws:SourceAccount, the rule's account, is inferred from events.delivery.source-account-sqs; " +
 			"a delivery the target refuses is not retried and goes to the dead-letter queue with ERROR_CODE NO_PERMISSIONS (events.delivery.denied-code), else is dropped; no topic policy is added (events.put-targets.sns-policy); " +
 			"a target with HttpParameters, KinesisParameters, EcsParameters, BatchParameters, RunCommandParameters, RedshiftDataParameters, SageMakerPipelineParameters or AppSyncParameters, " +
 			"fails its entry with NotImplemented; " +
+			notePassRole + "; " +
 			"a rule on another account's or region's bus answers NotImplemented"},
 		namedRule(func(in *eventbridgeapi.PutTargetsInput) *string { return in.EventBusName },
 			func(in *eventbridgeapi.PutTargetsInput) string { return in.Rule }))
@@ -105,8 +110,8 @@ func (s *Service) putTargets(_ context.Context, c *kernel.Call, in *eventbridgea
 // merged is current, a rule's targets in scope, with accepted put: each
 // replaces the target with its Id, keeping its Seq, or is added with the
 // next number after seq. It returns the targets and the scope's last Seq,
-// or the refusal of a bus target without a role (withBusRole) or of more
-// than maxTargets.
+// or the refusal of a target without the role it needs (withRole) or of
+// more than maxTargets.
 func merged(scope aws.Scope, current, accepted []Target, seq uint64) ([]Target, uint64, *awserr.Error) {
 	targets := slices.Clone(current)
 	for _, t := range accepted {
@@ -115,7 +120,7 @@ func merged(scope aws.Scope, current, accepted []Target, seq uint64) ([]Target, 
 		if i >= 0 {
 			replaced = &targets[i]
 		}
-		t, err := withBusRole(scope, t, replaced)
+		t, err := withRole(scope, t, replaced)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -136,9 +141,9 @@ func merged(scope aws.Scope, current, accepted []Target, seq uint64) ([]Target, 
 
 // parseTarget checks a PutTargets entry for a rule in scope and returns it
 // as stored: at most one input form, each well formed, a message group for a
-// FIFO queue, no input form for an event bus, and a
-// dead-letter queue deadLetterQueue accepts. Whether such a bus target has
-// a RoleArn depends on the target it replaces (withBusRole).
+// FIFO queue, no input form for an event bus, and a dead-letter queue
+// deadLetterQueue accepts. Whether it has the RoleArn it needs can depend
+// on the target it replaces (withRole).
 func parseTarget(scope aws.Scope, t *eventbridgeapi.Target) (Target, *awserr.Error) {
 	input, err := parseInput(t)
 	if err != nil {
@@ -189,32 +194,37 @@ func checkBusInput(scope aws.Scope, dt busTarget, t *eventbridgeapi.Target) *aws
 	return errBusTargetInput(t.Id)
 }
 
-// withBusRole is t, a target of a rule in scope, as stored in place of
-// replaced, the rule's target with t's Id, if any. Every event bus target
-// needs a RoleArn: one of the rule's own account, in any region, as AWS
-// refuses it (AWS-recorded, eventbridge-buses.md 6.2, EBB-08), and another
-// account's (events.bus-target.cross-account-role: "EventBridge now
-// requires all new cross account event bus targets to add IAM roles",
-// eb-cross-account.html; the refusal's text is unrecorded, 6.3, EBB-09). A
-// call without one keeps the role of the target it replaces when the Arn is
-// the same ("a PutTargets call without a role on the same target (same Id
-// and Arn) will not remove the role", API_PutTargets, which says so of a
-// cross-account target; for the rule's own account it is inferred). The
-// fan-out delivers as the role (targetRole).
-func withBusRole(scope aws.Scope, t Target, replaced *Target) (Target, *awserr.Error) {
+// withRole is t, a target of a rule in scope, as stored in place of
+// replaced, the rule's target with t's Id, if any. A state machine target
+// needs a RoleArn (AWS-recorded, stepfunctions-api.md 10.1, SFN-09), and so
+// does every event bus target: one of the rule's own account, in any
+// region, as AWS refuses it (AWS-recorded, eventbridge-buses.md 6.2,
+// EBB-08), and another account's (events.bus-target.cross-account-role:
+// "EventBridge now requires all new cross account event bus targets to add
+// IAM roles", eb-cross-account.html; the refusal's text is unrecorded, 6.3,
+// EBB-09). For an event bus, a call without one keeps the role of the target
+// it replaces when the Arn is the same ("a PutTargets call without a role on
+// the same target (same Id and Arn) will not remove the role",
+// API_PutTargets, which says so of a cross-account bus; for one of the
+// rule's own account it is inferred). The page says it of no other target,
+// so a state machine target is refused whatever it replaces, which is
+// inferred: SFN-09 recorded a new target. So is that a missing rule is
+// reported before a missing role: every recorded refusal named an existing
+// rule. The fan-out delivers as the role (targetRole).
+func withRole(scope aws.Scope, t Target, replaced *Target) (Target, *awserr.Error) {
 	dt, _ := targetOf(scope, t.ARN)
-	bus, isBus := dt.(busTarget)
-	if !isBus || t.RoleARN != nil {
+	if !needsRole(dt) || t.RoleARN != nil {
 		return t, nil
 	}
-	if replaced == nil || replaced.ARN != t.ARN || replaced.RoleARN == nil {
-		if bus.crossAccount(scope) {
-			return Target{}, errCrossAccountRole(t.ID)
-		}
-		return Target{}, errBusTargetRole(t.ARN)
+	bus, isBus := dt.(busTarget)
+	switch {
+	case isBus && replaced != nil && replaced.ARN == t.ARN && replaced.RoleARN != nil:
+		t.RoleARN = replaced.RoleARN
+		return t, nil
+	case isBus && bus.crossAccount(scope):
+		return Target{}, errCrossAccountRole(t.ID)
 	}
-	t.RoleARN = replaced.RoleARN
-	return t, nil
+	return Target{}, errTargetRole(t.ARN)
 }
 
 // refusal is why understudy does not add a PutTargets entry, which fails

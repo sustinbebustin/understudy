@@ -37,6 +37,8 @@ export const viaLabels: Readonly<Record<string, string>> = {
   "cloudwatch-alarm": "CloudWatch alarm",
   "scheduler-target": "EventBridge Scheduler target",
   "ssm-parameter": "Parameter Store change event",
+  "lambda-role": "Lambda execution role",
+  "sfn-execution": "Step Functions status change event",
 };
 
 export const mechanismLabels: Readonly<Record<string, string>> = {
@@ -64,6 +66,7 @@ export const mechanismLabels: Readonly<Record<string, string>> = {
   "scheduler-to-events": "Scheduler to EventBridge",
   "scheduler-to-sns": "Scheduler to SNS",
   "scheduler-to-states": "Scheduler to Step Functions",
+  "events-to-states": "EventBridge to Step Functions",
 };
 
 // ids.Kind: the generator streams (internal/ids/kind.go).
@@ -104,6 +107,7 @@ export const idKindLabels: Readonly<Record<string, string>> = {
   "scheduler-execution-id": "Scheduler execution id",
   "scheduler-role-session": "Scheduler role session name",
   "scheduler-flex-offset": "Scheduler flexible-window offset",
+  "s3-lifecycle-rule-id": "S3 lifecycle rule ID",
 };
 
 // label returns table's label for name, or name when it has none.

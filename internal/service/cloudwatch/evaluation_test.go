@@ -793,6 +793,7 @@ func TestAlarmSwitches(t *testing.T) {
 			"cloudwatch.alarm.sns.unset-fields":                {"description-null,treat-missing-data-empty,unit-null,low-sample-empty,datapoints-to-alarm-omitted,mute-window-false", evidence.AWSRecorded},
 			"cloudwatch.alarm.sns.subject":                     {"state-quoted-name-in-region-long-name,100-chars", evidence.AWSRecorded},
 			"cloudwatch.alarm.sns.fifo-group":                  {"sha256-hex-of-alarm-arn,uuid-dedup-id", evidence.AWSRecorded},
+			"cloudwatch.alarm.sns.source-owner":                {"present", evidence.Inferred},
 			"cloudwatch.alarm.events.actions-disabled":         {"events-sent", evidence.AWSRecorded},
 			"cloudwatch.alarm.events.metric-id":                {"one-per-configuration", evidence.AWSRecorded},
 			"cloudwatch.alarm.history.page-size":               {"50", evidence.AWSRecorded},

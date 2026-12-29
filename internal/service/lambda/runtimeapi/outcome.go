@@ -31,7 +31,24 @@ type Outcome interface {
 // Success is a payload the runtime posted to /response.
 type Success struct {
 	Payload []byte
+	// ContentType is the Content-Type the payload was posted with, empty
+	// when the runtime sent none. It says how a function URL reads a stream
+	// (lambda-events.md 7.5); Invoke ignores it.
+	ContentType string
+	// Mode is how the runtime posted the payload.
+	Mode ResponseMode
 }
+
+// ResponseMode is a runtime's Lambda-Runtime-Function-Response-Mode: how it
+// posted a response (lambda-api.md 9.1). understudy reads both whole.
+type ResponseMode string
+
+const (
+	// ModeBuffered is a response posted without the header.
+	ModeBuffered ResponseMode = ""
+	// ModeStreaming is a response a streaming handler wrote piece by piece.
+	ModeStreaming ResponseMode = "streaming"
+)
 
 // FunctionError is an error the runtime posted to /error, or an error
 // trailer on /response. Payload is forwarded unmodified, as AWS does; Type

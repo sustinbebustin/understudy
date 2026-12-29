@@ -1,6 +1,7 @@
 package ses
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/sustinbebustin/understudy/internal/api/sesapi"
@@ -14,22 +15,35 @@ import (
 // stateVersion is the version of the "ses" snapshot section. Version 2
 // added configuration sets and the set a message was sent with; version 3
 // added the paused account sending setting; version 4 added an identity's
-// default configuration set.
-const stateVersion = 4
+// default configuration set; version 5 added a domain's DKIM key lengths;
+// version 6 added the creation sequence of templates and configuration
+// sets, which their listings page by.
+const stateVersion = 6
+
+// oldestStateVersion is the oldest version Import reads. Versions 4 and 5
+// read as version 6 (ADR 0009, amendments 2026-12-26 and 2026-12-28): a
+// domain saved without key lengths answers the defaults, as it did, and
+// templates and configuration sets saved without a creation sequence are
+// numbered in the order they were saved in (numberSection).
+const oldestStateVersion = 4
 
 // state is the SES state of one account and Region, the "ses" snapshot
 // section's data.
 type state struct {
-	// Identities are in creation order, the order ListIdentities and
-	// Resources list them in (SES-14).
+	// Identities are in creation order, the order Resources lists them
+	// in; the list operations sort them by name (SES-14).
 	Identities []identity `json:"identities"`
-	// Templates are the v1 templates in creation order, the order
-	// ListTemplates and Resources list them in.
+	// Templates are the templates of both APIs in creation order, which is
+	// ascending Seq: the order the list operations and Resources list them
+	// in.
 	Templates []template `json:"templates,omitempty"`
 	// ConfigurationSets are the configuration sets of both APIs in
-	// creation order, the order the list operations and Resources list
-	// them in.
+	// creation order, which is ascending Seq: the order the list
+	// operations and Resources list them in.
 	ConfigurationSets []configurationSet `json:"configurationSets,omitempty"`
+	// ResourceSeq is the last Seq handed out to a template or a
+	// configuration set of the scope (nextSeq).
+	ResourceSeq uint64 `json:"resourceSeq,omitzero"`
 	// Messages are the recorded messages, oldest first, at most
 	// MaxStoredMessages (ses.md 11.2).
 	Messages []record `json:"messages,omitempty"`
@@ -52,6 +66,77 @@ func newState(aws.Scope) state { return state{} }
 func (s *state) IsZero() bool {
 	return len(s.Identities) == 0 && len(s.Templates) == 0 && len(s.ConfigurationSets) == 0 &&
 		len(s.Messages) == 0 && s.Evicted == 0 && len(s.Recipients) == 0 && !s.SendingPaused
+}
+
+// nextSeq is the Seq of the template or configuration set being created,
+// greater than every one the scope has handed out.
+func (s *state) nextSeq() uint64 {
+	s.ResourceSeq++
+	return s.ResourceSeq
+}
+
+// StoredSeqError reports a template or a configuration set of a "ses"
+// section whose creation sequence no store could hold. The listings page by
+// the sequence, so a section they would page wrongly is refused.
+type StoredSeqError struct {
+	// Resource is "template" or "configuration set", and Name its name.
+	Resource, Name string
+	// Seq is its creation sequence, Before that of the one before it in
+	// the section (0 for the first) and Last the section's resourceSeq.
+	Seq, Before, Last uint64
+}
+
+func (e *StoredSeqError) Error() string {
+	return fmt.Sprintf("ses: the %s %q has the creation sequence %d, which is not above %d, the sequence of the %s before it, and at most %d, the section's resourceSeq; "+
+		"Export numbers each in creation order, so the section was edited or is damaged: load a snapshot Export wrote",
+		e.Resource, e.Name, e.Seq, e.Before, e.Resource, e.Last)
+}
+
+// checkSeqs reports the first template or configuration set whose Seq is
+// not above the one before it or is past ResourceSeq: the numbering
+// nextSeq keeps, and the order and uniqueness the listings' keys need.
+func (s *state) checkSeqs() error {
+	var before uint64
+	for i := range s.Templates {
+		t := &s.Templates[i]
+		if t.Seq <= before || t.Seq > s.ResourceSeq {
+			return &StoredSeqError{Resource: "template", Name: t.Name, Seq: t.Seq, Before: before, Last: s.ResourceSeq}
+		}
+		before = t.Seq
+	}
+	before = 0
+	for i := range s.ConfigurationSets {
+		cs := &s.ConfigurationSets[i]
+		if cs.Seq <= before || cs.Seq > s.ResourceSeq {
+			return &StoredSeqError{Resource: "configuration set", Name: cs.Name, Seq: cs.Seq, Before: before, Last: s.ResourceSeq}
+		}
+		before = cs.Seq
+	}
+	return nil
+}
+
+// numberSection rewrites the data of a section saved before version 6 as
+// version 6 holds it: the same state, each template and configuration set
+// given the next Seq in the creation order the slices hold. path names the
+// section in the error for data that does not decode or encode, the ones
+// Import and Export answer for a section of this version.
+func numberSection(path string, data []byte) ([]byte, error) {
+	c := unnumberedCodec()
+	var st state
+	if err := c.Unmarshal(data, &st); err != nil {
+		return nil, &store.SectionError{Path: path, Defect: store.UndecodableState, Err: err}
+	}
+	for i := range st.Templates {
+		st.Templates[i].Seq = st.nextSeq()
+	}
+	for i := range st.ConfigurationSets {
+		st.ConfigurationSets[i].Seq = st.nextSeq()
+	}
+	out, err := c.Marshal(&st)
+	if err != nil {
+		return nil, &store.SectionError{Path: path, Defect: store.UnencodableState, Err: err}
+	}
+	return out, nil
 }
 
 // minuteCount is the recipients counted in one minute of emulator time,
@@ -170,6 +255,13 @@ type identity struct {
 	// DkimSigningAttributes is what CreateEmailIdentity stored of its
 	// DkimSigningAttributes; it signs nothing (StoredOnly, ses.md 11.1).
 	DkimSigningAttributes *dkimSigning `json:"dkimSigningAttributes,omitempty"`
+	// DkimKeyLength is the key length CreateEmailIdentity was asked for,
+	// "" when it named none: that of the one key pair a domain ever has,
+	// since understudy generates no other.
+	DkimKeyLength sesv2api.DkimSigningKeyLength `json:"dkimKeyLength,omitempty"`
+	// DkimNextKeyLength is the last key length asked for, by the create or
+	// by PutEmailIdentityDkimSigningAttributes, "" when none was.
+	DkimNextKeyLength sesv2api.DkimSigningKeyLength `json:"dkimNextKeyLength,omitempty"`
 	// ConfigurationSet is the identity's default configuration set, "" when
 	// it has none (ses.md 8).
 	ConfigurationSet string `json:"configurationSet,omitempty"`
@@ -179,10 +271,10 @@ type identity struct {
 	Created clock.Instant `json:"created"`
 }
 
-// dkimSigning is the part of a stored DkimSigningAttributes GetEmailIdentity
-// reads back: whether a Bring Your Own DKIM selector was given, which makes
-// SigningAttributesOrigin EXTERNAL. The private key is never
-// kept.
+// dkimSigning is the Bring Your Own DKIM part of a stored
+// DkimSigningAttributes GetEmailIdentity reads back: whether a selector was
+// given, which makes SigningAttributesOrigin EXTERNAL. The private key is
+// never kept.
 type dkimSigning struct {
 	Selector string `json:"selector,omitempty"`
 }
@@ -275,10 +367,26 @@ func (statusTemporaryFailure) v2() sesv2api.VerificationStatus {
 	return sesv2api.VerificationStatusTemporaryFailure
 }
 
-// codec is the state codec: jsonx with the status union. The table is
-// static, so an error building it is a bug in it; the codec then fails
-// every section with it.
+// codec is the state codec of the running version: unnumberedCodec, which
+// also refuses a state whose templates or configuration sets are numbered
+// as no store numbers them (checkSeqs).
 func codec() store.Codec {
+	c := unnumberedCodec()
+	return store.Codec{Marshal: c.Marshal, Unmarshal: func(data []byte, v any) error {
+		if err := c.Unmarshal(data, v); err != nil {
+			return err
+		}
+		if st, ok := v.(*state); ok {
+			return st.checkSeqs()
+		}
+		return nil
+	}}
+}
+
+// unnumberedCodec is jsonx with the status union, which reads a state of
+// any version Import accepts. The table is static, so an error building it
+// is a bug in it; the codec then fails every section with it.
+func unnumberedCodec() store.Codec {
 	statuses, err := jsonx.NewUnion("ses.status",
 		jsonx.Variant[status, statusPending]("Pending"),
 		jsonx.Variant[status, statusSuccess]("Success"),

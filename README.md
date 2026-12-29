@@ -147,13 +147,13 @@ Counts are from [docs/coverage.md](docs/coverage.md), which lists every operatio
 | SQS | 23 | 15 | 0 | 8 | 0 |
 | SNS | 42 | 12 | 0 | 7 | 23 |
 | S3 | 112 | 18 | 39 | 29 | 26 |
-| DynamoDB (with Streams) | 62 | 6 | 2 | 23 | 31 |
+| DynamoDB (with Streams) | 62 | 5 | 2 | 24 | 31 |
 | Kinesis Data Streams | 45 | 0 | 2 | 19 | 24 |
 | Lambda | 88 | 30 | 1 | 19 | 38 |
 | CloudWatch Logs | 118 | 9 | 0 | 9 | 100 |
 | Secrets Manager | 23 | 1 | 0 | 14 | 8 |
 | KMS | 54 | 5 | 2 | 20 | 27 |
-| IAM | 180 | 10 | 1 | 53 | 116 |
+| IAM | 180 | 10 | 1 | 59 | 110 |
 | STS | 11 | 1 | 0 | 3 | 7 |
 | EventBridge | 57 | 6 | 1 | 15 | 35 |
 | EventBridge Scheduler | 12 | 0 | 0 | 12 | 0 |
@@ -161,7 +161,7 @@ Counts are from [docs/coverage.md](docs/coverage.md), which lists every operatio
 | API Gateway (HTTP and REST APIs) | 227 | 0 | 2 | 68 | 157 |
 | SSM (Parameter Store) | 152 | 0 | 0 | 13 | 139 |
 | Step Functions | 37 | 7 | 0 | 9 | 21 |
-| SES (v1 and v2) | 187 | 21 | 9 | 14 | 143 |
+| SES (v1 and v2) | 187 | 20 | 9 | 15 | 143 |
 
 The implemented operations are the ones an event-driven pipeline uses: API Gateway in front of Lambda, SNS fan-out to SQS, queues and DynamoDB or Kinesis streams feeding Lambda, Step Functions workflows, EventBridge rules and schedules, and the IAM, KMS, S3, secrets, parameters and logs around them. Each service has a page in the [guide](docs/guide/README.md).
 

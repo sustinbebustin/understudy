@@ -1,6 +1,7 @@
 package ses_test
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -14,17 +15,21 @@ import (
 	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
 	"github.com/sustinbebustin/understudy/internal/registry"
 	"github.com/sustinbebustin/understudy/internal/service/ses"
+	"github.com/sustinbebustin/understudy/internal/store"
 )
 
 // Export, Reset, Import gives back the identities, the templates, the
 // configuration sets with their stored options, the messages and the
-// recipient counter; Resources lists identities, then templates, then
+// recipient counter, and a domain's two DKIM key lengths apart from each
+// other; Resources lists identities, then templates, then
 // configuration sets, each in creation order, with the v1 status,
 // "template" or "configuration-set" as summary.
 func TestSnapshotRoundTrip(t *testing.T) {
 	runVerified(t, ses.Options{}, func(h *harness) {
 		h.verifyEmail("pending@example.com")
 		token := h.verifyDomain("example.org")
+		h.createDomainWith("key.example.org", &sesv2api.DkimSigningAttributes{NextSigningKeyLength: new(rsa1024)})
+		h.putDkim("key.example.org", sesv2api.DkimSigningAttributesOriginAwsSes, &sesv2api.DkimSigningAttributes{NextSigningKeyLength: new(rsa2048)})
 		must(h, sesapi.OpCreateTemplate, &sesapi.CreateTemplateInput{Template: sesapi.Template{TemplateName: "welcome", SubjectPart: new("Hi"), TextPart: new("t")}})
 		created := &sesv2api.CreateConfigurationSetInput{
 			ConfigurationSetName: "orders",
@@ -50,7 +55,11 @@ func TestSnapshotRoundTrip(t *testing.T) {
 		if got := h.quota().SentLast24Hours; got != 0 {
 			h.Errorf("SentLast24Hours = %v after Reset, want 0", got)
 		}
-		if err := h.svc.Import(sections); err != nil {
+		// A load imports under the gate's exclusive side.
+		release := h.Kernel.Gate().Exclusive()
+		err = h.svc.Import(sections)
+		release()
+		if err != nil {
 			h.Fatal(err)
 		}
 		if got := h.status(sender); got != sesapi.VerificationStatusSuccess {
@@ -62,6 +71,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 		if a := h.attributes("example.org")["example.org"]; a.VerificationToken == nil || *a.VerificationToken != token {
 			h.Errorf("domain token after the load = %v, want %q", a.VerificationToken, token)
 		}
+		wantKeyLengths(h, "after the load", h.getIdentity("key.example.org").DkimAttributes, rsa2048, rsa1024)
 		if got := messageIDs(h.sends()); !slices.Equal(got, []string{id}) {
 			h.Errorf("sends after the load = %q, want [%s]", got, id)
 		}
@@ -93,6 +103,7 @@ func TestSnapshotRoundTrip(t *testing.T) {
 			h.identityARN(verifiedDomain) + " Success",
 			h.identityARN("pending@example.com") + " Pending",
 			h.identityARN("example.org") + " Pending",
+			h.identityARN("key.example.org") + " Pending",
 			"arn:aws:ses:us-east-1:000000000000:template/welcome template",
 			h.setARN("orders") + " configuration-set",
 		}
@@ -108,7 +119,8 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	})
 }
 
-// Import refuses a section of another schema version.
+// Import refuses a section of a version it does not read: newer than the
+// running one, or older than the oldest it declares.
 func TestImportRefusesAnotherVersion(t *testing.T) {
 	run(t, func(h *harness) {
 		h.verifyEmail(sender)
@@ -116,13 +128,53 @@ func TestImportRefusesAnotherVersion(t *testing.T) {
 		if err != nil || len(sections) == 0 {
 			h.Fatalf("Export = %d sections, %v", len(sections), err)
 		}
-		bumped := slices.Clone(sections)
-		for i := range bumped {
-			bumped[i].Version = h.svc.SchemaVersion() + 1
+		for _, version := range []int{h.svc.SchemaVersion() + 1, h.svc.OldestSchemaVersion() - 1} {
+			other := slices.Clone(sections)
+			for i := range other {
+				other[i].Version = version
+			}
+			if _, ok := errors.AsType[*store.VersionMismatchError](h.svc.Import(other)); !ok {
+				h.Errorf("Import of a version %d section did not answer *store.VersionMismatchError", version)
+			}
 		}
-		if err := h.svc.Import(bumped); err == nil {
-			h.Error("Import accepted a section of a newer version")
+	})
+}
+
+// version4Section is the state 0.2.1 saves for a domain v2 created: version
+// 4, without the key lengths version 5 added.
+const version4Section = `{"evicted":0,"identities":[{"api":"sesv2","created":"2026-11-03T16:42:25Z",` +
+	`"dkimTokens":["q47p0umfkl40negvskt0mtyg6dmwrz85","b0d6ygv4cwo1zcepftdznidjojv5apid","kj5k6s55vw98genp7zeuid7qdkk50dms"],` +
+	`"domainToken":"PbGE9A2qnBa/belFpsMUSiJ2VK2PyINGx+cLSt0SPwk=","kind":"Domain","name":"example.org",` +
+	`"status":{"kind":"Pending","since":"2026-11-03T16:42:25Z"}}],"sendingPaused":false}`
+
+// A version 4 section loads with the key lengths every domain had before
+// version 5, 2048 both, and a length set after the load is kept by the next
+// save (ADR 0009, amendment 2026-12-26).
+func TestImportReadsAVersion4Section(t *testing.T) {
+	run(t, func(h *harness) {
+		if h.svc.OldestSchemaVersion() != 4 {
+			h.Errorf("OldestSchemaVersion = %d, want 4", h.svc.OldestSchemaVersion())
 		}
+		path := h.Scope.Account.String() + "/" + h.Scope.Region.String() + ".json"
+		if err := h.svc.Import([]store.Section{{Path: path, Version: 4, Data: []byte(version4Section)}}); err != nil {
+			h.Fatalf("Import(a version 4 section) = %v, want it loaded", err)
+		}
+		d := h.getIdentity("example.org").DkimAttributes
+		wantKeyLengths(h, "after the load", d, rsa2048, rsa2048)
+		if len(d.Tokens) != 3 || d.Tokens[0] != "q47p0umfkl40negvskt0mtyg6dmwrz85" {
+			h.Errorf("tokens after the load = %q, want the saved ones", d.Tokens)
+		}
+
+		h.putDkim("example.org", sesv2api.DkimSigningAttributesOriginAwsSes, &sesv2api.DkimSigningAttributes{NextSigningKeyLength: new(rsa1024)})
+		sections, err := h.svc.Export()
+		if err != nil {
+			h.Fatal(err)
+		}
+		h.svc.Reset(kernel.ResetScope{})
+		if err := h.svc.Import(sections); err != nil {
+			h.Fatal(err)
+		}
+		wantKeyLengths(h, "after the next save and load", h.getIdentity("example.org").DkimAttributes, rsa1024, rsa2048)
 	})
 }
 

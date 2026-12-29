@@ -1,7 +1,8 @@
 // Package httpevent builds the Lambda payload format 2.0 request event and
 // reads the function's response, for Lambda function URLs and API Gateway
 // HTTP APIs alike (lambda-events.md 7.3, 7.4; apigateway-http.md 5.1, 5.3),
-// and the payload format 1.0 event and response of an API Gateway front
+// the prelude of a streamed response (lambda-events.md 7.5), and the
+// payload format 1.0 event and response of an API Gateway front
 // (apigateway-http.md 5.2, 5.4; v1.go). It is pure and imports nothing in
 // the repository: the caller resolves the route, authorizes the request
 // and invokes the function.

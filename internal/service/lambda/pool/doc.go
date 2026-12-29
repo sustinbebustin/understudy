@@ -14,9 +14,11 @@
 // used idle one), and reaped after the idle timeout (default 10 minutes)
 // measured on monotonic wall time, never on the emulator clock. A newer
 // generation of a function drains its older idle environments at once and
-// its busy ones on release. Removal closes the listener before deleting
-// the container (ARCHITECTURE.md 14.2). Run consumes the launcher's exit
-// stream, so a crashed container fails its invocation and leaves the pool.
+// its busy ones on release. Removal kills the container and closes the
+// listener before deleting the container (ARCHITECTURE.md 14.2), so a
+// runtime never outlives its listener, which it would report in the
+// function's log. Run consumes the launcher's exit stream, so a crashed
+// container fails the invocation its runtime took and leaves the pool.
 //
 // Decisions the architecture leaves open:
 //
@@ -26,13 +28,15 @@
 //   - Fault causes are named InitFailed, Crashed, OutOfMemory, TimedOut and
 //     WrongArchitecture: values, not error types, so none takes the *Error
 //     suffix error types carry. Drain reasons add Abandoned, for an
-//     environment whose leaseholder gave up mid-invocation.
+//     environment whose leaseholder gave up mid-invocation, and Deleted,
+//     for one whose function or version was deleted.
 //   - Acquire takes the Spec and derives the Key itself (NewKey), so a key
 //     can never disagree with the spec it starts. The key hashes every
-//     Spec field, credentials included, so the Lambda service must keep a
-//     generation's credentials stable for warm reuse. Release takes a
-//     context for the container removal it may do and returns removal
-//     errors. Acquire never returns a lease together with an error:
+//     Spec field, credentials included, and the Lambda service gives each
+//     environment credentials of its own, so it leases a warm one again
+//     with Env.Reserve, which never starts another in its place. Release
+//     takes a context for the container removal it may do and returns
+//     removal errors. Acquire never returns a lease together with an error:
 //     failing to remove environments drained on the way (an older
 //     generation, an evicted idle one) is logged. A removal ignores the
 //     context's cancellation, so an abandoned lease still frees its

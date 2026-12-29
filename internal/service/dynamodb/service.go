@@ -93,6 +93,13 @@ const (
 	statementTwins = "aws-differs: dynamodb-local: table names inside statements resolve case-insensitively, so a statement naming a case twin of a table acts on that table"
 	parallelScan   = "aws-differs: dynamodb-local: Segment and TotalSegments are ignored, so a parallel scan reads sequentially"
 	statementLimit = "aws-differs: dynamodb-local: Limit is ignored"
+	// createMaximums and updateMaximums are what Local does not do with
+	// OnDemandThroughput, where AWS's model takes either of its members
+	// alone (dynamodb-local.md 6.1). What Local drops of a table's own
+	// maximums the shim keeps (Table.Maximums).
+	createMaximums = "aws-differs: dynamodb-local: an OnDemandThroughput that names only one of MaxReadRequestUnits and MaxWriteRequestUnits is refused with ValidationException"
+	updateMaximums = "aws-differs: dynamodb-local: a change to an existing index's OnDemandThroughput is accepted and ignored; " +
+		"a table's that names only one of MaxReadRequestUnits and MaxWriteRequestUnits answers 500 InternalFailure"
 )
 
 // notes joins coverage notes into one Partial.
@@ -100,7 +107,7 @@ func notes(ns ...string) registry.Partial { return registry.Partial{Note: string
 
 func (s *Service) bindTables(b dynamodbapi.Binder) {
 	createTable := named(func(in *dynamodbapi.CreateTableInput) string { return in.TableName })
-	b.CreateTableRaw(s.createTable, notes(caseTwins), tables(createTable))
+	b.CreateTableRaw(s.createTable, notes(caseTwins, createMaximums), tables(createTable))
 	deleteTable := named(func(in *dynamodbapi.DeleteTableInput) string { return in.TableName })
 	b.DeleteTableRaw(s.deleteTable, registry.Full{}, tables(deleteTable))
 	describeTable := named(func(in *dynamodbapi.DescribeTableInput) string { return in.TableName })
@@ -108,7 +115,7 @@ func (s *Service) bindTables(b dynamodbapi.Binder) {
 	updateTable := named(func(in *dynamodbapi.UpdateTableInput) string { return in.TableName })
 	// The stream enable and disable refusals carry AWS's texts
 	// (dynamodb-streams.md 5.1; DDBS-06).
-	b.UpdateTableRaw(s.updateTable, registry.Full{}, tables(updateTable))
+	b.UpdateTableRaw(s.updateTable, notes(updateMaximums), tables(updateTable))
 	b.ListTablesRaw(passthrough(s, noTables, plainAnswer[dynamodbapi.ListTablesInput]), registry.Full{})
 	b.DescribeLimitsRaw(passthrough(s, noTables, plainAnswer[dynamodbapi.DescribeLimitsInput]), registry.Full{})
 }
@@ -123,9 +130,11 @@ func (s *Service) bindItems(b dynamodbapi.Binder) {
 	deleteItem := named(func(in *dynamodbapi.DeleteItemInput) string { return in.TableName })
 	b.DeleteItemRaw(fed(s, passthrough(s, deleteItem, echoed(deleteItem)), deleteItem), notes(noThroughput, noConflicts), tables(deleteItem))
 	query := named(func(in *dynamodbapi.QueryInput) string { return in.TableName })
-	b.QueryRaw(passthrough(s, query, echoed(query)), notes(noThroughput), tables(query))
+	b.QueryRaw(passthrough(s, query, echoed(query)), notes(noThroughput), tables(query),
+		onIndex("Query", indexAlone, func(in *dynamodbapi.QueryInput) (string, *string) { return in.TableName, in.IndexName }))
 	scan := named(func(in *dynamodbapi.ScanInput) string { return in.TableName })
-	b.ScanRaw(passthrough(s, scan, echoed(scan)), notes(noThroughput, parallelScan), tables(scan))
+	b.ScanRaw(passthrough(s, scan, echoed(scan)), notes(noThroughput, parallelScan), tables(scan),
+		onIndex("Scan", tableThenIndex, func(in *dynamodbapi.ScanInput) (string, *string) { return in.TableName, in.IndexName }))
 	batchGet := func(in *dynamodbapi.BatchGetItemInput) []string { return slices.Sorted(maps.Keys(in.RequestItems)) }
 	b.BatchGetItemRaw(passthrough(s, batchGet, echoed(batchGet, "Responses", "UnprocessedKeys")), notes(noThroughput), tables(batchGet))
 	batchWrite := func(in *dynamodbapi.BatchWriteItemInput) []string { return slices.Sorted(maps.Keys(in.RequestItems)) }

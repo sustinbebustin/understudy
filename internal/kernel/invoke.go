@@ -40,6 +40,23 @@ type Target struct {
 	// amendment 2026-11-11). It runs on the call's goroutine and must not
 	// block. Calls the handler makes do not inherit it.
 	OnLatency func()
+	// Withdrawn, when set, reports whether the caller no longer wants the
+	// call. It is asked each time a request-phase latency hold of the call
+	// ends, before the rules after it and the handler run, and at every
+	// Write the call makes, before the write's function runs. A withdrawn
+	// call answers RequestAborted there and changes nothing, as a call whose
+	// client left during a hold does. The outbox uses it to stop the call of
+	// a delivery that a reset or snapshot load dropped after the attempt
+	// last checked.
+	//
+	// A Write asks under the gate's shared side and the cell's lock, so a
+	// reset or load, which retire cells under the exclusive side, cannot
+	// land between the answer and the write. Withdrawn must therefore take
+	// no lock: an atomic read, such as store.Cell.Retired. A handler that
+	// writes nothing, or does its work outside a Write (a function it waits
+	// for, a request on the network), is not stopped once it has started.
+	// Calls the handler makes do not inherit it.
+	Withdrawn func() bool
 }
 
 // PrincipalMode says whom AWS authorizes an internal call as.
@@ -48,9 +65,10 @@ type Target struct {
 type PrincipalMode interface{ isPrincipalMode() }
 
 // AsCaller is a forward-access call charged to the original principal: S3,
-// Secrets Manager, SSM Parameter Store, DynamoDB and CloudWatch Logs
+// Secrets Manager, SSM Parameter Store, SQS, DynamoDB and CloudWatch Logs
 // calling KMS, STS reading the role AssumeRole names, and Lambda reading a
-// package from S3.
+// package from S3. The original principal can be a service principal's
+// delivery (Call.ForwardedDelivery).
 type AsCaller struct{}
 
 // AsExecutionRole is a call made as an execution role: event source
@@ -183,28 +201,36 @@ func (k *Kernel) internalCall(parent *Call, id ref.OperationID, t Target) *Call 
 	if cause == (ref.Cause{}) {
 		cause = ref.Cause{Parent: parent.event, Trace: parent.cause.Trace}
 	}
-	var forwarder *registry.Service
+	var (
+		forwarder    *registry.Service
+		forwardedFor AsService
+	)
 	if _, forward := t.As.(AsCaller); forward && parent.op != nil {
 		forwarder = parent.op.Service
+		if d, ok := parent.mode.(AsService); ok {
+			forwardedFor = d
+		}
 	}
 	return &Call{
-		forwarder: forwarder,
-		k:         k,
-		id:        k.ids.RequestID().ForService(string(id.Service)),
-		scope:     t.Scope,
-		principal: resolvePrincipal(parent, t.As),
-		origin:    ref.Internal{Via: t.Via},
-		mode:      t.As,
-		op:        op,
-		opID:      id,
-		label:     id.String(),
-		cause:     cause,
-		links:     t.Links,
-		onLatency: t.OnLatency,
-		admitted:  at,
-		endpoint:  parent.endpoint,
-		trace:     parent.trace,
-		elapsed:   k.clock.Stopwatch(),
+		forwarder:    forwarder,
+		forwardedFor: forwardedFor,
+		k:            k,
+		id:           k.ids.RequestID().ForService(string(id.Service)),
+		scope:        t.Scope,
+		principal:    resolvePrincipal(parent, t.As),
+		origin:       ref.Internal{Via: t.Via},
+		mode:         t.As,
+		op:           op,
+		opID:         id,
+		label:        id.String(),
+		cause:        cause,
+		links:        t.Links,
+		onLatency:    t.OnLatency,
+		withdrawn:    t.Withdrawn,
+		admitted:     at,
+		endpoint:     parent.endpoint,
+		trace:        parent.trace,
+		elapsed:      k.clock.Stopwatch(),
 	}
 }
 

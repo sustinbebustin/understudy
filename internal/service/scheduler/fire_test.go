@@ -3,6 +3,7 @@ package scheduler_test
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -183,6 +184,120 @@ func TestCronInItsZone(t *testing.T) {
 			}
 		}
 	})
+}
+
+// When a fall back repeats a cron's time, the schedule "skips the first
+// 2:30 a.m., before the shift, and runs the schedule only once, at the
+// second 2:30 a.m., after the shift" (aws-doc
+// https://docs.aws.amazon.com/scheduler/latest/UserGuide/schedule-types.html,
+// read 2026-12-24; scheduler.md 5.4). New York fell back on 2000-10-29 at
+// 02:00 EDT (06:00Z), so 01:30 was 05:30Z, then 06:30Z. A schedule created
+// between the two still runs that night.
+func TestCronInARepeatedHour(t *testing.T) {
+	run(t, func(h *harness) {
+		nightly := func(name string) *schedulerapi.CreateScheduleInput {
+			in := schedule(name, "cron(30 1 * * ? *)", h.queueTarget(name, new("<aws.scheduler.scheduled-time>")))
+			in.ScheduleExpressionTimezone = new("America/New_York")
+			return in
+		}
+		before := nightly("before")
+		before.StartDate = new(time.Date(2000, 10, 28, 12, 0, 0, 0, time.UTC))
+		h.create(before)
+		h.advance(time.Date(2000, 10, 29, 5, 45, 0, 0, time.UTC).Sub(h.now()))
+		if got := h.sentTo("before"); len(got) != 0 {
+			h.Errorf("sent %q by 01:45 EDT, want none at the first 01:30", got[0].sqs.MessageBody)
+		}
+		h.create(nightly("between"))
+		h.advance(time.Date(2000, 10, 30, 6, 31, 0, 0, time.UTC).Sub(h.now()))
+		for _, queue := range []string{"before", "between"} {
+			if got, want := h.bodiesTo(queue), []string{"2000-10-29T06:30:00Z", "2000-10-30T06:30:00Z"}; !slices.Equal(got, want) {
+				h.Errorf("%s ran at %v, want %v", queue, got, want)
+			}
+		}
+	})
+}
+
+// savedRun is a snapshot's next invocation.
+var savedRun = regexp.MustCompile(`"run":\{"at":"[^"]*","due":"[^"]*"`)
+
+// A snapshot of 0.2.1 or earlier can hold a cron's next run at the first
+// pass of a repeated local time. The schedule still "runs only once and
+// does not repeat its invocation" (aws-doc
+// https://docs.aws.amazon.com/scheduler/latest/UserGuide/schedule-types.html,
+// read 2026-12-24; scheduler.md 5.4, 14.3.3). New York fell back on
+// 2000-10-29 at 02:00 EDT (06:00Z).
+func TestSavedFirstPassRunFiresOnce(t *testing.T) {
+	utc := func(d, h, mi int) time.Time { return time.Date(2000, 10, d, h, mi, 0, 0, time.UTC) }
+	for _, c := range []struct {
+		name, expr string
+		window     int32 // FLEXIBLE minutes; 0 is OFF
+		end        time.Time
+		saved      time.Time // when the snapshot was taken
+		run        string    // the run it holds
+		late       time.Time // nothing is sent before it; zero is no check
+		want       []string  // the scheduled times sent
+	}{
+		{
+			"a daily cron moves to the second pass", "cron(30 1 * * ? *)", 0, utc(30, 0, 0), utc(28, 12, 0),
+			`"at":"2000-10-29T05:30:00Z","due":"2000-10-29T05:30:00Z"`,
+			utc(29, 6, 29),
+			[]string{"2000-10-29T06:30:00Z"},
+		},
+		{
+			"a FLEXIBLE run keeps its offset", "cron(30 1 * * ? *)", 15, utc(30, 0, 0), utc(28, 12, 0),
+			`"at":"2000-10-29T05:30:00Z","due":"2000-10-29T05:40:00Z"`,
+			utc(29, 6, 39),
+			[]string{"2000-10-29T06:30:00Z"},
+		},
+		{
+			// 01:00 and 01:15 EDT fired before the snapshot was taken.
+			"minutes already fired are not repeated", "cron(0/15 1 * * ? *)", 0, utc(30, 0, 0), utc(29, 5, 20),
+			`"at":"2000-10-29T05:30:00Z","due":"2000-10-29T05:30:00Z"`,
+			utc(29, 6, 29),
+			[]string{"2000-10-29T06:30:00Z", "2000-10-29T06:45:00Z"},
+		},
+		{
+			"a run whose second pass is past EndDate stays, once", "cron(0/15 1 * * ? *)", 0, utc(29, 6, 20), utc(29, 5, 20),
+			`"at":"2000-10-29T05:30:00Z","due":"2000-10-29T05:30:00Z"`,
+			time.Time{},
+			[]string{"2000-10-29T05:30:00Z"},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run(t, func(h *harness) {
+				in := schedule("s", c.expr, h.queueTarget("q", new("<aws.scheduler.scheduled-time>")))
+				in.ScheduleExpressionTimezone = new("America/New_York")
+				in.StartDate, in.EndDate = new(utc(28, 12, 0)), new(c.end)
+				if c.window != 0 {
+					in.FlexibleTimeWindow = schedulerapi.FlexibleTimeWindow{Mode: schedulerapi.FlexibleTimeWindowModeFlexible, MaximumWindowInMinutes: new(c.window)}
+				}
+				h.advance(c.saved.Sub(h.now()))
+				h.create(in)
+				sections, err := h.svc.Export()
+				if err != nil || len(sections) != 1 || !savedRun.Match(sections[0].Data) {
+					h.Fatalf("Export = %d sections, %v; want one holding a next run", len(sections), err)
+				}
+				sections[0].Data = savedRun.ReplaceAll(sections[0].Data, []byte(`"run":{`+c.run))
+				h.svc.Reset(kernel.ResetScope{})
+				h.Kernel.Timers().Scheduler().Clear()
+				if err := h.svc.Import(sections); err != nil {
+					h.Fatal(err)
+				}
+				h.svc.Rearm(h.Clock.Now())
+
+				if !c.late.IsZero() {
+					h.advance(c.late.Sub(h.now()))
+					if n := len(h.sentTo("q")); n != 0 {
+						h.Errorf("sent %d by %v, want none", n, c.late)
+					}
+				}
+				h.advance(utc(31, 0, 0).Sub(h.now()))
+				if got := h.bodiesTo("q"); !slices.Equal(got, c.want) {
+					h.Errorf("ran at %v, want %v", got, c.want)
+				}
+			})
+		})
+	}
 }
 
 // A DISABLED schedule does not invoke; enabled again by UpdateSchedule it

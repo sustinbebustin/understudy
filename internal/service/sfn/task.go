@@ -19,6 +19,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/protocol/smithy/document"
 	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/service/sfn/asl"
+	"github.com/sustinbebustin/understudy/internal/serviceevent"
 	"github.com/sustinbebustin/understudy/internal/store"
 )
 
@@ -141,9 +142,13 @@ func (s *Service) onInvoke(c *kernel.Call, key clock.TimerKey, _ clock.Instant) 
 			// A reset dropped the execution while the function ran.
 			return
 		}
+		var ended *serviceevent.Queued
 		_, err := kernel.Write(c, s.cells, exec.machine.scope, func(st *State, now clock.Instant, tx *kernel.Tx) (struct{}, *awserr.Error) {
-			return struct{}{}, s.advance(tx, st, exec, answer(now.Wire()), now)
+			var err *awserr.Error
+			ended, err = s.advance(c, tx, st, exec, answer(now.Wire()), now)
+			return struct{}{}, err
 		})
+		s.events.Flush(ctx, ended)
 		if err != nil {
 			s.k.Log().LogAttrs(ctx, slog.LevelError, "a Step Functions execution could not take its Lambda task's result and stays RUNNING; start a new execution after fixing the error",
 				slog.String("execution", exec.arn().String()), slog.String("error", err.Message))

@@ -684,7 +684,7 @@ func traceCmd() *command {
 		[]string{"understudy journal trace 42", "understudy journal trace --request-id 6f1c2e8a-...", "understudy journal trace 42 --canonical --output json"},
 		func(fs *flag.FlagSet) action {
 			requestID := fs.String("request-id", "", "find the tree by the request id of an API call in it")
-			canonical := fs.Bool("canonical", false, "print the normalized tree two runs of one workload agree on")
+			canonical := fs.Bool("canonical", false, "print the normalized tree two runs of one workload agree on, given one --seed and a frozen clock")
 			return func(ctx context.Context, r *runner, args []string) error {
 				key, err := traceKey(args, *requestID)
 				if err != nil {
@@ -738,8 +738,7 @@ func writeTrace(w io.Writer, t *admin.Trace, depth int) error {
 }
 
 func writeCanonical(w io.Writer, t *admin.CanonicalTrace, depth int) error {
-	// The request id stays out: two runs of one workload differ in it
-	// unless seeded, and the canonical tree is for comparing runs.
+	// A canonical call has no request id to print.
 	text, _ := summary(&t.Event)
 	line := fmt.Sprintf("%s%s %s %s", strings.Repeat("  ", depth), t.Position, t.Event.Kind, text)
 	if len(t.Links) > 0 {

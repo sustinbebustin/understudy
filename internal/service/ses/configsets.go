@@ -3,7 +3,7 @@ package ses
 import (
 	"context"
 	"fmt"
-	"strconv"
+	"strings"
 
 	"github.com/sustinbebustin/understudy/internal/api/sesapi"
 	"github.com/sustinbebustin/understudy/internal/api/sesv2api"
@@ -24,6 +24,9 @@ const configurationSetCoverage = "stored and checked by name on sends; no event 
 // (ses.md 11.8).
 type configurationSet struct {
 	Name string `json:"name"`
+	// Seq orders the scope's configuration sets by creation; the list
+	// operations page by it (listed).
+	Seq uint64 `json:"seq"`
 	// Options are the option members v2 CreateConfigurationSet gave,
 	// echoed by GetConfigurationSet.
 	Options setOptions `json:"options,omitzero"`
@@ -86,13 +89,13 @@ func (s *state) configurationSets(v view) int {
 	return n
 }
 
-// configurationSetNames is the names of the configuration sets in v, in
-// creation order.
-func (s *state) configurationSetNames(v view) []string {
-	var out []string
+// listedConfigurationSets is the configuration sets in v whose name
+// contains contains, case-sensitively, in creation order.
+func (s *state) listedConfigurationSets(v view, contains string) []listed {
+	var out []listed
 	for i := range s.ConfigurationSets {
-		if v.owns(s.ConfigurationSets[i].API) {
-			out = append(out, s.ConfigurationSets[i].Name)
+		if cs := &s.ConfigurationSets[i]; v.owns(cs.API) && strings.Contains(cs.Name, contains) {
+			out = append(out, listed{Seq: cs.Seq, Name: cs.Name, Created: cs.Created})
 		}
 	}
 	return out
@@ -174,9 +177,9 @@ func validConfigurationSetName(name string) bool {
 	return name != "" && len(name) <= ConfigurationSetNameMaxLength && onlyTagChars(name, "")
 }
 
-// addConfigurationSet stores cs in st, checked in order: the name rules,
-// a free name, then MaxConfigurationSets (ses.md 8; the order is
-// inferred).
+// addConfigurationSet stores cs in st under the next Seq, checked in order:
+// the name rules, a free name, then MaxConfigurationSets (ses.md 8; the
+// order is inferred).
 func (s *state) addConfigurationSet(v view, cs configurationSet) *setRefusal {
 	switch {
 	case !validConfigurationSetName(cs.Name):
@@ -186,6 +189,7 @@ func (s *state) addConfigurationSet(v view, cs configurationSet) *setRefusal {
 	case s.configurationSets(v) >= MaxConfigurationSets:
 		return &setRefusal{class: setLimit}
 	}
+	cs.Seq = s.nextSeq()
 	s.ConfigurationSets = append(s.ConfigurationSets, cs)
 	return nil
 }
@@ -337,7 +341,7 @@ func (s *Service) deleteConfigurationSet(_ context.Context, c *kernel.Call, in *
 // listConfigurationSets lists the sets in v1's view in creation order, []
 // when there are none. MaxItems defaults to ListConfigurationSetsMaxItems
 // and a larger one is clamped (model); below 1 is refused (the answer is
-// inferred). NextToken is understudy's own, as ListTemplates' is.
+// inferred). NextToken names the next set (listing).
 func (s *Service) listConfigurationSets(_ context.Context, c *kernel.Call, in *sesapi.ListConfigurationSetsInput) (*sesapi.ListConfigurationSetsOutput, *awserr.Error) {
 	limit := ListConfigurationSetsMaxItems
 	if in.MaxItems != nil {
@@ -346,22 +350,17 @@ func (s *Service) listConfigurationSets(_ context.Context, c *kernel.Call, in *s
 		}
 		limit = min(int(*in.MaxItems), ListConfigurationSetsMaxItems)
 	}
-	start := 0
-	if in.NextToken != nil {
-		n, ok := parseNextToken(*in.NextToken)
-		if !ok {
-			return nil, sesapi.ErrInvalidParameterValue("NextToken " + strconv.Quote(*in.NextToken) + " was not returned by ListConfigurationSets")
-		}
-		start = n
-	}
-	var names []string
+	var all []listed
 	if cell, ok := s.cells.Lookup(c.Scope()); ok {
-		names = store.Read(cell, func(st *state) []string { return st.configurationSetNames(s.view(APIv1)) })
+		all = store.Read(cell, func(st *state) []listed { return st.listedConfigurationSets(s.view(APIv1), "") })
 	}
-	part, next := page(names, start, limit)
-	items := make([]sesapi.ConfigurationSet, 0, len(part))
-	for _, n := range part {
-		items = append(items, sesapi.ConfigurationSet{Name: n})
+	part, next, err := page(listingConfigurationSets, all, listed.key, ascending, limit, in.NextToken)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]sesapi.ConfigurationSet, len(part))
+	for i, cs := range part {
+		items[i] = sesapi.ConfigurationSet{Name: cs.Name}
 	}
 	return &sesapi.ListConfigurationSetsOutput{ConfigurationSets: items, NextToken: next}, nil
 }

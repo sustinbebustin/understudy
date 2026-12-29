@@ -1,7 +1,7 @@
 // Lambda over restJson1, through @aws-sdk/client-lambda: the control plane the
 // SDKs and Terraform use, Invoke in its three modes, real execution in the
-// official Python base image, logs delivered to CloudWatch Logs, SQS event
-// source mappings and function URLs.
+// official Python and Node.js base images, logs delivered to CloudWatch Logs,
+// SQS event source mappings and function URLs.
 // Expected behavior: docs/research/lambda-api.md, lambda-events.md,
 // lambda-runtime-contract.md and error-matrix.md section 5.6.
 //
@@ -47,6 +47,7 @@ import {
   waitUntilFunctionUpdatedV2,
   type CreateFunctionCommandInput,
   type FunctionConfiguration,
+  type InvokeMode,
 } from "@aws-sdk/client-lambda";
 import { CreateRoleCommand, DeleteRoleCommand, IAMClient } from "@aws-sdk/client-iam";
 import { CloudWatchLogsClient, DeleteLogGroupCommand, DescribeLogGroupsCommand, DescribeLogStreamsCommand, FilterLogEventsCommand } from "@aws-sdk/client-cloudwatch-logs";
@@ -139,6 +140,16 @@ def handler(event, context):
     raise Exception("always fails")
 `;
 
+const UNCAUGHT = `
+export const handler = async (event) => {
+  if (event.crash) {
+    setTimeout(() => { throw new Error("uncaught in a timer"); }, 5);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  return event;
+};
+`;
+
 const URL_HANDLER = `
 import json
 
@@ -182,13 +193,15 @@ async function makeRole(): Promise<string> {
 let sharedRole: Promise<string> | undefined;
 const roleArn = () => (sharedRole ??= makeRole());
 
-interface MakeOptions extends Partial<Omit<CreateFunctionCommandInput, "Code" | "FunctionName">> {
+interface MakeOptions extends Partial<Omit<CreateFunctionCommandInput, "FunctionName">> {
   wait?: boolean;
+  /** The package's one file, lambda_function.py by default: HANDLER names lambda_function in any runtime. */
+  file?: string;
 }
 
-/** Creates a python3.13 function running code and, by default, waits until it is Active. */
+/** Creates a function running code, python3.13 unless options say otherwise, and by default waits until it is Active. */
 async function makeFunction(code: string = ECHO, options: MakeOptions = {}): Promise<FunctionConfiguration & { FunctionName: string; FunctionArn: string }> {
-  const { wait = true, ...rest } = options;
+  const { wait = true, file = "lambda_function.py", ...rest } = options;
   const name = uniq("conf-fn");
   const created = await lambda.send(
     new CreateFunctionCommand({
@@ -196,7 +209,7 @@ async function makeFunction(code: string = ECHO, options: MakeOptions = {}): Pro
       Runtime: RUNTIME,
       Role: await roleArn(),
       Handler: HANDLER,
-      Code: { ZipFile: zip({ "lambda_function.py": code }) },
+      Code: { ZipFile: zip({ [file]: code }) },
       ...rest,
     }),
   );
@@ -540,6 +553,28 @@ describe.skipIf(!lambdaExecutionEnabled)("Lambda Invoke", () => {
     expect(body?.errorType).toBe("Runtime.ImportModuleError");
     expect(body?.errorMessage).toContain("module_that_does_not_exist_anywhere");
   });
+
+  // The Node.js runtime posts an uncaught exception and then exits. "If this
+  // environment is used for a new invocation, Lambda re-initializes the
+  // extension and runtime together with the next invocation" (lambda-api.md
+  // 9.6), so the exit fails no other invocation, however soon it follows. No
+  // other test uses this base image, so the first invoke may pull it.
+  test("the invocation after an uncaught exception that ends the Node.js runtime succeeds", async () => {
+    const { FunctionName: name } = await makeFunction(ECHO, {
+      Runtime: "nodejs22.x",
+      Handler: "index.handler",
+      Timeout: 10,
+      Code: { ZipFile: zip({ "index.mjs": UNCAUGHT }) },
+    });
+    for (let n = 0; n < 4; n += 1) {
+      const crashed = await invokeJson(name, { crash: true });
+      expect(crashed.out.FunctionError).toBe("Unhandled");
+      expect(crashed.body?.errorMessage).toContain("uncaught in a timer");
+      const next = await invokeJson(name, { n });
+      expect(next.body).toEqual({ n });
+      expect(next.out.FunctionError).toBeUndefined();
+    }
+  }, 180_000);
 
   test("a timeout is reported as a Sandbox.Timedout function error", async () => {
     const { FunctionName: name } = await makeFunction(SLEEPS, { Timeout: 1 });
@@ -991,9 +1026,9 @@ function callUrl(
 }
 
 describe.skipIf(!lambdaExecutionEnabled)("Lambda function URLs", () => {
-  async function publicUrl(code: string): Promise<string> {
-    const { FunctionName: name } = await makeFunction(code);
-    const config = await lambda.send(new CreateFunctionUrlConfigCommand({ FunctionName: name, AuthType: "NONE" }));
+  async function publicUrl(code: string, options: MakeOptions = {}, invokeMode?: InvokeMode): Promise<string> {
+    const { FunctionName: name } = await makeFunction(code, options);
+    const config = await lambda.send(new CreateFunctionUrlConfigCommand({ FunctionName: name, AuthType: "NONE", InvokeMode: invokeMode }));
     cleanups.push(() => lambda.send(new DeleteFunctionUrlConfigCommand({ FunctionName: name })));
     await lambda.send(
       new AddPermissionCommand({ FunctionName: name, StatementId: "url-public", Action: "lambda:InvokeFunctionUrl", Principal: "*", FunctionUrlAuthType: "NONE" }),
@@ -1083,6 +1118,27 @@ def handler(event, context):
     const res = await callUrl(url, "GET", "/");
     expect(res.status).toBe(200);
     expect([...res.body]).toEqual(Array.from({ length: 256 }, (_, i) => i));
+  });
+
+  // The handler and the output are those of AWS's tutorial, without its pauses
+  // (https://docs.aws.amazon.com/lambda/latest/dg/response-streaming-tutorial.html;
+  // lambda-events.md 7.5).
+  test("a RESPONSE_STREAM URL answers a streaming handler's metadata and body", async () => {
+    const code = `
+exports.handler = awslambda.streamifyResponse(async (event, responseStream, _context) => {
+  const metadata = { statusCode: 200, headers: { "Content-Type": "application/json", "CustomHeader": "outerspace" } };
+  responseStream = awslambda.HttpResponseStream.from(responseStream, metadata);
+  responseStream.write("Streaming with Helper \\n");
+  for (const i of [0, 1, 2]) responseStream.write("Hello " + i + " \\n");
+  responseStream.end();
+});
+`;
+    const url = await publicUrl(code, { Runtime: "nodejs22.x", file: "lambda_function.js" }, "RESPONSE_STREAM");
+    const res = await callUrl(url, "GET", "/");
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toBe("application/json");
+    expect(res.headers["customheader"]).toBe("outerspace");
+    expect(res.body.toString()).toBe("Streaming with Helper \nHello 0 \nHello 1 \nHello 2 \n");
   });
 
   test("a function URL without the public permission statements is forbidden", async () => {

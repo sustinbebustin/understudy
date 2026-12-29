@@ -27,13 +27,14 @@
 //     policy's grant to the sender account (eventbridge-buses.md 6.2, 6.3),
 //     not a grant to events.amazonaws.com. Nor is a Lambda delivery, which
 //     AWS authorizes as the function's execution role. Before an
-//     events-to-events delivery that runs as its target's RoleArn, the
-//     role's trust in events.amazonaws.com is asked; a refusal is
-//     dead-lettered with FAILED_TO_ASSUME_ROLE (iam-enforcement-surfaces.md
-//     8.4).
+//     events-to-events or events-to-states delivery that runs as its
+//     target's RoleArn, the role's trust in events.amazonaws.com is asked;
+//     a refusal is dead-lettered with FAILED_TO_ASSUME_ROLE
+//     (iam-enforcement-surfaces.md 8.4).
 //  3. The target operation (SQS SendMessage, Lambda Invoke, SNS Publish,
-//     EventBridge PutEvents, S3 PutObject) runs through kernel.Invoke as
-//     the delivering service principal, with the mechanism's Via, admitted
+//     EventBridge PutEvents, Step Functions StartExecution, S3 PutObject)
+//     runs through kernel.Invoke as the delivering service principal, or
+//     the role Request.As names, with the mechanism's Via, admitted
 //     at the due instant. An HTTP endpoint is POSTed to through the
 //     egress client of Options.Egress instead. A Lambda delivery (an
 //     asynchronous invocation's record or dead letter, Request.Sender) runs
@@ -154,14 +155,35 @@
 // no second attempt. The claim is never saved; an entry a snapshot load
 // brings back is attempted afresh.
 //
+// A reset or snapshot load retires the cells it replaces, and an attempt
+// asks whether its cell was retired (attempt.overtaken) before it advises
+// or calls its target, after an injected delay, between the HeadBucket and
+// the PutObject of a Lambda record for S3, and before its dead letter. An
+// attempt still queued on the sequencer, or waiting out a delay, when the
+// reset lands therefore makes no call. It still journals the fault hits
+// decided for it, whose budgets are spent.
+//
+// That question and the call after it are two steps, because the call
+// takes the gate the reset holds, so the kernel asks again for the attempt
+// (kernel.Target.Withdrawn): when a request-phase latency rule's hold on
+// the call ends, and at the write the call's handler makes, under the
+// gate's shared side, where no reset can come between the answer and the
+// write. A call withdrawn at either point changes nothing. Nothing of a
+// dropped delivery is therefore committed to a resource created after the
+// reset, and a loaded delivery is sent by the attempt Rearm arms, not by
+// the stale one as well. What is not recalled is work already under way
+// outside a write when the reset lands: a function a synchronous invoke
+// waits for, a POST to an HTTP endpoint. Its outcome is discarded.
+//
 // An SNS-to-Lambda dead letter is the SQS notification envelope, which only
 // SNS can write: SNS builds it and hands it over as
 // delivery.Request.DLQMessage, and the outbox sends it as it is (sns.md
 // 7.4). Any other dead letter is the payload the target would have received: for SQS the
 // body (the SNS envelope, or the raw message with its attributes as SQS
 // message attributes, sns.md 7.4) with group and deduplication ids kept for
-// a FIFO dead-letter queue; a function's event, a topic's message or an
-// HTTP endpoint's body otherwise, with a raw HTTP notification's message
+// a FIFO dead-letter queue; a function's event, a topic's message, a state
+// machine execution's input or an HTTP endpoint's body otherwise, with a
+// raw HTTP notification's message
 // attributes as SQS message attributes, the HTTP form UNVERIFIED
 // (sns.http.dlq-body, sns-http-delivery.md 6.5). An HTTP control message
 // takes no dead-letter queue (sns.http.control-dlq). An events-to-events

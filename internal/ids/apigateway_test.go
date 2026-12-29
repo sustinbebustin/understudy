@@ -145,3 +145,56 @@ func TestAPIGatewayRequestIDFor(t *testing.T) {
 		t.Errorf("APIGatewayRequestIDFor drew from an API Gateway stream: %v", pos)
 	}
 }
+
+// apigwTraceID is the X-Amzn-Trace-Id API Gateway adds to a request: the
+// Root= part alone, as in all 67 recorded proxy events, such as
+// Root=1-6aea0fd0-46b81a3245fd19c82fed097f (APIGW1 16-get, recorded
+// 2026-11-03; apigateway-rest.md 5.1, apigateway-http.md 5.1).
+var apigwTraceID = regexp.MustCompile(`^Root=1-([0-9a-f]{8})-[0-9a-f]{24}$`)
+
+// The trace header derived from a call id and its request time has the
+// recorded form, its 8 hex digits the time's epoch seconds: 16-get's
+// 6aea0fd0 is its requestTimeEpoch 1793724368550 in seconds (recorded in
+// 67 of 67 events). It is the same for the same call and time, differs
+// between call ids, and draws from no identifier stream, as
+// APIGatewayRequestIDFor draws from none.
+func TestAPIGatewayTraceIDFor(t *testing.T) {
+	const epoch = 1793724368
+	src := ids.NewSeeded(5)
+	seen := map[string]ids.RequestID{}
+	for range 1000 {
+		call := src.RequestID()
+		got := ids.APIGatewayTraceIDFor(call, epoch)
+		m := apigwTraceID.FindStringSubmatch(got)
+		if len(m) != 2 || m[1] != "6aea0fd0" {
+			t.Fatalf("APIGatewayTraceIDFor(%s, %d) = %q, want Root=1-6aea0fd0-<24 hex>", call, epoch, got)
+		}
+		if again := ids.APIGatewayTraceIDFor(call, epoch); again != got {
+			t.Fatalf("APIGatewayTraceIDFor(%s, %d) = %q, then %q", call, epoch, got, again)
+		}
+		if prev, dup := seen[got]; dup {
+			t.Fatalf("call ids %s and %s both give %q", prev, call, got)
+		}
+		seen[got] = call
+	}
+	pos, err := src.Positions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pos[ids.KindAPIGatewayAPIID] != 0 || pos[ids.KindAPIGatewayChildID] != 0 {
+		t.Errorf("APIGatewayTraceIDFor drew from an API Gateway stream: %v", pos)
+	}
+}
+
+// Whatever the emulator clock reads, before 1970 or past 2106, the header
+// keeps its form: its 8 digits are the low 32 bits of the epoch seconds.
+func TestAPIGatewayTraceIDForAnyTime(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		epoch := rapid.Int64().Draw(t, "epoch")
+		got := ids.APIGatewayTraceIDFor("7c7cb5ce-1a2b-4c3d-9e8f-0a1b2c3d4e5f", epoch)
+		m := apigwTraceID.FindStringSubmatch(got)
+		if want := fmt.Sprintf("%08x", epoch&0xffffffff); len(m) != 2 || m[1] != want {
+			t.Fatalf("APIGatewayTraceIDFor(_, %d) = %q, want Root=1-%s-<24 hex>", epoch, got, want)
+		}
+	})
+}

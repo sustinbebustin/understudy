@@ -6927,8 +6927,12 @@ func (v *ListTenantsOutput) serialize(s smithy.Serializer, m *smithy.Member) {
 
 func (v *MailFromAttributes) serialize(s smithy.Serializer, m *smithy.Member) {
 	s.WriteStruct(m, &schemaMailFromAttributes)
-	s.WriteString(&memberMailFromAttributes_MailFromDomain, v.MailFromDomain)
-	s.WriteString(&memberMailFromAttributes_MailFromDomainStatus, string(v.MailFromDomainStatus))
+	if v.MailFromDomain != nil {
+		s.WriteString(&memberMailFromAttributes_MailFromDomain, *v.MailFromDomain)
+	}
+	if v.MailFromDomainStatus != nil {
+		s.WriteString(&memberMailFromAttributes_MailFromDomainStatus, string(*v.MailFromDomainStatus))
+	}
 	s.WriteString(&memberMailFromAttributes_BehaviorOnMxFailure, string(v.BehaviorOnMxFailure))
 	s.CloseStruct()
 }

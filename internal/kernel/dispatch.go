@@ -218,7 +218,10 @@ func (k *Kernel) pipeline(ctx context.Context, c *Call, d Decoded, bnd *binding,
 // rule answers the call; a latency rule holds the call for its wall time
 // and lets the rules after it decide. Evaluate decides every rule at once,
 // so the call's Target.OnLatency is signalled, before the first hold, only
-// once the call has drawn all its fault hits.
+// once the call has drawn all its fault hits. A hold the client left, or
+// one that ended on an internal call its caller withdrew meanwhile
+// (Target.Withdrawn), stops the call there: time passed during the hold, so
+// what the caller checked before the call may no longer be true.
 func (k *Kernel) before(ctx context.Context, c *Call, items int) (Result, *fault.Injection, bool) {
 	if k.faults == nil {
 		return nil, nil, false
@@ -235,7 +238,11 @@ func (k *Kernel) before(ctx context.Context, c *Call, items int) (Result, *fault
 				c.onLatency = nil
 				signal()
 			}
-			if err := k.wallDelay(ctx, d.Wall); err != nil {
+			err := k.wallDelay(ctx, d.Wall)
+			if err == nil && c.withdrawn != nil && c.withdrawn() {
+				err = withdrawal()
+			}
+			if err != nil {
 				k.journalSpent(ctx, c, d.Then)
 				return Failure{Err: err}, nil, true
 			}
@@ -246,9 +253,20 @@ func (k *Kernel) before(ctx context.Context, c *Call, items int) (Result, *fault
 	}
 }
 
+// withdrawal is the answer of an internal call whose caller withdrew it
+// (Target.Withdrawn), when a latency hold ended or at a Write:
+// RequestAborted, as for a client that left, in words the journal reader
+// can tell from that.
+func withdrawal() *awserr.Error {
+	err := awserr.RequestAborted()
+	err.Message = "The caller withdrew the call before it took effect."
+	return err
+}
+
 // journalSpent journals the hits of decision, the rules after a latency
-// hold the client left: Evaluate decided them with the latency rule, so
-// their budgets are spent although they never answer the call.
+// hold the client left or the caller withdrew the call during: Evaluate
+// decided them with the latency rule, so their budgets are spent although
+// they never answer the call.
 func (k *Kernel) journalSpent(ctx context.Context, c *Call, decision fault.Decision) {
 	for {
 		switch d := decision.(type) {
@@ -457,7 +475,7 @@ func (k *Kernel) recordCaller(ctx context.Context, c *Call, bnd *binding, outcom
 		paired = slices.DeleteFunc(slices.Clone(actions), func(a registry.IAMAction) bool { return a == primary })
 	}
 	pairs := pairsOf(paired, c.op.Service.IAMPrefix, c.pairingResources(), c.scoped)
-	recorded := accessPairs(pairs, c.keys)
+	recorded := accessPairs(pairs, AuthzQuery{Keys: c.keys, ActionKeys: c.actionKeys}.KeysFor(passRoleAction()))
 	// recorded is pairs mapped one to one; a pair the handler asked about
 	// keeps the iam:PassedToService it was asked with even when step 8's
 	// pairing already holds it without one.
@@ -474,9 +492,16 @@ func (k *Kernel) recordCaller(ctx context.Context, c *Call, bnd *binding, outcom
 	if len(pairs) == 0 {
 		return
 	}
+	if bnd != nil && bnd.granted != nil {
+		for i, p := range pairs {
+			if r, ok := p.Resource.(ResourceARN); ok {
+				recorded[i].GrantedByResource = bnd.granted(c, r.ARN)
+			}
+		}
+	}
 	err := k.access.Record(access.Entry{
 		Principal: principal,
-		Mode:      accessMode(c.mode),
+		Mode:      accessMode(c),
 		Service:   c.op.Service.IAMPrefix,
 		Actions:   actions,
 		Resources: c.Touched(),
@@ -538,6 +563,8 @@ func (k *Kernel) recordRoleUse(ctx context.Context, op *registry.Operation, id i
 // accessPairs maps step 8's pairs onto the access record's, an iam:PassRole
 // pair with the one iam:PassedToService keys supply, so the rendered policy
 // grants the pass on that condition (iam-enforcement-surfaces.md 12.6).
+// keys are the ones an iam:PassRole pair was asked with
+// (AuthzQuery.KeysFor).
 func accessPairs(pairs []Pair, keys ConditionKeys) []access.Pair {
 	var passedTo string
 	if v := keys["iam:PassedToService"]; len(v) == 1 {
@@ -552,7 +579,7 @@ func accessPairs(pairs []Pair, keys ConditionKeys) []access.Pair {
 		case AnyResource:
 		}
 		pair := access.Pair{Action: p.Action, Resource: scope}
-		if p.Action == (registry.IAMAction{Prefix: "iam", Name: "PassRole"}) {
+		if p.Action == passRoleAction() {
 			pair.PassedToService = passedTo
 		}
 		out = append(out, pair)
@@ -577,9 +604,16 @@ func accessPrincipal(p identity.Principal) (access.Principal, bool) {
 	return nil, false
 }
 
-func accessMode(m PrincipalMode) access.Mode {
-	switch m := m.(type) {
+// accessMode is how the access record says c was authorized. A call
+// forwarded for a delivery is recorded as the delivery: the service
+// principal has no identity policy, so the target's own policy must allow
+// it from the delivery's source, as the queue's does.
+func accessMode(c *Call) access.Mode {
+	switch m := c.mode.(type) {
 	case AsCaller:
+		if d, ok := c.ForwardedDelivery(); ok {
+			return access.AsService{Source: d.Source, SourceAccount: d.SourceAccount}
+		}
 		return access.AsCaller{}
 	case AsExecutionRole:
 		return access.AsExecutionRole{}

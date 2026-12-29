@@ -44,6 +44,38 @@ func TestFilterSwitchesHoldARowPerLogsfilterSwitch(t *testing.T) {
 	}
 }
 
+// AWS's syntax page says of a %regex% repetition {m, n} that "either m or n
+// can be omitted", so %^a{,2}$% matches zero to two a and not the text
+// a{,2}. No recording sends a %regex% pattern, so
+// logs.filter.regex-omitted-minimum is aws-doc at zero
+// (logs-filter-patterns.md rule N4).
+func TestRegexOmittedMinimumIsDocumentedZero(t *testing.T) {
+	t.Parallel()
+	const name = "logs.filter.regex-omitted-minimum"
+	// The service's filter options are the zero value New leaves them at.
+	var s Service
+	f, err := s.filter.Compile(`%^a{,2}$%`)
+	if err != nil {
+		t.Fatalf("Compile(%%^a{,2}$%%): %v", err)
+	}
+	for _, c := range []struct {
+		message string
+		want    bool
+	}{{"", true}, {"a", true}, {"aa", true}, {"aaa", false}, {"a{,2}", false}} {
+		if got := logsfilter.Match(f, c.message); got != c.want {
+			t.Errorf("%%^a{,2}$%% on %q = %t, want %t", c.message, got, c.want)
+		}
+	}
+	at := slices.IndexFunc(s.filter.Switches(), func(sw logsfilter.Switch) bool { return sw.Name == name })
+	if at < 0 {
+		t.Fatalf("logsfilter declares no switch %s", name)
+	}
+	meta, sw := s.filter.Switches()[at], filterSwitches()[name]
+	if meta.Value != "zero" || meta.Record != "R10/C4" || sw.label != evidence.AWSDoc {
+		t.Errorf("%s = %q labelled %s, record %q; want zero, aws-doc, R10/C4", name, meta.Value, sw.label, meta.Record)
+	}
+}
+
 // logs/R10 recorded a term found as a substring, with no word boundary:
 // FilterLogEvents with the pattern ERROR (03-filter-01.json) listed
 // exactly the messages of 02-put-log-events.json that contain ERROR, such

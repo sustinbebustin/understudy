@@ -18,8 +18,9 @@ type Request struct {
 	// SourceAccount is the aws:SourceAccount the delivering service sends
 	// with each call of the delivery, zero when it sends none. The producer
 	// decides: S3 sends the bucket owner's account, which a bucket ARN does
-	// not name, and EventBridge sends none to Lambda
-	// (iam-enforcement-surfaces.md 8.1).
+	// not name, and EventBridge the rule's to a function, queue or topic
+	// (iam-enforcement-surfaces.md 8.1) and none to an event bus or state
+	// machine, whose dead letter carries the rule's account all the same.
 	SourceAccount aws.AccountID
 	Mechanism     Mechanism
 	Target        Target
@@ -40,8 +41,9 @@ type Request struct {
 	Sender *LambdaSender
 	// As is the principal the Scheduler* mechanisms deliver as, the
 	// schedule's execution role (scheduler.md 14.4.4), and that
-	// EventsToEvents delivers as when the event bus target has a RoleArn
-	// (iam-enforcement-surfaces.md 8.4); nil for every other delivery, whose
+	// EventsToEvents and EventsToStates deliver as when the event bus or
+	// state machine target has a RoleArn (iam-enforcement-surfaces.md 8.4);
+	// nil for every other delivery, whose
 	// principal is its service principal, or, for the Lambda* and ESM*
 	// mechanisms, Sender's role.
 	As Principal
@@ -242,7 +244,8 @@ type Forwarded struct {
 }
 
 // StateMachine is a StartExecution of a Step Functions state machine
-// (scheduler.md 6.4). Only SchedulerToStates delivers to one.
+// (scheduler.md 6.4; stepfunctions-api.md 10.1). SchedulerToStates and
+// EventsToStates deliver to one.
 type StateMachine struct {
 	// ARN is the state machine, or one of its versions or aliases:
 	// arn:<partition>:states:<region>:<account>:stateMachine:<name>[:<version or alias>].
@@ -693,6 +696,9 @@ const (
 	SchedulerToEvents
 	SchedulerToSNS
 	SchedulerToStates
+	// EventsToStates starts an execution of a rule's state machine target as
+	// the target's RoleArn (stepfunctions-api.md 10.1); Request.As is set.
+	EventsToStates
 
 	// endMechanism follows the last value and is no mechanism: Mechanisms,
 	// valid and the MechanismError text count up to it, so a new value is
@@ -760,6 +766,8 @@ func (m Mechanism) String() string {
 		return "scheduler-to-sns"
 	case SchedulerToStates:
 		return "scheduler-to-states"
+	case EventsToStates:
+		return "events-to-states"
 	default:
 		return fmt.Sprintf("Mechanism(%d)", uint8(m))
 	}
@@ -775,7 +783,7 @@ func (m Mechanism) Via() ref.Via {
 		return ref.SNSDelivery
 	case S3ToSQS, S3ToSNS, S3ToLambda:
 		return ref.S3Notification
-	case EventsToLambda, EventsToSQS, EventsToSNS, EventsToEvents:
+	case EventsToLambda, EventsToSQS, EventsToSNS, EventsToEvents, EventsToStates:
 		return ref.EventsTarget
 	case LambdaToSQS, LambdaToSNS, LambdaToLambda, LambdaToEvents, LambdaToS3:
 		return ref.LambdaDestination
@@ -804,7 +812,7 @@ func (m Mechanism) Target() ref.ServiceID {
 		return "eventbridge"
 	case LambdaToS3:
 		return "s3"
-	case SchedulerToStates:
+	case SchedulerToStates, EventsToStates:
 		return "sfn"
 	case SNSToHTTP:
 		// An HTTP endpoint lands in no service.

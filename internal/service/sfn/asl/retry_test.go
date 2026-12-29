@@ -45,6 +45,86 @@ func TestRetryDelayFullJitterBounds(t *testing.T) {
 	}
 }
 
+// year is the longest an execution runs (stepfunctions-asl.md 3.1), which
+// RetryDelay answers for any longer delay.
+const year = 365 * 24 * time.Hour
+
+// inferred, ASL-22
+// The 8.3 formula where BackoffRate^(k-1) is past a float64, which a
+// definition AWS accepts reaches: MaxAttempts goes to 99,999,999
+// (stepfunctions-asl.md 3.7) and the default rate 2.0 overflows at retry
+// 1,025. A zero IntervalSeconds, which AWS accepts (ASL-01, recorded
+// 2026-11-03), still waits 0 s, MaxDelaySeconds still caps, and a FULL
+// draw of 0 is still 0 s. AWS running that many retries is unrecorded
+// (ASL-22): the expectations are the formula's.
+func TestRetryDelayPastFloatRange(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		r       asl.Retrier
+		attempt int
+		jitter  float64
+		want    time.Duration
+	}{
+		{"zero interval", asl.Retrier{IntervalSeconds: 0, BackoffRate: 2, Jitter: asl.JitterNone}, 1025, 0, 0},
+		{"zero interval, last attempt AWS accepts", asl.Retrier{IntervalSeconds: 0, BackoffRate: 2, Jitter: asl.JitterNone}, 99_999_999, 0, 0},
+		{"zero interval, capped", asl.Retrier{IntervalSeconds: 0, BackoffRate: 2, MaxDelaySeconds: 1, Jitter: asl.JitterNone}, 1025, 0, 0},
+		{"zero interval, FULL", asl.Retrier{IntervalSeconds: 0, BackoffRate: 2, Jitter: asl.JitterFull}, 1025, 0.5, 0},
+		{"zero interval, largest rate", asl.Retrier{IntervalSeconds: 0, BackoffRate: math.MaxFloat64, Jitter: asl.JitterNone}, 3, 0, 0},
+		{"uncapped", asl.Retrier{IntervalSeconds: 1, BackoffRate: 2, Jitter: asl.JitterNone}, 1025, 0, year},
+		{"capped", asl.Retrier{IntervalSeconds: 1, BackoffRate: 2, MaxDelaySeconds: 5, Jitter: asl.JitterNone}, 1025, 0, 5 * time.Second},
+		{"FULL, uncapped", asl.Retrier{IntervalSeconds: 1, BackoffRate: 2, Jitter: asl.JitterFull}, 1025, 0.5, year},
+		{"FULL, uncapped, draw 0", asl.Retrier{IntervalSeconds: 1, BackoffRate: 2, Jitter: asl.JitterFull}, 1025, 0, 0},
+		{"FULL, capped", asl.Retrier{IntervalSeconds: 1, BackoffRate: 2, MaxDelaySeconds: 5, Jitter: asl.JitterFull}, 1025, 0.6, 3 * time.Second},
+	} {
+		if got := asl.RetryDelay(tt.r, tt.attempt, tt.jitter); got != tt.want {
+			t.Errorf("%s: RetryDelay(%+v, %d, %v) = %v, want %v", tt.name, tt.r, tt.attempt, tt.jitter, got, tt.want)
+		}
+	}
+}
+
+// inferred, ASL-22
+// Over every accepted retrier and every attempt up to MaxAttempts' maximum,
+// the delay keeps what the 8.3 formula implies wherever the power lands: it
+// is within [0, one year], 0 for IntervalSeconds 0, no shorter than the
+// first delay (BackoffRate is at least 1) and no shorter than the attempt
+// before, and never past MaxDelaySeconds; with FULL jitter it is at most
+// the delay without, and 0 for a draw of 0.
+func TestRetryDelayOverAcceptedRetriers(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		r := acceptedRetrier(t)
+		r.Jitter = asl.JitterNone
+		k := rapid.IntRange(1, 99_999_999).Draw(t, "attempt")
+		got := asl.RetryDelay(r, k, 0)
+		first := min(time.Duration(r.IntervalSeconds)*time.Second, year)
+		if r.MaxDelaySeconds > 0 {
+			first = min(first, time.Duration(r.MaxDelaySeconds)*time.Second)
+		}
+		if got < first || got > year {
+			t.Fatalf("RetryDelay(%+v, %d) = %v, want within [%v, %v]", r, k, got, first, year)
+		}
+		if r.IntervalSeconds == 0 && got != 0 {
+			t.Fatalf("RetryDelay(%+v, %d) = %v, want 0s for IntervalSeconds 0", r, k, got)
+		}
+		if r.MaxDelaySeconds > 0 && got > time.Duration(r.MaxDelaySeconds)*time.Second {
+			t.Fatalf("RetryDelay(%+v, %d) = %v, want at most MaxDelaySeconds", r, k, got)
+		}
+		if k > 1 {
+			if before := asl.RetryDelay(r, k-1, 0); before > got {
+				t.Fatalf("RetryDelay(%+v, %d) = %v, shorter than attempt %d's %v", r, k, got, k-1, before)
+			}
+		}
+		full := r
+		full.Jitter = asl.JitterFull
+		j := rapid.Float64Range(0, math.Nextafter(1, 0)).Draw(t, "jitter")
+		if jittered := asl.RetryDelay(full, k, j); jittered < 0 || jittered > got {
+			t.Fatalf("RetryDelay(%+v, %d, %v) = %v, want within [0, %v]", full, k, j, jittered, got)
+		}
+		if zero := asl.RetryDelay(full, k, 0); zero != 0 {
+			t.Fatalf("RetryDelay(%+v, %d, 0) = %v, want 0s", full, k, zero)
+		}
+	})
+}
+
 // exactDelay is the documented formula in seconds:
 // IntervalSeconds * BackoffRate^(k-1), capped at MaxDelaySeconds when set
 // (stepfunctions-asl.md 8.3).
@@ -59,7 +139,7 @@ func exactDelay(r asl.Retrier, k int) float64 {
 func retrier(t *rapid.T, jitter asl.Jitter) asl.Retrier {
 	return asl.Retrier{
 		ErrorEquals:     []string{"States.ALL"},
-		IntervalSeconds: rapid.IntRange(1, 100).Draw(t, "interval"),
+		IntervalSeconds: rapid.IntRange(0, 100).Draw(t, "interval"),
 		MaxAttempts:     10,
 		BackoffRate:     1 + float64(rapid.IntRange(0, 12).Draw(t, "backoffQuarters"))/4,
 		MaxDelaySeconds: rapid.SampledFrom([]int{0, rapid.IntRange(1, 10_000).Draw(t, "maxDelay")}).Draw(t, "cap"),

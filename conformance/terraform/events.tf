@@ -13,6 +13,11 @@
 # pattern and description, the target's input path, the policy's principal,
 # and the permission's principal from an account to "*". Nothing touches the
 # default bus, which a write would store and the leftover check would list.
+#
+# The custom-bus rule also starts a Step Functions state machine as a role
+# EventBridge may assume (docs/research/stepfunctions-api.md 10.1): the empty
+# plans depend on the target reading back as sent, role_arn included. The
+# update step swaps the target's input path for a constant input.
 
 data "aws_iam_policy_document" "events_lambda_assume" {
   statement {
@@ -147,6 +152,76 @@ resource "aws_cloudwatch_event_target" "orders" {
   target_id      = "queue"
   arn            = aws_sqs_queue.events_orders.arn
   input_path     = local.updated ? "$.detail.order" : "$.detail"
+}
+
+# Fixture: the state machine the custom-bus rule starts, and its role.
+data "aws_iam_policy_document" "events_states_assume" {
+  statement {
+    effect  = "Allow"
+    actions = ["sts:AssumeRole"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["states.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "events_states" {
+  name               = "${var.name_prefix}-states"
+  assume_role_policy = data.aws_iam_policy_document.events_states_assume.json
+}
+
+resource "aws_sfn_state_machine" "events_orders" {
+  name     = "${var.name_prefix}-orders"
+  role_arn = aws_iam_role.events_states.arn
+  definition = jsonencode({
+    StartAt = "Done"
+    States  = { Done = { Type = "Pass", End = true } }
+  })
+}
+
+data "aws_iam_policy_document" "events_assume" {
+  statement {
+    effect  = "Allow"
+    actions = ["sts:AssumeRole"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["events.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "events_start" {
+  name               = "${var.name_prefix}-start"
+  assume_role_policy = data.aws_iam_policy_document.events_assume.json
+}
+
+data "aws_iam_policy_document" "events_start" {
+  statement {
+    effect    = "Allow"
+    actions   = ["states:StartExecution"]
+    resources = [aws_sfn_state_machine.events_orders.arn]
+  }
+}
+
+resource "aws_iam_role_policy" "events_start" {
+  name   = "start"
+  role   = aws_iam_role.events_start.id
+  policy = data.aws_iam_policy_document.events_start.json
+}
+
+resource "aws_cloudwatch_event_target" "orders_machine" {
+  event_bus_name = aws_cloudwatch_event_bus.orders.arn
+  rule           = aws_cloudwatch_event_rule.orders.name
+  target_id      = "machine"
+  arn            = aws_sfn_state_machine.events_orders.arn
+  role_arn       = aws_iam_role.events_start.arn
+  input_path     = local.updated ? null : "$.detail"
+  input          = local.updated ? jsonencode({ stage = "updated" }) : null
+
+  depends_on = [aws_iam_role_policy.events_start]
 }
 
 data "aws_iam_policy_document" "events_orders_bus" {

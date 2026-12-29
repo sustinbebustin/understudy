@@ -18,7 +18,9 @@
 #   (e) a user with no policy is refused by each service with its denial
 #       identity; STS's and S3's messages are compared exactly
 #       (iam-enforcement-surfaces.md 4.2, 4.3: aws-doc and aws-recorded), the
-#       others' codes are printed beside the switch that sets them (12.8);
+#       others' codes are printed beside the switch that sets them (12.8); a
+#       user allowed a call that passes a role, but not iam:PassRole, is
+#       refused the pass by EventBridge, SNS and S3 (10.4);
 #
 # then runs the Terraform suite and the examples as the root under
 # --iam-enforce enforce and checks that no resource-based policy, role trust
@@ -214,8 +216,6 @@ note "building understudy into $bin"
 note "building the go-sdk test binary into $gosdk_bin"
 (cd -- "$repo/conformance/go-sdk" && go test -c -o "$gosdk_bin" .)
 conformance_isolate_serve_env
-# The suites' own run.sh scripts serve with this file (ADR 0006 switches).
-printf '%s\n' '{"lambda": {"stateTransitions": "clock"}, "sqs": {"queueDeletedRecently": "enforce"}}' >"$work/understudy.json"
 
 # Groups: aws-cli one per tests/<stem>.sh, go-sdk one per <stem>_test.go
 # declaring a test the binary lists. group_arg holds the aws-cli stem or the
@@ -260,6 +260,21 @@ while IFS= read -r g; do
 	! grep -qE -- "$clock_pattern" "$repo/conformance/go-sdk/${g#go-sdk-}_test.go" || exclusive["$g"]=1
 done < <(printf '%s\n' "${!gosdk_tests[@]}" | sort)
 
+# go-sdk-scheduler advances the clock by up to a year, to the next autumn
+# change. The other groups leave rules, alarms and TTL tables behind whose
+# timers fire every minute, and an advance runs each fire, so this group
+# goes first, on a server that holds none of them.
+first=go-sdk-scheduler
+if [ -z "${group_arg[$first]-}" ]; then
+	note "no group is named $first; name the group with the longest clock advance in run.sh's 'first'"
+	exit 2
+fi
+rest=()
+for g in "${all_groups[@]}"; do
+	[ "$g" = "$first" ] || rest+=("$g")
+done
+all_groups=("$first" "${rest[@]}")
+
 groups=()
 for g in "${all_groups[@]}"; do
 	if [ -z "${IAM_LOOP_GROUPS+set}" ] || printf '%s\n' "$g" | grep -qE -- "$group_regex"; then
@@ -275,13 +290,16 @@ done
 
 # start_server MODE: serve on a fresh data directory with --iam-enforce MODE.
 # SNS delivers http subscriptions to loopback ports only, where the SNS HTTP
-# tests start their receivers, as the suites' own run.sh serve.
+# tests start their receivers, and sets the ADR 0006 switches, as the suites'
+# own run.sh serve.
 start_server() {
-	local mode=$1 log="$work/$1-understudy.log"
+	local mode=$1 log="$work/$1-understudy.log" config="$work/$1-understudy.json"
 	data="$work/$mode-data"
+	jq -n --arg journal "$work/$mode-journal.ndjson" \
+		'{lambda: {stateTransitions: "clock"}, sqs: {queueDeletedRecently: "enforce"}, journal: {file: $journal}}' >"$config"
 	note "starting understudy with --iam-enforce $mode on $endpoint"
 	(cd -- "$work" && exec env "${conformance_serve_env[@]}" "$bin" serve \
-		--listen "$listen" --persist "$data" --sigv4 parse --iam-enforce "$mode" --config "$work/understudy.json" \
+		--listen "$listen" --persist "$data" --sigv4 parse --iam-enforce "$mode" --config "$config" \
 		--sns-http-delivery-allow '127.0.0.1:*') >"$log" 2>&1 &
 	pid=$!
 	if ! "$bin" health --endpoint "$endpoint" --wait 60s >/dev/null 2>&1; then
@@ -333,6 +351,27 @@ policy_of() {
 		exit 1
 		;;
 	esac
+}
+
+# denials FILE: the text of every access-denied advisory the server has
+# recorded so far, read from its journal file FILE: the journal in memory
+# drops its oldest events once it is full, and a dropped denial would pass
+# unseen. The file is written in the background, so the newest event is
+# waited for.
+denials() {
+	local file=$1 newest written=0
+	newest="$(admin_get 'journal/events?tail=1' | jq '.events[-1].id // 0')"
+	for _ in $(seq 1 120); do
+		written="$(tail -n 2 -- "$file" | jq -Rn '[inputs | fromjson? | .id] | max // 0')"
+		[ "$written" -lt "$newest" ] || break
+		sleep 0.5
+	done
+	if [ "$written" -lt "$newest" ]; then
+		note "$file ends at event $written after 60s, and the journal is at $newest; is the disk full?"
+		return 1
+	fi
+	{ grep -F '"access-denied"' -- "$file" || true; } |
+		jq -r 'select(.kind == "advisory" and .detail.advisory == "access-denied") | .detail.text'
 }
 
 # evaluate BODY_FILE: POST /iam/evaluate with the JSON body in BODY_FILE. A
@@ -573,6 +612,7 @@ for g in "${groups[@]}"; do
 		[ -z "$role" ] || owner["role/${role##*/}"]="$g"
 	done <"$work/$g/roles.txt"
 done
+denials "$work/enforce-journal.ndjson" >"$work/denials.txt"
 denial_re='for ([^ ]+) calling ([^ ]+) on (.+)$'
 while IFS= read -r text; do
 	[ -n "$text" ] || continue
@@ -593,7 +633,7 @@ while IFS= read -r text; do
 	else
 		global_fail unattributed-denials "$text"
 	fi
-done < <(admin_get "journal/events?kind=advisory&limit=100000" | jq -r '.events[].detail | select(.advisory == "access-denied") | .text')
+done <"$work/denials.txt"
 
 # check_denials GROUP: fail GROUP's (b) on each of its denials that matches
 # no expected row of GROUP, and on each expected row of GROUP that matches
@@ -669,15 +709,16 @@ root_aws s3api create-bucket --bucket "$probe_bucket" >/dev/null
 root_aws iam create-role --role-name iam-loop-probe-target \
 	--assume-role-policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}' >/dev/null
 
-# probe LABEL CODE MESSAGE SWITCH ARGS...: the call ARGS as the probe user
-# must fail with error code CODE (a regex), and with MESSAGE exactly when
-# MESSAGE is not empty; SWITCH names what sets the identity when no source
-# records it.
+# probe LABEL CODE MESSAGE SWITCH ARGS...: the call ARGS signed with
+# $probe_key, the key of $probe_who, must fail with error code CODE (a
+# regex), and with MESSAGE exactly when MESSAGE is not empty; SWITCH names
+# what sets the identity when no source records it.
+probe_who="a user with no policy"
 probe() {
 	local label=$1 code=$2 message=$3 switch=$4 out line got_code got_message
 	shift 4
 	if out="$(as_aws "$probe_key" "$@" 2>&1)"; then
-		global_fail probes "(e) $label: the call succeeded as a user with no policy"
+		global_fail probes "(e) $label: the call succeeded as $probe_who"
 		return
 	fi
 	line="$(grep -m1 'An error occurred' <<<"$out" || true)"
@@ -713,6 +754,38 @@ probe sesv2 AccessDeniedException "" ses.denial.identity sesv2 get-account
 if [ "$conformance_ddb" = on ]; then
 	probe dynamodb AccessDeniedException "" dynamodb.denial.type dynamodb list-tables
 fi
+
+# (e) the calls that pass a role, as a user allowed each call and not
+# iam:PassRole. AWS documents that they need it and records no refusal
+# (iam-enforcement-surfaces.md 10.2, 10.4): the code is the service's own
+# denial and the message IAM's for its action, as the passrole switches
+# state (12.8). The same call without a role is served.
+probe_key="$(mint_user iam-loop-probe-passer)"
+probe_who="a user allowed the call and not iam:PassRole"
+root_aws iam put-user-policy --user-name iam-loop-probe-passer --policy-name calls --policy-document \
+	'{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["events:PutRule","events:PutTargets","sns:CreateTopic","sns:SetTopicAttributes","sns:Subscribe","sns:SetSubscriptionAttributes","s3:PutReplicationConfiguration"],"Resource":"*"}]}'
+pass_role="arn:aws:iam::$account:role/iam-loop-probe-target"
+pass_denied="User: arn:aws:iam::$account:user/iam-loop-probe-passer is not authorized to perform: iam:PassRole on resource: $pass_role because no identity-based policy allows the iam:PassRole action"
+pass_pattern='{"source":["iam-loop.probe"]}'
+pass_topic="arn:aws:sns:us-east-1:$account:iam-loop-probe"
+as_aws "$probe_key" events put-rule --name iam-loop-probe --event-pattern "$pass_pattern" >/dev/null 2>&1 ||
+	global_fail probes "(e) events-pass-rule: PutRule without a RoleArn was refused $probe_who"
+as_aws "$probe_key" sns create-topic --name iam-loop-probe >/dev/null 2>&1 ||
+	global_fail probes "(e) sns-pass-topic: CreateTopic without a role was refused $probe_who"
+probe events-pass-rule AccessDeniedException "$pass_denied" events.passrole.denied \
+	events put-rule --name iam-loop-probe --event-pattern "$pass_pattern" --role-arn "$pass_role"
+probe events-pass-targets AccessDeniedException "$pass_denied" events.passrole.denied \
+	events put-targets --rule iam-loop-probe --targets "Id=bus,Arn=arn:aws:events:us-east-1:$account:event-bus/default,RoleArn=$pass_role"
+probe sns-pass-topic AuthorizationError "$pass_denied" sns.passrole.denied \
+	sns create-topic --name iam-loop-probe-feedback --attributes "SQSSuccessFeedbackRoleArn=$pass_role"
+probe sns-pass-topic-attribute AuthorizationError "$pass_denied" sns.passrole.denied \
+	sns set-topic-attributes --topic-arn "$pass_topic" --attribute-name SQSFailureFeedbackRoleArn --attribute-value "$pass_role"
+probe sns-pass-subscribe AuthorizationError "$pass_denied" sns.passrole.denied \
+	sns subscribe --topic-arn "$pass_topic" --protocol firehose \
+	--notification-endpoint "arn:aws:firehose:us-east-1:$account:deliverystream/iam-loop-probe" --attributes "SubscriptionRoleArn=$pass_role"
+probe s3-pass-replication AccessDenied "$pass_denied" s3.passrole.denied \
+	s3api put-bucket-replication --bucket "$probe_bucket" --replication-configuration \
+	"{\"Role\":\"$pass_role\",\"Rules\":[{\"ID\":\"r\",\"Status\":\"Enabled\",\"Priority\":1,\"Filter\":{},\"DeleteMarkerReplication\":{\"Status\":\"Disabled\"},\"Destination\":{\"Bucket\":\"arn:aws:s3:::$probe_bucket\"}}]}"
 stop_server
 
 # 6: the root-run suites under enforce deny nothing a resource-based policy,

@@ -3,15 +3,17 @@ package blob
 import (
 	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"testing"
 	"time"
 )
 
 // The snapshot cut pins blobs under Gate.Exclusive and handlers retain them
-// under cell locks, so neither may wait on a directory sync. Sync completing
-// while the store's mutex is held shows it never takes that mutex, so Pin and
-// Retain, which take only the mutex, never wait for it.
+// under cell locks, so neither may wait on the disk. Sync completing while the
+// store's mutex is held shows that it flushes blobs and syncs the directory
+// without that mutex, so Pin and Retain, which take only the mutex, never wait
+// for either.
 func TestSyncRunsWithoutTheStoreMutex(t *testing.T) {
 	t.Parallel()
 	root, err := os.OpenRoot(t.TempDir())
@@ -19,7 +21,7 @@ func TestSyncRunsWithoutTheStoreMutex(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	s, err := NewDisk(root)
+	s, err := NewDisk(root, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

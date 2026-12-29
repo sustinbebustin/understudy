@@ -159,15 +159,26 @@ func (l *Launcher) Start(ctx context.Context, spec Spec, slot Slot) (Container, 
 	return l.launch(ctx, name, spec, slot, labels, tarCopy{})
 }
 
+// Kill ends the container's processes with SIGKILL and keeps the container,
+// whose output can be read to its end until Remove; function runtimes as
+// PID 1 ignore SIGTERM (containers.md finding 7), so there is no grace
+// period. The container is untracked first, so understudy's own kill is
+// never reported as an exit. Killing a stopped or removed container is not
+// an error.
+func (l *Launcher) Kill(ctx context.Context, id string) error {
+	l.untrack(id)
+	err := l.client.ContainerKill(ctx, id, "KILL")
+	if err == nil || docker.IsNotFound(err) || docker.IsConflict(err) {
+		return nil
+	}
+	return err
+}
+
 // Remove deletes the container and its anonymous volumes, killing it if it
-// runs; function runtimes as PID 1 ignore SIGTERM (containers.md finding
-// 7), so there is no grace period. The container is untracked first, so
-// understudy's own kill is never reported as an exit. Removing a removed
-// container is not an error.
+// still runs, untracked first as in Kill. Removing a removed container is
+// not an error.
 func (l *Launcher) Remove(ctx context.Context, id string) error {
-	l.mu.Lock()
-	delete(l.live, id)
-	l.mu.Unlock()
+	l.untrack(id)
 	err := l.client.ContainerRemove(ctx, id, docker.RemoveOptions{Force: true, Volumes: true})
 	if err == nil || docker.IsNotFound(err) {
 		return nil
@@ -190,6 +201,13 @@ func (l *Launcher) MemoryUsed(ctx context.Context, id string) (uint64, error) {
 // caller must hold the owner's data-directory lock.
 func (l *Launcher) Sweep(ctx context.Context) (docker.Swept, error) {
 	return l.client.Sweep(ctx, l.ownership)
+}
+
+// untrack makes the exit watch ignore the container, which understudy ends.
+func (l *Launcher) untrack(id string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.live, id)
 }
 
 // launch creates and starts one container with code delivered by d,

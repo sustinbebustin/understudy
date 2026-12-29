@@ -29,6 +29,8 @@
 //     drawn by rejection sampling so every character is equally likely; an
 //     integration id is as long as a route id. The apigw-requestid is
 //     derived from the call's request id rather than drawn, so the header
-//     and the Lambda event carry one value.
+//     and the Lambda event carry one value. The X-Amzn-Trace-Id API
+//     Gateway adds to a request is derived from the same id and the
+//     request time, so it shifts no stream either.
 //   - SecretAccessKey and SessionToken redact themselves in log/slog output.
 package ids

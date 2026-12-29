@@ -1,0 +1,27 @@
+{
+  "golden": 29,
+  "source": "localstack@8b9a79f tests/aws/services/stepfunctions/v2/scenarios/test_base_scenarios.snapshot.json:L12848",
+  "test": "test_map_state_legacy_config_inline_item_selector (get_execution_history)",
+  "validated": "2024-02-08",
+  "definitionSource": "localstack@8b9a79f tests/aws/services/stepfunctions/templates/scenarios/statemachines/map_state_legacy_config_inline_item_selector.json5",
+  "definition": {"StartAt": "MapState", "States": {"MapState": {"Type": "Map", "MaxConcurrency": 1, "ItemSelector": {"constantValue": "constant", "mapValue.$": "$$.Map.Item.Value", "fromInput.$": "$"}, "Iterator": {"StartAt": "IteratorInner", "States": {"IteratorInner": {"Type": "Pass", "End": true}}, "ProcessorConfig": {"Mode": "INLINE"}}, "Next": "Finish"}, "Finish": {"Type": "Succeed"}}},
+  "input": ["Hello", "World"],
+  "history": [
+    {"executionStartedEventDetails": {"input": "[\"Hello\", \"World\"]", "inputDetails": {"truncated": false}, "roleArn": "snf_role_arn"}, "id": 1, "previousEventId": 0, "timestamp": "timestamp", "type": "ExecutionStarted"},
+    {"id": 2, "previousEventId": 0, "stateEnteredEventDetails": {"input": "[\"Hello\", \"World\"]", "inputDetails": {"truncated": false}, "name": "MapState"}, "timestamp": "timestamp", "type": "MapStateEntered"},
+    {"id": 3, "mapStateStartedEventDetails": {"length": 2}, "previousEventId": 2, "timestamp": "timestamp", "type": "MapStateStarted"},
+    {"id": 4, "mapIterationStartedEventDetails": {"index": 0, "name": "MapState"}, "previousEventId": 3, "timestamp": "timestamp", "type": "MapIterationStarted"},
+    {"id": 5, "previousEventId": 4, "stateEnteredEventDetails": {"input": {"constantValue": "constant", "mapValue": "Hello", "fromInput": ["Hello", "World"]}, "inputDetails": {"truncated": false}, "name": "IteratorInner"}, "timestamp": "timestamp", "type": "PassStateEntered"},
+    {"id": 6, "previousEventId": 5, "stateExitedEventDetails": {"name": "IteratorInner", "output": {"constantValue": "constant", "mapValue": "Hello", "fromInput": ["Hello", "World"]}, "outputDetails": {"truncated": false}}, "timestamp": "timestamp", "type": "PassStateExited"},
+    {"id": 7, "mapIterationSucceededEventDetails": {"index": 0, "name": "MapState"}, "previousEventId": 6, "timestamp": "timestamp", "type": "MapIterationSucceeded"},
+    {"id": 8, "mapIterationStartedEventDetails": {"index": 1, "name": "MapState"}, "previousEventId": 6, "timestamp": "timestamp", "type": "MapIterationStarted"},
+    {"id": 9, "previousEventId": 8, "stateEnteredEventDetails": {"input": {"constantValue": "constant", "mapValue": "World", "fromInput": ["Hello", "World"]}, "inputDetails": {"truncated": false}, "name": "IteratorInner"}, "timestamp": "timestamp", "type": "PassStateEntered"},
+    {"id": 10, "previousEventId": 9, "stateExitedEventDetails": {"name": "IteratorInner", "output": {"constantValue": "constant", "mapValue": "World", "fromInput": ["Hello", "World"]}, "outputDetails": {"truncated": false}}, "timestamp": "timestamp", "type": "PassStateExited"},
+    {"id": 11, "mapIterationSucceededEventDetails": {"index": 1, "name": "MapState"}, "previousEventId": 10, "timestamp": "timestamp", "type": "MapIterationSucceeded"},
+    {"id": 12, "previousEventId": 11, "timestamp": "timestamp", "type": "MapStateSucceeded"},
+    {"id": 13, "previousEventId": 11, "stateExitedEventDetails": {"name": "MapState", "output": "[{\"constantValue\":\"constant\",\"mapValue\":\"Hello\",\"fromInput\":[\"Hello\",\"World\"]},{\"constantValue\":\"constant\",\"mapValue\":\"World\",\"fromInput\":[\"Hello\",\"World\"]}]", "outputDetails": {"truncated": false}}, "timestamp": "timestamp", "type": "MapStateExited"},
+    {"id": 14, "previousEventId": 13, "stateEnteredEventDetails": {"input": "[{\"constantValue\":\"constant\",\"mapValue\":\"Hello\",\"fromInput\":[\"Hello\",\"World\"]},{\"constantValue\":\"constant\",\"mapValue\":\"World\",\"fromInput\":[\"Hello\",\"World\"]}]", "inputDetails": {"truncated": false}, "name": "Finish"}, "timestamp": "timestamp", "type": "SucceedStateEntered"},
+    {"id": 15, "previousEventId": 14, "stateExitedEventDetails": {"name": "Finish", "output": "[{\"constantValue\":\"constant\",\"mapValue\":\"Hello\",\"fromInput\":[\"Hello\",\"World\"]},{\"constantValue\":\"constant\",\"mapValue\":\"World\",\"fromInput\":[\"Hello\",\"World\"]}]", "outputDetails": {"truncated": false}}, "timestamp": "timestamp", "type": "SucceedStateExited"},
+    {"executionSucceededEventDetails": {"output": "[{\"constantValue\":\"constant\",\"mapValue\":\"Hello\",\"fromInput\":[\"Hello\",\"World\"]},{\"constantValue\":\"constant\",\"mapValue\":\"World\",\"fromInput\":[\"Hello\",\"World\"]}]", "outputDetails": {"truncated": false}}, "id": 16, "previousEventId": 15, "timestamp": "timestamp", "type": "ExecutionSucceeded"}
+  ]
+}

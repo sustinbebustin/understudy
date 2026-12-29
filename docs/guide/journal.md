@@ -79,17 +79,55 @@ understudy journal trace 36
   40     2027-01-01T00:00:58.283267095Z  delivery       000000000000/us-east-1 sns-to-sqs orders -> orders-worker attempt 1 delivered
 ```
 
-A Lambda invocation's tree holds the calls the function made:
+A Lambda invocation's tree holds the calls the function made, and the `iam.ResolveRole` with which Lambda read the execution role before it started an environment, so a warm invocation has none:
 
 ```text
-57     2027-01-01T00:01:50.906421813Z  api-call       000000000000/us-east-1 lambda.Invoke ok
-  58     2027-01-01T00:01:51.323086988Z  api-call       000000000000/us-east-1 sqs.GetQueueUrl ok
-  59     2027-01-01T00:01:51.324639693Z  api-call       000000000000/us-east-1 sqs.SendMessage ok
-  60     2027-01-01T00:01:50.906421813Z  invocation     000000000000/us-east-1 hello ok cold 191.27588ms
-  61     2027-01-01T00:01:50.906421813Z  api-call       000000000000/us-east-1 logs.CreateLogGroup ok
+5      2027-01-01T00:00:05.428108971Z  api-call       000000000000/us-east-1 lambda.Invoke ok
+  6      2027-01-01T00:00:05.428108971Z  api-call       000000000000/us-east-1 iam.ResolveRole ok
+  7      2027-01-01T00:00:07.384007562Z  api-call       000000000000/us-east-1 sqs.GetQueueUrl ok
+  8      2027-01-01T00:00:07.387137248Z  api-call       000000000000/us-east-1 sqs.SendMessage ok
+  9      2027-01-01T00:00:07.399522463Z  api-call       000000000000/us-east-1 sts.GetCallerIdentity ok
+  10     2027-01-01T00:00:05.428108971Z  invocation     000000000000/us-east-1 hello ok cold 1.122116063s
+  11     2027-01-01T00:00:05.428108971Z  api-call       000000000000/us-east-1 logs.CreateLogGroup ok
 ```
 
-`trace --canonical` prints the tree with ids, times and request ids normalized away, so two runs of the same workload print the same thing and a test can assert on it.
+The tree of an asynchronous invocation is the same, under the `lambda.Invoke` that queued it, except for Lambda's log writes: they are under the `lambda.async` timer that ran the attempt.
+
+A function whose role was never created runs too, by default, and the read then shows in `understudy journal --errors`, once for each environment started ([Calls from inside a function](lambda.md#calls-from-inside-a-function)):
+
+```text
+26     2026-12-26T22:36:37.955221080Z  api-call       000000000000/us-east-1 iam.ResolveRole failed NoSuchEntityException 404 request-id 0d705eaf-9fa2-44cf-a346-4d6a05e9e789
+```
+
+## Comparing two runs
+
+`trace --canonical` prints the tree in a form a test can assert on: positions in place of event ids, siblings in a fixed order, and no wall times, durations or request ids of calls. Where an error message quotes the request id of another service's refusal, it prints `<request-id>`.
+
+```sh
+understudy journal trace 36 --canonical
+understudy journal trace 36 --canonical --output json
+```
+
+For two runs to print the same tree, as text and as JSON:
+
+- Start both servers with the same `--seed`, a frozen clock and the same address ([Configuration](configuration.md#common-setups)).
+- Send the same calls in the same order, and run `understudy settle` after each call that starts deliveries, before the next one.
+
+Without them the tree can differ, because it keeps each call's input and the emulator time of each event:
+
+- Without a seed, the ids inside the inputs differ, such as the event id in a message EventBridge sent; on a running clock, the times do.
+- Without settling, a call races the deliveries still running for the next id, so its own can differ, and so can what is made from it: a message id, the suffix of a new secret's ARN, or the `x-amz-request-id` an S3 notification repeats in its body.
+- Those values also decide the order of siblings of the same kind, operation and resource, so two sends to one queue, one failed and one not, can then swap places in the text form too.
+
+Even with them, some values can differ:
+
+- What the client makes up: the token an SDK sends when you pass none, such as the `ClientRequestToken` of `CreateSecret`, and the AWS CLI's user agent, which names the CLI session.
+- The `Signature` and `SigningCertURL` of an SNS notification, which show in the JSON form when a subscription does not use raw message delivery: the signing key is never seeded.
+- The id of a fault rule added without `--id`.
+- The timer id in the tree of a `lambda.async` timer, when a delivery queued the invocation: it holds the request id of the delivery's `Invoke`.
+- Ids drawn by work whose order follows wall time: Lambda functions running at the same time, and deliveries a latency rule holds.
+
+This is what is known to differ, not a promise about everything else.
 
 ## Following
 
@@ -110,9 +148,9 @@ curl -s 'http://127.0.0.1:4566/_understudy/v1/journal/events?kind=delivery&limit
 |---|---|
 | `/journal/events` | The events matching the CLI's filters, given as query parameters, paged with a cursor. With `tail=N`, the newest N matches in one page, oldest first |
 | `/journal/stream` | NDJSON as events are recorded, resumable with `?after=<event id>` |
-| `/journal/traces/<id>` | A causal tree |
+| `/journal/traces/<id>` | A causal tree, or with `?canonical=1` the form [two runs agree on](#comparing-two-runs) |
 
-Go tests use `admin.Client.JournalEvents`, `JournalTail`, `JournalStream` and `Trace`.
+Go tests use `admin.Client.JournalEvents`, `JournalTail`, `JournalStream`, `Trace` and `CanonicalTrace`.
 
 ```sh
 understudy reset --service sqs

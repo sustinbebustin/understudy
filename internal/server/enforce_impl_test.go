@@ -194,6 +194,7 @@ func TestTheServerReportsTheEnforcementSwitches(t *testing.T) {
 		"iam.denial.grammar", "iam.denial.identity", "iam.enforce.order", "iam.enforce.missing-resource", "iam.condition.bool-variables",
 		"sts.denial.reason", "sqs.denial.json-identity", "sqs.denial.query-text", "sns.denial.text", "s3.denial.text",
 		"s3.root.bucket-policy-lockout", "lambda.denial.body", "dynamodb.denial.type", "kms.denial.status", "kms.key-policy.role-boundary",
+		"kms.key-policy.wildcard-boundary", "dynamodb.authorize.index-resource",
 		"secretsmanager.denial.status", "logs.denial.status", "events.denial.status", "cloudwatch.denial.identity",
 	} {
 		if v := wiredSwitch(t, c, name); v == "" {

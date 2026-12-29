@@ -26,14 +26,16 @@ import (
 )
 
 const (
-	testLabel   = "understudy.dev/test=1"
-	maxImage    = 60 << 20
-	socketPath  = "/var/run/docker.sock"
-	readyWait   = 30 * time.Second
-	attemptWait = 2 * time.Second
-	pollEvery   = 100 * time.Millisecond
-	healthPath  = "/_understudy/v1/health"
-	imageUser   = 65532
+	testLabel = "understudy.dev/test=1"
+	// sessionLabel marks the containers one understudy under test creates.
+	sessionLabel = "com.example/session"
+	maxImage     = 60 << 20
+	socketPath   = "/var/run/docker.sock"
+	readyWait    = 30 * time.Second
+	attemptWait  = 2 * time.Second
+	pollEvery    = 100 * time.Millisecond
+	healthPath   = "/_understudy/v1/health"
+	imageUser    = 65532
 )
 
 // imageConfig is the part of `docker image inspect` the image contract names.
@@ -418,10 +420,21 @@ func TestImage(t *testing.T) {
 
 	t.Run("reaches Docker through a mounted socket", func(t *testing.T) {
 		group := socketGroup(t)
-		name, endpoint := runContainer(t, tag, "--volume", socketPath+":"+socketPath, "--group-add", group)
+		// serve starts DynamoDB Local on this daemon in the background. Its
+		// label tells that container from every other run's.
+		session := uniqueName()
+		name, endpoint := runContainer(t, tag, "--volume", socketPath+":"+socketPath, "--group-add", group,
+			"--env", fmt.Sprintf("UNDERSTUDY_DOCKER_LABELS={%q: %q}", sessionLabel, session))
 		h := awaitHealth(t, name, endpoint)
 		if h.Docker.Status != admin.Enabled {
 			t.Errorf("docker = %+v with %s mounted, want enabled", h.Docker, socketPath)
+		}
+		// A stop, not the cleanup's kill: only a clean shutdown removes the
+		// container serve is creating by now.
+		docker(t, "stop", "-t", "30", name)
+		if left := docker(t, "ps", "--all", "--quiet", "--filter", "label="+sessionLabel+"="+session); left != "" {
+			t.Errorf("containers understudy created outlived docker stop: %s", left)
+			docker(t, append([]string{"rm", "--force", "--volumes"}, strings.Fields(left)...)...)
 		}
 	})
 }

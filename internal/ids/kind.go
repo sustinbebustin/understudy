@@ -52,7 +52,8 @@ const (
 	// (dynamodb-streams.md 11.1).
 	KindStreamIteratorKey
 	// KindSFNExecutionName names a Step Functions execution started without
-	// a name: a v4 UUID (stepfunctions-api.md 6.1).
+	// a name: a v4 UUID (stepfunctions-api.md 6.1). An execution an
+	// EventBridge rule starts is named <event id>_<one of these> (10.1).
 	KindSFNExecutionName
 	// KindSFNRevisionID is the revisionId an effective UpdateStateMachine
 	// mints: a v4 UUID (stepfunctions-api.md 5.3).
@@ -89,6 +90,9 @@ const (
 	// KindFlexOffset draws a Scheduler flexible-window offset when a fire is
 	// armed (scheduler.md 14.3.7), apart from delivery jitter (KindJitter).
 	KindFlexOffset
+	// KindLifecycleRuleID is the ID S3 gives a lifecycle rule sent without
+	// one, whose form is inferred (s3.md 4.2.8).
+	KindLifecycleRuleID
 
 	// endKind follows the last kind and is no kind: kindCount counts up to
 	// it, so a new kind is one line above it plus its String case.
@@ -182,6 +186,8 @@ func (k Kind) String() string {
 		return "scheduler-role-session"
 	case KindFlexOffset:
 		return "scheduler-flex-offset"
+	case KindLifecycleRuleID:
+		return "s3-lifecycle-rule-id"
 	}
 	return fmt.Sprintf("kind(%d)", uint8(k))
 }

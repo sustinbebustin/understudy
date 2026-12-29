@@ -18,6 +18,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/registry"
+	"github.com/sustinbebustin/understudy/internal/serviceevent"
 	"github.com/sustinbebustin/understudy/internal/store"
 )
 
@@ -34,6 +35,9 @@ type Service struct {
 	codec   store.Codec
 	index   *store.Partitioned[indexKey, Index]
 	buckets *store.Partitioned[string, BucketCell]
+	// events sends the object events of buckets with EventBridge enabled
+	// to the default bus, in commit order (busEvent).
+	events *serviceevent.Queue
 }
 
 // The service is the snapshot and reset view of its state.
@@ -57,6 +61,7 @@ func New(d kernel.ServiceDeps, o Options) *Service {
 		index:   store.NewPartitioned(d.Kernel.Gate(), codec, newIndex),
 		buckets: store.NewPartitioned(d.Kernel.Gate(), codec, newBucketCell),
 	}
+	s.events = serviceevent.New(d.Kernel, s.lostEvent)
 	b := s3api.NewBinder(d.Binder)
 	s.bindBuckets(b)
 	s.bindSubresources(b)
@@ -211,11 +216,29 @@ func declareAccess(b *kernel.Binder) {
 	// s3:GetObjectAcl.
 	kernel.Declare(b, s3api.OpListObjects, kernel.WithoutSecondaryActions())
 	kernel.Declare(b, s3api.OpListObjectsV2, kernel.WithoutSecondaryActions())
-	// PutBucketReplication passes the replication role, on which the access
-	// record keeps iam:PassRole (PutBucketReplication, Permissions).
-	kernel.Declare(b, s3api.OpPutBucketReplication, kernel.WithResources(func(_ *kernel.Call, in *s3api.PutBucketReplicationInput) []aws.ARN {
-		return passedRole(in.ReplicationConfiguration.Role)
-	}))
+	// PutBucketReplication passes the replication role: step 8 asks the
+	// caller's iam:PassRole on it with iam:PassedToService
+	// s3.amazonaws.com, the value the Service Authorization Reference
+	// fixes, and the access record keeps the same (PutBucketReplication,
+	// Permissions; iam-enforcement-surfaces.md 10.2). What AWS answers a
+	// caller who may not pass the role is unrecorded: passRoleDenied states
+	// what understudy answers.
+	kernel.Declare(b, s3api.OpPutBucketReplication,
+		kernel.WithPassedRoles(s3Principal, func(_ *kernel.Call, in *s3api.PutBucketReplicationInput) []aws.ARN {
+			return passedRole(in.ReplicationConfiguration.Role)
+		}))
+}
+
+// passRoleDenied is what PutBucketReplication answers a caller who may not
+// pass the replication role: S3's own denial, AccessDenied at 403, with
+// IAM's text for iam:PassRole on the role, the resource unquoted, as S3
+// relays KMS's text for a refused key (iam-enforcement-surfaces.md 3.2,
+// IAM-ENF-28), after a missing bucket's NoSuchBucket and before the
+// configuration is checked. AWS documents only that the action is required
+// (10.2, 10.4); the text follows Lambda's recorded refusal (IAM-ENF-26).
+func passRoleDenied() fidelity.Entry {
+	return authz.EnforcementSwitch("s3.passrole.denied", "AccessDenied 403 with IAM's text, the resource unquoted, after NoSuchBucket",
+		evidence.Inferred, "10.4", "IAM-ENF-45", []string{"s3.PutBucketReplication"})
 }
 
 // passedRole is the IAM role a configuration passes; nothing when the
@@ -419,16 +442,19 @@ func (s *Service) Switches() []fidelity.Entry {
 		publicACLAtCreate().Entry(),
 		tagLimits().Entry(),
 		lifecycleRuleLimits().Entry(),
+		lifecycleRuleWithoutID().Entry(),
+		lifecycleGeneratedRuleID().Entry(),
 	}, ssecSwitches(), objectLockSwitches(), []fidelity.Entry{
 		authz.RecordedSwitch("s3.denial.text", "the S3 variant of 4.2: a quoted resource on every denial of one, \", with policy ARN:\", Access Denied outside the owner's account",
 			"4.2", "IAM-ENF-12", authz.SessionUnreplayed, s.k.Bindings().AuthorizedOps(s3api.Service())),
+		passRoleDenied(),
 		notificationDeliveryDenied(),
 		authz.AccountIDPrincipalSwitch("s3", "IAM-EVAL-25", []string{"s3.PutBucketPolicy"}),
 		authz.RecordedResolveFirstSwitch("s3.enforce.missing-resource",
 			"ListObjectsV2 on a missing bucket answered NoSuchBucket, and GetObject on a missing key the s3:ListBucket denial",
 			"every other bucket operation on a missing bucket, HeadObject and GetObjectAttributes on a missing key, and NoSuchKey to a caller allowed s3:ListBucket but denied s3:GetObject",
 			s.k.Bindings().ResolvedFirstOps(s3api.Service())),
-	}, sseFromDefaultSwitches(), authz.SwitchesOf("s3", []string{"s3.GetBucketPolicy", "s3.PutBucketPolicy", "s3.DeleteBucketPolicy"}))
+	}, sseFromDefaultSwitches(), authz.SwitchesOf("s3", []string{"s3.GetBucketPolicy", "s3.PutBucketPolicy", "s3.DeleteBucketPolicy"}), eventBridgeSwitches())
 }
 
 // notificationDeliveryDenied is what becomes of a notification whose
@@ -630,3 +656,47 @@ func lifecycleRuleLimits() fidelity.Switch[string] {
 		},
 	}
 }
+
+// lifecycleRuleWithoutID is a lifecycle rule sent with no ID element:
+// accepted, since AWS documents the ID as optional and its SDKs say S3
+// generates the missing one (s3.md 4.2.8). No recording puts such a rule
+// with a Filter or Prefix. An empty <ID></ID> is refused with MalformedXML,
+// as it was before the absent ID was accepted, and what AWS answers to it
+// is unrecorded too (checkLifecycleRule). S3-07 in the recording queue
+// would settle both (s3.md 15.6).
+func lifecycleRuleWithoutID() fidelity.Switch[string] {
+	return fidelity.Switch[string]{
+		Name:    "s3.lifecycle.rule-without-id",
+		Value:   "accepted",
+		Label:   evidence.AWSDoc,
+		Ref:     "https://docs.aws.amazon.com/AmazonS3/latest/API/API_LifecycleRule.html",
+		Record:  lifecycleRuleIDRecord,
+		Ops:     []string{"s3.PutBucketLifecycleConfiguration"},
+		Settles: fidelity.NoScenario{Reason: lifecycleRuleIDUnrecorded},
+	}
+}
+
+// lifecycleGeneratedRuleID is the form of the ID a rule sent without one
+// is stored under (withRuleIDs): the base64 of a UUID's text, the form of
+// the Id S3 generated for a notification configuration
+// (testdata/parity/s3/IAM-ENF/21-config.json). For a lifecycle rule no
+// recording shows it; S3-07 would (s3.md 4.2.8, 15.6).
+func lifecycleGeneratedRuleID() fidelity.Switch[string] {
+	return fidelity.Switch[string]{
+		Name:    "s3.lifecycle.generated-rule-id",
+		Value:   "base64-uuid",
+		Label:   evidence.Inferred,
+		Ref:     "docs/research/s3.md#428-lifecycle-the-55-second-wait",
+		Record:  lifecycleRuleIDRecord,
+		Ops:     []string{"s3.PutBucketLifecycleConfiguration"},
+		Settles: fidelity.NoScenario{Reason: lifecycleRuleIDUnrecorded},
+	}
+}
+
+// The recording-queue item that puts lifecycle rules without an ID and with
+// an empty one and reads them back, and why no scenario settles the two
+// switches it would.
+const (
+	lifecycleRuleIDRecord     = "S3-07"
+	lifecycleRuleIDUnrecorded = "unrecorded: " + lifecycleRuleIDRecord + " waits in the recording queue (s3.md 15)"
+)

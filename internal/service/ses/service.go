@@ -2,6 +2,7 @@ package ses
 
 import (
 	"log/slog"
+	"slices"
 	"sync/atomic"
 
 	"github.com/sustinbebustin/understudy/internal/api/sesapi"
@@ -94,24 +95,37 @@ func (*Service) Name() ref.ServiceID { return "ses" }
 // SchemaVersion returns the version of the "ses" section.
 func (*Service) SchemaVersion() int { return stateVersion }
 
+// OldestSchemaVersion returns the oldest version Import reads
+// (snapshot.OlderReader).
+func (*Service) OldestSchemaVersion() int { return oldestStateVersion }
+
 // Export serializes every non-empty account and Region to one section.
 func (s *Service) Export() ([]store.Section, error) {
 	return s.cells.Export(store.ScopeKeys(), stateVersion)
 }
 
-// Import loads sections written by Export of this schema version. Records
-// made after it number past the loaded ones, so they still read after
-// them.
+// Import loads sections written by Export of this schema version, or of a
+// version from oldestStateVersion on, which it first rewrites as this one
+// (numberSection). Records made after it number past the loaded ones, so
+// they still read after them.
 func (s *Service) Import(ss []store.Section) error {
+	ss = slices.Clone(ss)
+	for i := range ss {
+		if v := ss[i].Version; v < oldestStateVersion || v >= stateVersion {
+			continue
+		}
+		data, err := numberSection(ss[i].Path, ss[i].Data)
+		if err != nil {
+			return err
+		}
+		ss[i].Data, ss[i].Version = data, stateVersion
+	}
 	if err := s.cells.Import(store.ScopeKeys(), stateVersion, ss); err != nil {
 		return err
 	}
-	for _, scope := range s.Scopes() {
-		if cell, ok := s.cells.Lookup(scope); ok {
-			loaded := store.Read(cell, func(st *state) uint64 { return st.maxSeq() })
-			for cur := s.seq.Load(); loaded > cur && !s.seq.CompareAndSwap(cur, loaded); cur = s.seq.Load() {
-			}
-		}
+	var loaded uint64
+	s.cells.Each(func(_ aws.Scope, st *state) { loaded = max(loaded, st.maxSeq()) })
+	for cur := s.seq.Load(); loaded > cur && !s.seq.CompareAndSwap(cur, loaded); cur = s.seq.Load() {
 	}
 	return nil
 }
@@ -153,8 +167,9 @@ func (s *Service) Resources(scope aws.Scope) []kernel.Resource {
 func (s *Service) Scopes() []aws.Scope { return s.cells.Keys(store.ScopeKeys()) }
 
 // Switches lists the SES switches whose behavior is implemented, with the
-// value in effect, the condition-key derivations and the denial identity
-// (iam-enforcement-surfaces.md 12.5, 12.8).
+// value in effect, the condition-key derivations, the denial identity and
+// the resources a send is authorized on (iam-enforcement-surfaces.md
+// 10.6, 12.5, 12.8).
 func (s *Service) Switches() []fidelity.Entry {
 	return []fidelity.Entry{
 		storeSwitch(s.opts.Store).Entry(),
@@ -165,6 +180,7 @@ func (s *Service) Switches() []fidelity.Entry {
 		apiVersionV1Switch(s.bindings.AuthorizedOps(sesapi.Service())),
 		addressFormSwitch(),
 		denialSwitch(s.bindings.AuthorizedOps(sesapi.Service())),
+		configurationSetAuthorizationSwitch(),
 	}
 }
 

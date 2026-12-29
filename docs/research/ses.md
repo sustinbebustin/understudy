@@ -230,6 +230,8 @@ Recorded (SES-08, recorded 2026-11-03): an identity unknown to SES, address or d
 
 `ListIdentities` (SES-14, recorded 2026-11-03): `MaxItems=2` over the six identities the session had created (in order `us1103-me@`, `us1103.example.com`, `us1103-dup@`, `us1103-v1@`, `us1103-v2@`, `us1103.example.org`) returned `us1103.example.org`, then `us1103.example.com`. That is descending byte order of name; it is not creation order, and not newest first either, which would put `us1103-v2@example.com` second (inferred from this one page; the case's `notes.md` reads it as newest first). The `NextToken` is opaque base64 of about 600 characters, wrapped every 76 characters with newlines inside the XML element.
 
+Paging while the listing changes is UNVERIFIED for all six paged listings (v1 `ListIdentities`, `ListTemplates`, `ListConfigurationSets`; v2 `ListEmailIdentities`, `ListEmailTemplates`, `ListConfigurationSets`): no recording, model text or documentation says what a later page holds when an identity, a template or a configuration set is created or deleted after the page before it, what order templates and configuration sets list in, or what a `NextToken` the listing did not issue answers (SES-35, 12.2). The models say only that the token indicates "the position in the list" (model, `com.amazonaws.ses#ListTemplatesRequest$NextToken`). It matters to the ordinary teardown loop, which walks a paginator and deletes each page as it reads it: botocore ships `NextToken` paginators for the three v1 listings (sdk-source, [ses paginators-1.json][bc-pag1]) and for none of the three v2 ones, where a client follows `NextToken` by hand (sdk-source, [sesv2 paginators-1.json][bc-pag2]). What understudy does is in 11.4 (`ses.list.paging`).
+
 ### 5.4 v2 identity operations
 
 - `CreateEmailIdentity`: `EmailIdentity` (required, `Identity`, length min 1), `Tags`, `DkimSigningAttributes` (domains only: Bring Your Own DKIM selector and private key, or the Easy DKIM key length), `ConfigurationSetName` (the identity's default set). Output `IdentityType`, `VerifiedForSendingStatus` (default false), `DkimAttributes`; the response shape's documentation says "If the email identity is an email address, this object is empty", which means `null`: an address answers `{"DkimAttributes":null,"IdentityType":"EMAIL_ADDRESS","VerifiedForSendingStatus":false}` (SES-11 step 04, recorded 2026-11-03). A domain's create response carries DKIM `Status` `NOT_STARTED`, `SigningEnabled` true, `SigningHostedZone` `dkim.amazonses.com` and three tokens, and its first `GetEmailIdentity` a second later reads `PENDING` (SES-13, recorded 2026-11-03). Errors `AlreadyExistsException`, `BadRequestException`, `ConcurrentModificationException`, `LimitExceededException`, `NotFoundException`, `TooManyRequestsException` (model).
@@ -249,7 +251,11 @@ Recorded (SES-08, recorded 2026-11-03): an identity unknown to SES, address or d
 | DKIM `status` | `NOT_STARTED` | `PENDING` |
 | DKIM `tokens` | 0 | 3 |
 
-  So `GetEmailIdentity` returns a non-null `DkimAttributes` for an email address too. Recorded raw JSON of a `PENDING` address (SES-13 step 01, recorded 2026-11-03): every member is present, unset ones as explicit `null`: `ConfigurationSetName` null; `DkimAttributes` `{CurrentSigningKeyLength: null, LastKeyGenerationTimestamp: null, NextSigningKeyLength: "RSA_1024_BIT", SigningAttributesOrigin: "AWS_SES", SigningEnabled: false, SigningHostedZone: null, Status: "NOT_STARTED", Tokens: null}`; `FeedbackForwardingStatus` true; `MailFromAttributes` `{BehaviorOnMxFailure: "USE_DEFAULT_VALUE", MailFromDomain: null, MailFromDomainStatus: null}`; `Policies` `{}`; `Tags` `[]`; `VdmAttributes` null; `VerificationInfo` with its four members null; `VerificationStatus` `PENDING`; `VerifiedForSendingStatus` false. This agrees with the table above. A domain's tokens are identical across two reads, and `LastKeyGenerationTimestamp` is epoch seconds written in exponent form (`1.79...E9`) (steps 03, 04). understudy omits the null members and writes timestamps as plain numbers, which SDKs read the same (inferred).
+  So `GetEmailIdentity` returns a non-null `DkimAttributes` for an email address too. Recorded raw JSON of a `PENDING` address (SES-13 step 01, recorded 2026-11-03): every member is present, unset ones as explicit `null`: `ConfigurationSetName` null; `DkimAttributes` `{CurrentSigningKeyLength: null, LastKeyGenerationTimestamp: null, NextSigningKeyLength: "RSA_1024_BIT", SigningAttributesOrigin: "AWS_SES", SigningEnabled: false, SigningHostedZone: null, Status: "NOT_STARTED", Tokens: null}`; `FeedbackForwardingStatus` true; `MailFromAttributes` `{BehaviorOnMxFailure: "USE_DEFAULT_VALUE", MailFromDomain: null, MailFromDomainStatus: null}`; `Policies` `{}`; `Tags` `[]`; `VdmAttributes` null; `VerificationInfo` with its four members null; `VerificationStatus` `PENDING`; `VerifiedForSendingStatus` false. This agrees with the table above. A domain's tokens are identical across two reads, and `LastKeyGenerationTimestamp` is epoch seconds written in exponent form (`1.79...E9`) (steps 03, 04). Its `MailFromAttributes`, `Policies`, `Tags`, `VdmAttributes` and `VerificationInfo` are those of the address. understudy omits the null members, `MailFromDomain` and `MailFromDomainStatus` included although the model marks them required, and so sends `VerificationInfo` as `{}`: AWS sends the structure itself, and an SDK reads it as present; it writes timestamps as plain numbers. SDKs read both the same (inferred). UNVERIFIED (SES-33): what `VerificationInfo` holds for a verified or failed identity, every recorded one being `PENDING` (SES-12 step 02, SES-13); understudy sends it empty.
+- Easy DKIM key length. "When you create a new identity, it will be created with DKIM 2048 by default unless you specify 1024" ([DKIM key length][d-dkim]). `NextSigningKeyLength` is "The key length of the future DKIM key pair to be generated. This can be changed at most once per day", `CurrentSigningKeyLength` that "of the DKIM key pair in use", and `LastKeyGenerationTimestamp` "The last time a key pair was generated for this identity" (model, `DkimAttributes`). `PutEmailIdentityDkimSigningAttributes` changes the next length; Terraform's acceptance test reads `next_signing_key_length` `RSA_2048_BIT` from AWS after a create that asked for it and `RSA_1024_BIT` after the update that follows (provider, [email_identity_test.go][tf-v2-test-key]). The developer guide names two refusals: "Not being able to switch to the same key length as is already configured", and "Not being able to switch to different key length more than once in a 24 hour period (unless it's the first downgrade to 1024 in that period)" ([DKIM key length][d-dkim]).
+- UNVERIFIED (SES-32): both lengths after a create with `RSA_1024_BIT` (understudy answers 1024 for both); `CurrentSigningKeyLength`, the tokens and `LastKeyGenerationTimestamp` after a change (understudy generates no key and leaves them); whether a put that names no length keeps the last one (understudy keeps it); and the error of the two refusals, which understudy therefore accepts.
+- `SigningHostedZone`: "The hosted zone where Amazon SES publishes the DKIM public key TXT records for this email identity" (model): each token's CNAME record points to `<token>.<zone>`. The AWS General Reference lists a DKIM domain per Region (aws-doc, [DKIM domains][d-gr-dkim], retrieved 2026-12-26): `dkim.<region>.amazonses.com` in af-south-1, ap-east-2, ap-northeast-3, ap-south-2, ap-southeast-3, ap-southeast-4, ap-southeast-5, ap-southeast-6, ap-southeast-7, ca-west-1, eu-central-2, eu-south-1, eu-south-2, il-central-1, me-central-1, mx-central-1 and us-gov-east-1, and `dkim.amazonses.com` in "All other regions". us-east-2 agrees (SES-13 steps 02 to 04). The developer guide says the zone "varies by AWS Region and can differ between identities", and its example shows `dkim.us-west-2.amazonses.com`, a Region the table puts under `dkim.amazonses.com` ([Easy DKIM][d-dkim-easy]). understudy answers the table. UNVERIFIED (SES-32): any other Region, and the zone of a Bring Your Own DKIM domain and of a domain v1 created, for which understudy names none.
+- `PutEmailIdentityDkimSigningAttributes` output: `DkimStatus`, `DkimTokens` and `SigningHostedZone` (model); no response is recorded (SES-32).
 - `ListEmailIdentities` (3.2 for both bindings): `Filter` map with keys `IDENTITY_NAME_CONTAINS`, `IDENTITY_TYPE`, `VERIFICATION_STATUS` (values length min 1), `NextToken`, `PageSize` ("at least 0, and can be no more than 1000"); output `EmailIdentities` of `IdentityInfo` {`IdentityType`, `IdentityName`, `SendingEnabled`, `VerificationStatus`} and `NextToken`; it lists verified and unverified identities "associated with Amazon SES and Amazon Pinpoint" (model). Recorded (SES-14, recorded 2026-11-03): the `POST /v2/email/list-identities` binding and the old `GET /v2/email/identities?PageSize=2` binding both answer 200 with the same first page as v1 (descending names, 5.3) and an opaque base64 `NextToken`; each entry also carries `"VdmAttributes":null`. A `Filter` of `IDENTITY_NAME_CONTAINS` was accepted and returned its matches in ascending name order with `NextToken` null, but only 4 of the 6 matching identities: the two created 1 to 2 seconds earlier were missing (a lagging filter index, inferred).
 - `DeleteEmailIdentity`: errors `BadRequestException`, `ConcurrentModificationException`, `NotFoundException`, `TooManyRequestsException` (model). Terraform treats `NotFoundException` on delete as already deleted ([email_identity.go L245-L263][tf-v2-del]).
 - Tags on identities go through the generic `TagResource`, `UntagResource` and `ListTagsForResource` with `ResourceArn` (provider, [tags_gen.go L26-L30, L104-L130][tf-v2-tags]).
@@ -272,6 +278,7 @@ From [request-production-access][d-sandbox] and [troubleshoot-error-messages][d-
 - Recorded: the v1 and v2 text is the documented template with the Region upper case, `Email address is not verified. The following identities failed the check in region US-EAST-2: us1103-nobody@example.com`, and a `Source` with a display name is listed as written, `Nobody <us1103-nobody@example.com>` (SES-01, SES-02, recorded 2026-11-03).
 - Recorded: in the sandbox, failing senders and recipients are listed together, each once. v1 with `Source` `nobody`, `ReturnPath` `rp`, To `r1` and Cc `r2` (all `us1103-<x>@example.com`) listed `rp, r1, nobody, r2`; v2 with From `nobody` and To `r1` listed `r1, nobody` (SES-03 steps 02 and 03, recorded 2026-11-03). Neither is request order nor senders first. Both are the iteration order of a `java.util.HashSet<String>` holding the strings: bucket `(h ^ h >>> 16) & 15` of `String.hashCode` `h` is 8 for `rp`, 9 for `r1`, 11 for `nobody` and 13 for `r2` (inferred: an arbitrary order would match both lists with probability 1/24 x 1/2 = 1/48). The rule says nothing about ties within a bucket (insertion order, in Java) or about lists of more than 12, where the set has grown to 32 buckets or more.
 - UNVERIFIED: whether an unverified `Reply-To` is checked (SES-03 step 04, n/a, 12.3; section 10).
+- Under IAM enforcement, AWS's guide says "In the sandbox, SES also checks permissions for recipient identities"; understudy authorizes a send on its sender's identity and never on a recipient's ([iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 10.6, switch `ses.authorize.configuration-set`, inferred; SES-34).
 
 ### 6.2 Mailbox simulator
 
@@ -312,12 +319,14 @@ Recorded: tag validation precedes the sender check (4.5, SES-16). Recorded: conf
 - Recorded (SES-18, recorded 2026-11-03): v1 `GetTemplate` of a missing template is `TemplateDoesNotExist`, `Sender`, 400, `Template us1103-none does not exist.`, with no `TemplateName` element; v2 `GetEmailTemplate` is 404 `NotFoundException` with the same text. A template with only a subject is refused before its name is checked: v1 `CreateTemplate` `InvalidParameterValue` 400 and v2 `CreateEmailTemplate` 400 `BadRequestException`, both `Template must specify at least one of the parts.`; so a template needs a text or an HTML part (inferred from the subject-only case). UNVERIFIED: the `AlreadyExists` and v2 `AlreadyExistsException` texts, which the recipe's subject-only duplicates never reached (12.2 SES-18 now gives them a part), and `SendTemplatedEmail`'s answer for a missing template (step 04, n/a, 12.3).
 - Recorded: v1 and v2 templates are one store (SES-12, 2.3); v2 `CreateEmailTemplate` answers 200 with body `{}`.
 - Recorded: a template of 512,001 bytes is `InvalidTemplate`, `Sender`, 400, `Template us1103-big exceeds maximum allowed size of 500 KB.`, with no `TemplateName` element (SES-29, recorded 2026-11-03). Whether 500 KB is 512,000 or 500,000 bytes stays open: the 500,001-byte rerun runs only when 512,001 is accepted.
+- UNVERIFIED: the order `ListTemplates` and `ListEmailTemplates` list in, and what their pages hold while templates are created or deleted (5.3, SES-35). understudy lists in creation order and pages by key (11.4, `ses.list.paging`).
 
 ## 8. Configuration sets (scope only)
 
 - Per Region; names "up to 64 alphanumeric characters", plus `-` and `_`; 10,000 per Region; 10 event destinations per set ([quotas][d-quotas]). A set applies rules (event destinations, dedicated IP pools) to the mail sent with it, named in the request, in `X-SES-CONFIGURATION-SET`, or as an identity's default ([using-configuration-sets][d-cs]). A default set "will only be applied if the identity is verified", and an address's default overrides its domain's ([managing-configuration-sets][d-cs-manage]); "any configuration set defined in the email sending request takes precedence" (model, `com.amazonaws.sesv2#CreateEmailIdentityRequest$ConfigurationSetName`).
 - Recorded v1 texts, Type `Sender`, 400 (third-party-recorded 2023-08-25, [snapshot L494-L590][ls-cs]): `ConfigurationSetDoesNotExist` `Configuration set <NAME> does not exist.` (from `DeleteConfigurationSet`, `CreateConfigurationSetEventDestination` and `DeleteConfigurationSetEventDestination`); `EventDestinationDoesNotExist` `No EventDestination found for NAME`; `InvalidSNSDestination` `SNS topic <ARN> not found.`. In the first and third, the angle brackets are part of AWS's text: the snapshot shows `<<config-set>>` and `<<arn>>`, where the inner pair is LocalStack's placeholder for the replaced value, and one entry keeps the raw `<non-existent-configuration-set>`. The event-destination text has no brackets, and `NAME` there is the configuration set's name, not the event destination's (snapshot `<config-set>`; [test_ses.py L840-L854][ls-cs-test]).
 - Event publishing to SNS produced, for one `SendEmail`, a topic-validation message and then `Send` and `Delivery` events whose `mail` object carries `source`, `sourceArn`, `sendingAccountId`, `messageId`, `destination`, `headers`, `commonHeaders` and the auto-tags (third-party-recorded 2023-08-25, [snapshot L2-L186][ls-event]). Recorded for a later item; journal-only SES publishes no events (11.8).
+- Under IAM enforcement a send that names a set is authorized on the set's ARN, `configuration-set/<name>`, after its sender's identity, and a set that does not exist is asked about before it is looked for; an empty name names no set and gets the not-found answer; a default set is not authorized, though AWS's guide says SES checks it, and a send that takes one journals a `check-not-run` advisory naming it ([iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 10.6, switch `ses.authorize.configuration-set`, inferred; SES-34).
 - Recorded: v1 `SendEmail` naming a missing configuration set is `ConfigurationSetDoesNotExist` `Configuration set <NAME> does not exist.`, the text above, checked before the sender (SES-17 step 02, 6.4). UNVERIFIED: the v2 text (SES-17 step 03, n/a, 12.3) and how an inheriting address (5.1) fails with a configuration set (SES-25, n/a).
 
 ## 9. Terraform
@@ -374,20 +383,21 @@ First slice (the notification path):
 
 | Operation | Level | Coverage note |
 |---|---|---|
-| v1 `SendEmail` | Partial | `journal-only: validates and applies identity and sandbox rules, returns a MessageId and records the message for GET /_understudy/v1/ses/messages; no mail is sent, and no Send, Delivery, Bounce or Complaint event or notification is produced; the sending-authorization ARNs answer NotImplemented; chosen without a recording (docs/research/ses.md 11.4): address answers other than an empty Source, recipient-count, size and daily-quota answers, refusing a 257-character tag, check order, mailbox-simulator and label matching`. Amended 2026-11-03 after SES-04 and SES-16; amended 2026-11-13: `ConfigurationSetName` names a stored set (second slice) |
-| v1 `SendRawEmail` | Partial | `journal-only as SendEmail; the raw MIME is recorded as received, without the Message-ID and Date headers SES would substitute; recipients come from Destinations, else the To, Cc and Bcc headers; X-SES-MESSAGE-TAGS is recorded; the ARN members and the X-SES-*-ARN headers answer NotImplemented`. Amended 2026-11-13: `ConfigurationSetName` and `X-SES-CONFIGURATION-SET` name a stored set (second slice) |
-| v1 `SendTemplatedEmail` | Partial | `journal-only as SendEmail; the stored template and TemplateData are recorded, and rendered subject and bodies only for {{name}} and dotted-path tags; other Handlebars constructs record a render gap, and the send is still accepted, as SES accepts before rendering; so do a value TemplateData lacks, a string holding a character Handlebars escapes and any value but a string, boolean or integer, whose rendering on SES is unrecorded; TemplateArn answers NotImplemented`. Amended 2026-10-30: 7 says neither what SES renders for a missing value nor whether it HTML-escapes values (Handlebars escapes `&`, `<`, `>`, `"`, `'`, `=` and the backtick in `{{x}}`) nor how it prints a non-integer number, so each is a gap rather than a guess (11.8); `TemplateArn` selects a template by ARN, a sending-authorization path the first slice leaves out, as it does the identity ARN members |
-| v2 `SendEmail` | Partial | `journal-only as the v1 sends, for Simple (with Headers and Attachments), Raw and Template content; Template content, stored by TemplateName or inline, renders and records as SendTemplatedEmail does; FeedbackForwardingEmailAddress must be verified, as ReturnPath (inferred); ConfigurationOverrides, EndpointId, TenantName, ListManagementOptions, Template.TemplateArn and the identity ARN members answer NotImplemented; the SDKs sign a send with EndpointId SigV4A, which understudy refuses, so it answers sesv2's unknown operation at the edge and only a SigV4-signed one reaches the NotImplemented answer`. Amended 2026-10-30, when Template content landed; amended again 2026-10-30: the AWS CLI given `--endpoint-id`, run through `scripts/sealed` against understudy built on 2026-10-30, signed `AWS4-ECDSA-P256-SHA256` with region set `*` (as 2.1 inferred), `internal/auth/parse.go` refuses SigV4A (3.4), and edge rule 8, with no readable credentials, answers the unknown operation, so the NotImplemented naming `EndpointId` is reached only by a SigV4-signed request; amended 2026-11-13: `ConfigurationSetName` names a stored set (second slice) |
+| v1 `SendEmail` | Partial | `journal-only: validates and applies identity and sandbox rules, returns a MessageId and records the message for GET /_understudy/v1/ses/messages; no mail is sent, and no Send, Delivery, Bounce or Complaint event or notification is produced; the sending-authorization ARNs answer NotImplemented; chosen without a recording (docs/research/ses.md 11.4): address answers other than an empty Source, recipient-count, size and daily-quota answers, refusing a 257-character tag, check order, mailbox-simulator and label matching; when iam.enforce is enforce or advise the send is authorized on its sender's identity and on a configuration set it names, not on an identity's default configuration set, which AWS's guide says SES checks too and a send through which journals a check-not-run advisory under every mode, nor in the sandbox on a recipient's identity, which the guide says SES checks there, nor on a template (switch ses.authorize.configuration-set, inferred)`. Amended 2026-11-03 after SES-04 and SES-16; amended 2026-11-13: `ConfigurationSetName` names a stored set (second slice); amended 2026-12-28: the authorization clause, which the three notes below end with too ([iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 10.6) |
+| v1 `SendRawEmail` | Partial | `journal-only as SendEmail; the raw MIME is recorded as received, without the Message-ID and Date headers SES would substitute; recipients come from Destinations, else the To, Cc and Bcc headers; X-SES-MESSAGE-TAGS is recorded; the ARN members and the X-SES-*-ARN headers answer NotImplemented; when iam.enforce is enforce or advise the send is authorized on its sender's identity and on a configuration set it names, not on an identity's default configuration set, which AWS's guide says SES checks too and a send through which journals a check-not-run advisory under every mode, nor in the sandbox on a recipient's identity, which the guide says SES checks there, nor on a template (switch ses.authorize.configuration-set, inferred)`. Amended 2026-11-13: `ConfigurationSetName` and `X-SES-CONFIGURATION-SET` name a stored set (second slice) |
+| v1 `SendTemplatedEmail` | Partial | `journal-only as SendEmail; the stored template and TemplateData are recorded, and rendered subject and bodies only for {{name}} and dotted-path tags; other Handlebars constructs record a render gap, and the send is still accepted, as SES accepts before rendering; so do a value TemplateData lacks, a string holding a character Handlebars escapes and any value but a string, boolean or integer, whose rendering on SES is unrecorded; TemplateArn answers NotImplemented; when iam.enforce is enforce or advise the send is authorized on its sender's identity and on a configuration set it names, not on an identity's default configuration set, which AWS's guide says SES checks too and a send through which journals a check-not-run advisory under every mode, nor in the sandbox on a recipient's identity, which the guide says SES checks there, nor on a template (switch ses.authorize.configuration-set, inferred)`. Amended 2026-10-30: 7 says neither what SES renders for a missing value nor whether it HTML-escapes values (Handlebars escapes `&`, `<`, `>`, `"`, `'`, `=` and the backtick in `{{x}}`) nor how it prints a non-integer number, so each is a gap rather than a guess (11.8); `TemplateArn` selects a template by ARN, a sending-authorization path the first slice leaves out, as it does the identity ARN members |
+| v2 `SendEmail` | Partial | `journal-only as the v1 sends, for Simple (with Headers and Attachments), Raw and Template content; Template content, stored by TemplateName or inline, renders and records as SendTemplatedEmail does; FeedbackForwardingEmailAddress must be verified, as ReturnPath (inferred); ConfigurationOverrides, EndpointId, TenantName, ListManagementOptions, Template.TemplateArn and the identity ARN members answer NotImplemented; the SDKs sign a send with EndpointId SigV4A, which understudy refuses, so it answers sesv2's unknown operation at the edge and only a SigV4-signed one reaches the NotImplemented answer; when iam.enforce is enforce or advise the send is authorized on its sender's identity and on a configuration set it names, not on an identity's default configuration set, which AWS's guide says SES checks too and a send through which journals a check-not-run advisory under every mode, nor in the sandbox on a recipient's identity, which the guide says SES checks there, nor on a template (switch ses.authorize.configuration-set, inferred)`. Amended 2026-10-30, when Template content landed; amended again 2026-10-30: the AWS CLI given `--endpoint-id`, run through `scripts/sealed` against understudy built on 2026-10-30, signed `AWS4-ECDSA-P256-SHA256` with region set `*` (as 2.1 inferred), `internal/auth/parse.go` refuses SigV4A (3.4), and edge rule 8, with no readable credentials, answers the unknown operation, so the NotImplemented naming `EndpointId` is reached only by a SigV4-signed request; amended 2026-11-13: `ConfigurationSetName` names a stored set (second slice) |
 | v1 `VerifyEmailIdentity`, `VerifyEmailAddress` | Partial | `the identity stays Pending until its verification link under /_understudy/ses/VerificationLink is opened or understudy.json lists it; the verification email is recorded, never sent; Failed after 24 hours on the emulator clock; chosen without a recording (docs/research/ses.md 11.4): which addresses are invalid, beyond one without @ (SES-04)`. Amended 2026-10-30: the admin verify endpoint was not approved (ADR 0017 amendment, 2026-10-26); amended 2026-11-03: the invalid-address text is recorded (4.6) |
 | v1 `VerifyDomainIdentity` | Partial | `the domain stays Pending until understudy.json lists it; DNS is never queried; Failed after 72 hours on the emulator clock`. Amended 2026-10-30, as for `VerifyEmailIdentity` |
 | v1 `GetIdentityVerificationAttributes`, `ListIdentities`, `DeleteIdentity`, `ListVerifiedEmailAddresses`, `DeleteVerifiedEmailAddress` | Full | |
 | v1 `GetIdentityNotificationAttributes` | Partial | `every identity reports no SNS topics, ForwardingEnabled true and headers disabled; SetIdentityNotificationTopic and the other setters are not implemented` |
 | v1 `GetSendQuota` | Partial | `Max24HourSend and MaxSendRate from the sandbox or production setting; SentLast24Hours counts accepted recipients on the emulator clock, mailbox simulator excluded; the send rate is not enforced; production values -1 and 14 are unrecorded (SES-26)` |
 | v1 `CreateTemplate`, `GetTemplate`, `UpdateTemplate`, `DeleteTemplate`, `ListTemplates` | Full | |
-| v2 `CreateEmailIdentity` | Partial | `email identities start PENDING with DKIM NOT_STARTED; domains get three random Easy DKIM tokens and stay PENDING; DkimSigningAttributes are stored, never used; verification as VerifyEmailIdentity; ConfigurationSetName must name an existing set and is the identity's default` |
+| v2 `CreateEmailIdentity` | Partial | `email identities start PENDING with DKIM NOT_STARTED; domains get three random Easy DKIM tokens and stay PENDING; the create's own answer has no DkimAttributes for an address and DKIM NOT_STARTED for an Easy DKIM domain, as recorded (SES-12, SES-13), and PENDING without a SigningHostedZone for a BYODKIM domain, as its read has (unrecorded); DkimSigningAttributes: the key length and whether a BYODKIM selector was given are stored and read back, nothing signs, and a DomainSigningAttributesOrigin in another Region (DEED) reads back AWS_SES; verification as VerifyEmailIdentity; ConfigurationSetName must name an existing set and is the identity's default`. Amended 2026-12-26 with the create's own answer (5.4; the BYODKIM one waits for SES-32) and the key length |
 | v2 `PutEmailIdentityConfigurationSetAttributes` | Full | Amended 2026-11-13 (second slice). Sets or clears (absent `ConfigurationSetName`) an identity's default set; a send naming none records the default of its sender identity when that identity is verified, an address's default over its domain's (the most specific domain when several match). A missing identity or set is `NotFoundException`, and a default naming a deleted set applies nothing; the answers and that last rule are inferred |
-| v2 `PutEmailIdentityDkimSigningAttributes` | StoredOnly | `stored; DKIM status never changes on its own`. Amended 2026-11-13 (second slice). A BYODKIM selector with origin `EXTERNAL` is stored as `CreateEmailIdentity` stores one, origin `AWS_SES` drops it; the answer carries the unchanged DKIM status and tokens; an address is refused as `CreateEmailIdentity` refuses DKIM on one (inferred) |
-| v2 `GetEmailIdentity`, `ListEmailIdentities` (both bindings), `DeleteEmailIdentity` | Full | Amended 2026-11-13: the GET binding of `ListEmailIdentities` is routed (11.6 item 4); until then the operation was Partial |
+| v2 `PutEmailIdentityDkimSigningAttributes` | StoredOnly | `stored; NextSigningKeyLength reads back, and no key is generated: DKIM status, tokens and CurrentSigningKeyLength never change on their own; the documented refusals, the same key length again and a second change within 24 hours, are not enforced (their error is unrecorded); an origin in another Region (DEED) reads back AWS_SES`. Amended 2026-12-26: the key length is kept, and the answer names the `SigningHostedZone` (5.4). Amended 2026-11-13 (second slice). A BYODKIM selector with origin `EXTERNAL` is stored as `CreateEmailIdentity` stores one, origin `AWS_SES` drops it; the answer carries the unchanged DKIM status and tokens; an address is refused as `CreateEmailIdentity` refuses DKIM on one (inferred) |
+| v2 `GetEmailIdentity` | Partial | `MailFromAttributes always the default and Policies always empty, as recorded for a new identity (SES-13): the operations that set them are not implemented; SigningHostedZone from the AWS General Reference, recorded for us-east-2 only and absent for a BYODKIM or v1-created domain (unrecorded); CurrentSigningKeyLength is the length given at creation (inferred); VerificationInfo always empty, as recorded for a PENDING identity (what a verified or failed one holds is unrecorded)`. Amended 2026-12-26; it was Full, and answered neither `MailFromAttributes`, `Policies`, `VerificationInfo` nor the hosted zone |
+| v2 `ListEmailIdentities` (both bindings), `DeleteEmailIdentity` | Full | Amended 2026-11-13: the GET binding of `ListEmailIdentities` is routed (11.6 item 4); until then the operation was Partial |
 | v2 `GetAccount` | Partial | `ProductionAccessEnabled and SendQuota from understudy state; SendingEnabled from the account sending setting; EnforcementStatus HEALTHY; DedicatedIpAutoWarmupEnabled true and SuppressedReasons BOUNCE and COMPLAINT, the recorded defaults (SES-15), which nothing changes; no VDM, pricing plan or account details`. Amended 2026-11-03 after SES-15 (6.3); amended 2026-11-13: `SendingEnabled` follows `UpdateAccountSendingEnabled` |
 | v1 `GetAccountSendingEnabled`, `UpdateAccountSendingEnabled` | Full | Amended 2026-11-13 (second slice). While sending is disabled every v1 and v2 send fails at its place in the check order (6.4, `ses.send.check-order`), v1 with `AccountSendingPausedException` and v2 with `SendingPausedException`; the text is inferred (2) |
 | v2 `CreateEmailTemplate`, `GetEmailTemplate`, `UpdateEmailTemplate`, `DeleteEmailTemplate`, `ListEmailTemplates` | Full | |
@@ -419,7 +429,7 @@ Unbound (501): `GetSendStatistics` (it reports delivery attempts, bounces and co
 
 ### 11.4 Fidelity switches
 
-Eight switches (`fidelity.Switch`), each asserted by a test that fails when its value flips:
+Nine switches (`fidelity.Switch`), each asserted by a test that fails when its value flips:
 
 | Name | Default | Label | Ground | Record |
 |---|---|---|---|---|
@@ -430,7 +440,8 @@ Eight switches (`fidelity.Switch`), each asserted by a test that fails when its 
 | `ses.raw.envelope` | `Destinations` when non-empty, else `To`, `Cc`, `Bcc` headers | inferred (SES-20 steps 01, 02, 04 n/a, 12.3) | 4.2 | SES-20 |
 | `ses.condition.api-version-v1` | `ses:ApiVersion` `"1"` on every v1 operation | inferred (SES-31 unrecorded, 12.2) | [iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 12.5 | SES-31 |
 | `ses.condition.address-form` | `ses:FromAddress` and `ses:Recipients` of a `Name <address>` parameter are the address between the angle brackets, case, `+label` and quotes as written; `ses:Recipients` are `To`, `Cc`, `Bcc`, not `ReplyToAddresses` | inferred (SES-31 unrecorded, 12.2) | [iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 12.5 | SES-31 |
-| `ses.denial.identity` | v1 `AccessDenied`, Type `Sender`, 403; v2 `AccessDeniedException` in `x-amzn-ErrorType`, 403, body `{"Message": "<text>"}`; a send's text `User '<principal arn>' is not authorized to perform '<action>' on resource '<identity arn>'`, every other action's the IAM grammar | inferred only for what no capture covers, which follows the same text: v1 `SendRawEmail`, v1 `SendTemplatedEmail` and the explicit-deny form; SES-28 recorded v1 and v2 `SendEmail` and v2 Raw content (below), IAM-ENF-38 and IAM-ENF-39 the IAM grammar of a non-send action | IS 12.3 | SES-28 |
+| `ses.denial.identity` | v1 `AccessDenied`, Type `Sender`, 403; v2 `AccessDeniedException` in `x-amzn-ErrorType`, 403, body `{"Message": "<text>"}`; a send's text `User '<principal arn>' is not authorized to perform '<action>' on resource '<arn>'`, the ARN the sender's identity or the configuration set the send names, every other action's the IAM grammar (amended 2026-12-28: the configuration set) | inferred only for what no capture covers, which follows the same text: v1 `SendRawEmail`, v1 `SendTemplatedEmail`, the explicit-deny form and a denial on a configuration set (SES-34); SES-28 recorded v1 and v2 `SendEmail` and v2 Raw content (below), IAM-ENF-38 and IAM-ENF-39 the IAM grammar of a non-send action | IS 12.3 | SES-28 |
+| `ses.authorize.configuration-set` | a send that names a configuration set, by `ConfigurationSetName` or a raw message's `X-SES-CONFIGURATION-SET` header, is authorized on its sender's identity and then on the set; an identity's default configuration set, a template and, in the sandbox, a recipient's identity are not authorized (added 2026-12-28) | inferred (SES-34 unrecorded, 12.2): the set is a resource of the send actions (aws-doc); AWS's guide says the default set is checked too, a re:Post answer that it is not, and the guide that recipient identities are checked in the sandbox | [iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 10.6 | SES-34 |
 
 SES-28 (recorded 2026-11-03, a role session holding no permissions): v1 `SendEmail`, through the CLI and raw, is 403 `AccessDenied`, `Sender`, `Content-Type: text/xml`, the SES namespace, no `x-amzn-query-error` header, message `User 'arn:aws:sts::123456789012:assumed-role/us1103-enf-none/enf' is not authorized to perform 'ses:SendEmail' on resource 'arn:aws:ses:us-east-2:123456789012:identity/us1103-me@example.com'`: values in single quotes, no colons after `User` and `perform`, no "because" clause, and the resource is the sender's identity. v2 `SendEmail` is 403, `x-amzn-ErrorType: AccessDeniedException`, `Content-Type: application/json`, body `{"Message":"<the same text>"}`, the key `Message` with a capital M. v2 with `Content.Raw` is authorized as `ses:SendRawEmail` on the identity of the raw `From` header. understudy sends this text for the send actions, under `Message` on v2, and authorizes v2 Raw content as `ses:SendRawEmail` (`kernel.WithPrimaryAction`).
 
@@ -446,8 +457,11 @@ Chosen without a switch: each is an exported constant, or an ordered table, in `
 | `ses.quota.send-rate` | `not-enforced` | inferred | 6.3 | SES-21 |
 | `ses.quota.production` | `Max24HourSend` -1, `MaxSendRate` 14 | inferred | 6.3 | SES-26 |
 | `ses.send.check-order` | model validation, NotImplemented members, tags, addresses, recipient count, configuration set, account sending paused, sender, sandbox recipients, daily quota | inferred (tags before sender: third-party-recorded and SES-16; a configuration set before the sender: SES-17 step 02, whose replay matches since configuration sets were bound, amended 2026-11-13; the account sending step, after the configuration set and before the sender, is inferred, 6.4, amended 2026-11-13) | 6.4 | SES-17 |
+| `ses.dkim.hosted-zone` | `dkim.<region>.amazonses.com` in 17 Regions, `dkim.amazonses.com` in every other; none for a Bring Your Own DKIM or v1-created domain | aws-recorded for us-east-2 (SES-13); aws-doc for the other Regions; the two kinds without a zone UNVERIFIED (amended 2026-12-26) | 5.4 | SES-32 |
+| `ses.dkim.key-length` | the length asked for is the next one; the current one is the length given at creation, 2048 by default; the documented refusals of a change are not enforced | provider for the next length; inferred for the current one (amended 2026-12-26) | 5.4 | SES-32 |
+| `ses.list.paging` | a `NextToken` is understudy's own, opaque, and names the listing and the key of the next page's first item, so a listing never repeats an item or skips one present throughout while others are created or deleted between pages; identities page by name (descending, ascending under a v2 `Filter`), templates and configuration sets by a stored creation sequence, so they list in creation order; a token the listing did not issue answers v1 `InvalidParameterValue` and v2 `BadRequestException`, `NextToken "<token>" was not returned by <Operation>` (added 2026-12-28; until then the token was the next item's position, so a deletion between pages skipped an item, and every listing read a token of any of the six as a position and served the page at it: a token another listing or the other API issued, and a position token of that form, were answered 200 and are refused since; text that is no token was refused then as now) | inferred: the no-skip rule is understudy's own (`internal/paging`); the identity order is from the one page SES-14 recorded; the order of templates and configuration sets, and the refusal, are UNVERIFIED | 5.3 | SES-35 |
 
-Overlay entries rather than switches: the v1 `QueryErrorEnvelope` `{Namespace: true, Detail: false}` (aws-recorded, 3.1, SES-01; the replay of SES-01 step 01 settles it); throttle error v1 `Throttling` (aws-doc, status 400 inferred, SES-21) and v2 `TooManyRequestsException` 429 (model); validation identities v1 `InvalidParameterValue` 400 and v2 `BadRequestException` 400.
+Overlay entries rather than switches: the v1 `QueryErrorEnvelope` `{Namespace: true, Detail: false}` (aws-recorded, 3.1, SES-01; the replay of SES-01 step 01 settles it); throttle error v1 `Throttling` (aws-doc, status 400 inferred, SES-21) and v2 `TooManyRequestsException` 429 (model); validation identities v1 `InvalidParameterValue` 400 and v2 `BadRequestException` 400; `MailFromAttributes` `MailFromDomain` and `MailFromDomainStatus` optional in output (aws-recorded, 5.4, SES-13).
 
 ### 11.5 Limits and validation texts
 
@@ -470,7 +484,7 @@ Overlay entries rather than switches: the v1 `QueryErrorEnvelope` `{Namespace: t
 - `aws_ses_email_identity`: apply and an empty second plan need `VerifyEmailIdentity`, `GetIdentityVerificationAttributes` keyed by the exact request string, and `DeleteIdentity`; its data source needs `GetIdentityNotificationAttributes` keyed the same way (9.1).
 - `aws_ses_domain_identity`: a token minted once and returned unchanged on every read (9.2).
 - `aws_ses_domain_identity_verification`: completes only for a domain in `ses.verifiedIdentities` or verified through the admin API during apply; otherwise it waits its 45-minute timeout. The guide must say so.
-- `aws_sesv2_email_identity`: the 5.4 attribute values, stable DKIM tokens, `ListTagsForResource` on the identity ARN, and `NotFoundException` after delete (9.3). With `configuration_set_name` it needs the identity default set (11.1 second slice), which has landed.
+- `aws_sesv2_email_identity`: the 5.4 attribute values, stable DKIM tokens, `next_signing_key_length` read back as set (without it every plan after an apply with `RSA_1024_BIT` shows a change, amended 2026-12-26), `ListTagsForResource` on the identity ARN, and `NotFoundException` after delete (9.3). With `configuration_set_name` it needs the identity default set (11.1 second slice), which has landed.
 - `aws_ses_configuration_set` and `aws_sesv2_configuration_set`: the set's name echoed, no option member answered for a set created without one, each API's not-found error after delete, and the v2 tags through `ListTagsForResource` on the `configuration-set/` ARN, also with an empty account (9.5). Only the v1 name (a replacement) and the v2 tags can change without the unbound option setters; `conformance/terraform/ses.tf` changes those (amended 2026-11-13).
 - `aws_ses_template`: byte-exact parts, unset parts omitted (9.4).
 - No provider-side wall-clock waits apart from the domain verification poller.
@@ -944,6 +958,177 @@ aws iam delete-role --role-name "$P-ses-ck31"
 rm -f "$REC/_work/SES-31/ck.eml"
 ```
 
+**SES-32: DKIM key lengths and hosted zones.** Settles the UNVERIFIED points of 5.4: both key lengths after a create with `RSA_1024_BIT`; what a change alters besides the next length; the error for the same length again and for a second change within 24 hours; whether a put without a length keeps the last; the response of `PutEmailIdentityDkimSigningAttributes`; and the hosted zone and create-time status of a Bring Your Own DKIM domain, of a v1-created domain and in a second Region. ap-northeast-3 has a zone of its own in the documented table and is enabled by default; us-west-2 is the Region the developer guide's example contradicts.
+
+```sh
+D=/v2/email/identities
+put='"SigningAttributesOrigin":"AWS_SES"'
+v2 SES-32/01-create-1024 POST $D "{\"EmailIdentity\":\"$P-k1.example.org\",\"DkimSigningAttributes\":{\"NextSigningKeyLength\":\"RSA_1024_BIT\"}}"
+v2 SES-32/02-get-1024 GET "$D/$P-k1.example.org"
+v2 SES-32/03-create-2048 POST $D "{\"EmailIdentity\":\"$P-k2.example.org\",\"DkimSigningAttributes\":{\"NextSigningKeyLength\":\"RSA_2048_BIT\"}}"
+v2 SES-32/04-put-same PUT "$D/$P-k2.example.org/dkim/signing" "{$put,\"SigningAttributes\":{\"NextSigningKeyLength\":\"RSA_2048_BIT\"}}"
+v2 SES-32/05-put-1024 PUT "$D/$P-k2.example.org/dkim/signing" "{$put,\"SigningAttributes\":{\"NextSigningKeyLength\":\"RSA_1024_BIT\"}}"
+v2 SES-32/06-get-after-1024 GET "$D/$P-k2.example.org"
+v2 SES-32/07-put-no-length PUT "$D/$P-k2.example.org/dkim/signing" "{$put}"
+v2 SES-32/08-get-after-none GET "$D/$P-k2.example.org"
+v2 SES-32/09-put-second-change PUT "$D/$P-k2.example.org/dkim/signing" "{$put,\"SigningAttributes\":{\"NextSigningKeyLength\":\"RSA_2048_BIT\"}}"
+K=$(openssl genrsa 2048 2>/dev/null | openssl rsa -traditional -outform DER 2>/dev/null | base64 | tr -d '\n')   # a throwaway key
+v2 SES-32/10-create-byodkim POST $D "{\"EmailIdentity\":\"$P-byo.example.org\",\"DkimSigningAttributes\":{\"DomainSigningSelector\":\"$P\",\"DomainSigningPrivateKey\":\"$K\"}}"
+v2 SES-32/11-get-byodkim GET "$D/$P-byo.example.org"
+rec SES-32/12-v1-domain aws ses verify-domain-identity --domain "$P-v1.example.org"
+v2 SES-32/13-get-v1-domain GET "$D/$P-v1.example.org"
+for r in ap-northeast-3 us-west-2; do
+  rec "SES-32/14-create-$r" aws sesv2 create-email-identity --region "$r" --email-identity "$P.example.org"
+  aws sesv2 delete-email-identity --region "$r" --email-identity "$P.example.org"
+done
+```
+Cost 0, 5 min. Teardown: shared (the names match the prefix filter); the loop deletes its own.
+
+**SES-33: VerificationInfo after verification.** Settles the UNVERIFIED point of 5.4: which of `LastCheckedTimestamp`, `LastSuccessTimestamp`, `ErrorType` and `SOARecord` a verified and a failed identity carry. Step 01 needs `$M` verified by its mailbox click (SES-00); step 03 runs 24 hours after step 02, once the unclicked address has failed.
+
+```sh
+v2 SES-33/01-verified GET "/v2/email/identities/$M"
+rec SES-33/02-create aws sesv2 create-email-identity --email-identity "$P-expire@example.com"
+v2 SES-33/03-failed GET "/v2/email/identities/$P-expire@example.com"
+```
+Cost 0, 2 min and a day's wait. Teardown: shared.
+
+**SES-34: the resources a send is authorized on.** Settles switch `ses.authorize.configuration-set` and the configuration-set half of `ses.denial.identity` ([iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 10.6): whether a send that names a configuration set needs its action on the set's ARN, by member and by the raw `X-SES-CONFIGURATION-SET` header; which of the two wins when a raw send gives both; whether the identity or the set is refused first; the denial text when the set is the refused resource, implicit and explicit; what a missing set answers a caller with and without the grant; whether a template's ARN is evaluated; whether an identity's default configuration set is evaluated for a send that names none, which AWS's guide affirms and a re:Post answer denies; what an empty set name answers; and whether a recipient's identity is evaluated in the sandbox, which AWS's guide affirms. Each step makes one send as a session of the role `$P-ses-cs`, which allows `ses:*`, under a session policy that allows only what the step names, so the session policy is the step's whole permission. A denial (the SES-28 form) names the resource that refused; any other answer means authorization passed: a `MessageId` when `$M` is verified (12.4; the mail goes to the simulator), `MessageRejected` when it is not. Steps 18 to 23 need `$M` verified, since a default set applies only to a verified identity (8); mark them `n/a (unverified sender)` otherwise. Steps 31 to 36 send from `$M` to `$M2`, a second address whose inbox you can read, verified as an identity of its own, and need the account in the sandbox (step 29 reads `ProductionAccessEnabled` false): mark them `n/a (unverified recipient)` or `n/a (production access)` otherwise. Those sends are delivered to `$M2`.
+
+```sh
+mkdir -p "$REC/_work/SES-34"
+aws iam create-role --role-name "$P-ses-cs" --assume-role-policy-document \
+  "$(jq -nc --arg a "arn:aws:iam::$A:root" '{Version:"2012-10-17",Statement:[{Effect:"Allow",Principal:{AWS:$a},Action:"sts:AssumeRole"}]}')" >/dev/null
+aws iam put-role-policy --role-name "$P-ses-cs" --policy-name send --policy-document \
+  '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:*","Resource":"*"}]}'
+sleep 15
+rec SES-34/00-set aws sesv2 create-configuration-set --configuration-set-name "$P-cs"
+rec SES-34/00-set2 aws sesv2 create-configuration-set --configuration-set-name "$P-cs2"
+rec SES-34/00-template aws sesv2 create-email-template --template-name "$P-tpl" --template-content Subject=s,Text=b
+ID="arn:aws:ses:$R:$A:identity/*" CS="arn:aws:ses:$R:$A:configuration-set" TPL="arn:aws:ses:$R:$A:template/$P-tpl"
+TO=ToAddresses=success@simulator.amazonses.com
+printf 'From: %s\r\nTo: success@simulator.amazonses.com\r\nSubject: cs\r\nX-SES-CONFIGURATION-SET: %s\r\n\r\nb\r\n' "$M" "$P-cs" >"$REC/_work/SES-34/header.eml"
+printf 'From: %s\r\nTo: success@simulator.amazonses.com\r\nSubject: cs\r\n\r\nb\r\n' "$M" >"$REC/_work/SES-34/plain.eml"
+HEADER="{\"Data\":\"$(b64 "$REC/_work/SES-34/header.eml")\"}" PLAIN="{\"Data\":\"$(b64 "$REC/_work/SES-34/plain.eml")\"}"
+V1=(ses send-email --from "$M" --destination "$TO" --message "$MSG")
+V2=(sesv2 send-email --from-email-address "$M" --destination "$TO" --content '{"Simple":{"Subject":{"Data":"s"},"Body":{"Text":{"Data":"b"}}}}')
+V2T=(sesv2 send-email --from-email-address "$M" --destination "$TO" --content "{\"Template\":{\"TemplateName\":\"$P-tpl\",\"TemplateData\":\"{}\"}}")
+V1T=(ses send-templated-email --source "$M" --destination "$TO" --template "$P-tpl" --template-data '{}')
+allow() {  # allow <resource>...: a session policy allowing the sends on those resources
+  jq -nc '{Version:"2012-10-17",Statement:[{Effect:"Allow",Action:"ses:Send*",Resource:$ARGS.positional}]}' --args "$@"
+}
+deny() {  # deny <resource>: a session policy allowing the sends everywhere and denying them on that resource
+  jq -nc --arg r "$1" '{Version:"2012-10-17",Statement:[{Effect:"Allow",Action:"ses:Send*",Resource:"*"},{Effect:"Deny",Action:"ses:Send*",Resource:$r}]}'
+}
+NONE='{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ses:ListIdentities","Resource":"*"}]}'
+cs() {  # cs <step> <session policy> <aws args...>: one call as a session of $P-ses-cs under that session policy
+  local k s t
+  read -r k s t <<<"$(aws sts assume-role --role-arn "arn:aws:iam::$A:role/$P-ses-cs" --role-session-name cs --policy "$2" \
+    --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)"
+  [ -n "$t" ] || { echo "cs: assume-role failed for $1; nothing was sent, run the step again" >&2; return 1; }
+  rec "SES-34/$1" env -u AWS_PROFILE AWS_ACCESS_KEY_ID="$k" AWS_SECRET_ACCESS_KEY="$s" AWS_SESSION_TOKEN="$t" aws "${@:3}"
+}
+# A set the request names.
+cs 01-named-identity-only     "$(allow "$ID")"              "${V2[@]}" --configuration-set-name "$P-cs"
+cs 02-named-set-only          "$(allow "$CS/*")"            "${V2[@]}" --configuration-set-name "$P-cs"
+cs 03-named-nothing           "$NONE"                       "${V2[@]}" --configuration-set-name "$P-cs"
+cs 04-named-both              "$(allow "$ID" "$CS/$P-cs")"  "${V2[@]}" --configuration-set-name "$P-cs"
+cs 05-named-explicit-deny     "$(deny "$CS/$P-cs")"         "${V2[@]}" --configuration-set-name "$P-cs"
+cs 06-named-v1                "$(allow "$ID")"              "${V1[@]}" --configuration-set-name "$P-cs"
+cs 07-named-v1-templated      "$(allow "$ID")"              "${V1T[@]}" --configuration-set-name "$P-cs"
+cs 08-named-raw-header        "$(allow "$ID")"              ses send-raw-email --raw-message "$HEADER"
+cs 09-named-raw-member        "$(allow "$ID")"              ses send-raw-email --raw-message "$PLAIN" --configuration-set-name "$P-cs"
+cs 10-raw-member-and-header   "$(allow "$ID" "$CS/$P-cs2")" ses send-raw-email --raw-message "$HEADER" --configuration-set-name "$P-cs2"
+cs 11-named-v2-raw-header     "$(allow "$ID")"              sesv2 send-email --content "{\"Raw\":$HEADER}"
+# A set that does not exist.
+cs 12-missing-identity-only   "$(allow "$ID")"              "${V2[@]}" --configuration-set-name "$P-nope"
+cs 13-missing-every-set       "$(allow "$ID" "$CS/*")"      "${V2[@]}" --configuration-set-name "$P-nope"
+cs 14-missing-every-set-v1    "$(allow "$ID" "$CS/*")"      "${V1[@]}" --configuration-set-name "$P-nope"
+# A template, no set named and no default set yet.
+cs 15-template-identity-only  "$(allow "$ID")"              "${V2T[@]}"
+cs 16-template-v1             "$(allow "$ID")"              "${V1T[@]}"
+cs 17-template-explicit-deny  "$(deny "$TPL")"              "${V2T[@]}"
+# The identity's default set; $M verified.
+rec SES-34/18-put-default aws sesv2 put-email-identity-configuration-set-attributes --email-identity "$M" --configuration-set-name "$P-cs"
+cs 19-default-identity-only   "$(allow "$ID")"              "${V2[@]}"
+cs 20-default-explicit-deny   "$(deny "$CS/$P-cs")"         "${V2[@]}"
+cs 21-default-v1              "$(allow "$ID")"              "${V1[@]}"
+cs 22-default-raw             "$(allow "$ID")"              ses send-raw-email --raw-message "$PLAIN"
+cs 23-default-both            "$(allow "$ID" "$CS/$P-cs")"  "${V2[@]}"
+# An empty set name; the default set cleared first.
+rec SES-34/24-clear-default aws sesv2 put-email-identity-configuration-set-attributes --email-identity "$M"
+printf 'From: %s\r\nTo: success@simulator.amazonses.com\r\nSubject: cs\r\nX-SES-CONFIGURATION-SET:\r\n\r\nb\r\n' "$M" >"$REC/_work/SES-34/empty.eml"
+EMPTY="{\"Data\":\"$(b64 "$REC/_work/SES-34/empty.eml")\"}"
+cs 25-empty-every-set         "$(allow "$ID" "$CS/*")"      "${V2[@]}" --configuration-set-name ''
+cs 26-empty-every-set-v1      "$(allow "$ID" "$CS/*")"      "${V1[@]}" --configuration-set-name ''
+cs 27-empty-header            "$(allow "$ID" "$CS/*")"      ses send-raw-email --raw-message "$EMPTY"
+cs 28-empty-identity-only     "$(allow "$ID")"              "${V2[@]}" --configuration-set-name ''
+# A recipient's identity in the sandbox; $M and $M2 verified.
+export M2=<a second address whose inbox you can read>
+rec SES-34/29-sandbox aws sesv2 get-account
+rec SES-34/30-verify-recipient aws ses verify-email-identity --email-address "$M2"
+# open the link sent to $M2, then:
+IDM="arn:aws:ses:$R:$A:identity/$M" IDR="arn:aws:ses:$R:$A:identity/$M2"
+printf 'From: %s\r\nTo: %s\r\nSubject: cs\r\n\r\nb\r\n' "$M" "$M2" >"$REC/_work/SES-34/recipient.eml"
+V2R=(sesv2 send-email --from-email-address "$M" --destination "ToAddresses=$M2" --content '{"Simple":{"Subject":{"Data":"s"},"Body":{"Text":{"Data":"b"}}}}')
+cs 31-recipient-sender-only   "$(allow "$IDM")"             "${V2R[@]}"
+cs 32-recipient-only          "$(allow "$IDR")"             "${V2R[@]}"
+cs 33-recipient-explicit-deny "$(deny "$IDR")"              "${V2R[@]}"
+cs 34-recipient-both          "$(allow "$IDM" "$IDR")"      "${V2R[@]}"
+cs 35-recipient-v1            "$(allow "$IDM")"             ses send-email --from "$M" --destination "ToAddresses=$M2" --message "$MSG"
+cs 36-recipient-raw           "$(allow "$IDM")"             ses send-raw-email --raw-message "{\"Data\":\"$(b64 "$REC/_work/SES-34/recipient.eml")\"}"
+cs 37-simulator-sender-only   "$(allow "$IDM")"             "${V2[@]}"
+```
+
+Read: 01 denied on `configuration-set/$P-cs` with 04 passing means a named set is evaluated, as understudy has it; 01 passing means it is not. 02 must be denied on the identity. 03 names the resource refused first: the identity is understudy's order. 05 gives the explicit-deny text, and 01's the implicit one; compare both with SES-28's. 06 to 09 and 11 repeat 01 for v1, the templated send, the header and the member of a raw send, and v2 Raw content. 10 passing means the member alone is evaluated when a raw send gives both; a denial names the header's set. 12 denied on `configuration-set/$P-nope` means authorization precedes the set's existence, as understudy has it; a not-found answer means the reverse. 13 and 14 give the not-found answer for a caller with the grant, v2's being unrecorded (SES-17 step 03). 15 and 16 passing mean the template is not evaluated; a denial names its ARN, and 17 tells the same from the Deny side. 19, 21 and 22 denied on the set mean a default set is evaluated, as AWS's guide says, and understudy must then ask about it; passing, with 23 passing too, means it is not. 20 tells the same from the Deny side. 25 to 27 give what AWS answers an empty set name to a caller allowed the send on every set: a validation error, the not-found answer, which is understudy's, or a `MessageId`, the name ignored. 28 denied on `configuration-set/` means AWS forms the nameless ARN and asks about it; understudy asks about the identity alone. 31 denied means a recipient's identity is evaluated in the sandbox, as AWS's guide says, and the denial names the ARN evaluated; passing means it is not, as understudy has it. 32 names which of the two identities is refused first, 33 tells the same as 31 from the Deny side, and 34 must pass. 35 and 36 repeat 31 for v1 and a raw send. 37 shows whether a simulator recipient needs more than the sender's identity. Record the answers in [iam-enforcement-surfaces.md](iam-enforcement-surfaces.md) 10.6 with the fixture paths. Cost: under USD 0.01 when `$M` is verified (each authorized send goes to the simulator or to `$M2`), else 0; 20 min. Teardown:
+
+```sh
+aws sesv2 put-email-identity-configuration-set-attributes --email-identity "$M"
+aws sesv2 delete-configuration-set --configuration-set-name "$P-cs"
+aws sesv2 delete-configuration-set --configuration-set-name "$P-cs2"
+aws sesv2 delete-email-template --template-name "$P-tpl"
+aws iam delete-role-policy --role-name "$P-ses-cs" --policy-name send
+aws iam delete-role --role-name "$P-ses-cs"
+aws ses delete-identity --identity "$M2"   # optional: keep it for the next session
+rm -f "$REC/_work/SES-34/header.eml" "$REC/_work/SES-34/plain.eml" "$REC/_work/SES-34/empty.eml" "$REC/_work/SES-34/recipient.eml"
+```
+
+**SES-35: listing order, and paging while the listing changes.** Settles the UNVERIFIED points of 5.3 and `ses.list.paging`: the order `ListTemplates` and `ListConfigurationSets` list in (the names below are created out of name order; steps 01 and 11); whether a page skips a template that existed throughout when one already listed is deleted before it (step 03), or repeats one when a template is created in between (step 04 against step 05); what a token answers that is no token, that another listing issued, and that was issued before the template after it was deleted (steps 06 to 08); and the deletion case for identities and for a v2 listing (steps 09, 10, 12 and 13). `--no-paginate` keeps the CLI from following `NextToken` itself, and with it `--max-items` and `--next-token` are the operation's own members.
+
+```sh
+for n in q c x a m; do
+  aws ses create-template --template "{\"TemplateName\":\"$P-$n\",\"TextPart\":\"t\"}"
+  aws ses create-configuration-set --configuration-set "Name=$P-$n"
+  aws ses verify-domain-identity --domain "$P-$n.example.org" >/dev/null
+done
+out() { sed '$d' "$REC/$1.out"; }   # what a rec step's CLI printed, without the exit line
+rec SES-35/01-templates-all aws ses list-templates --no-paginate --max-items 100
+rec SES-35/02-templates-page1 aws ses list-templates --no-paginate --max-items 2
+T=$(out SES-35/02-templates-page1 | jq -r .NextToken)
+aws ses delete-template --template-name "$(out SES-35/02-templates-page1 | jq -r '.TemplatesMetadata[0].Name')"
+rec SES-35/03-templates-page2-after-delete aws ses list-templates --no-paginate --max-items 2 --next-token "$T"
+T2=$(out SES-35/03-templates-page2-after-delete | jq -r .NextToken)
+aws ses create-template --template "{\"TemplateName\":\"$P-new\",\"TextPart\":\"t\"}"
+rec SES-35/04-templates-rest-after-create aws ses list-templates --no-paginate --max-items 100 --next-token "$T2"
+rec SES-35/05-templates-all-after aws ses list-templates --no-paginate --max-items 100
+rec SES-35/06-token-forged aws ses list-templates --no-paginate --next-token forged
+I=$(aws ses list-identities --no-paginate --max-items 1 | jq -r .NextToken)
+rec SES-35/07-token-foreign aws ses list-templates --no-paginate --next-token "$I"
+aws ses delete-template --template-name "$(out SES-35/03-templates-page2-after-delete | jq -r '.TemplatesMetadata[0].Name')"
+rec SES-35/08-token-before-deleted aws ses list-templates --no-paginate --max-items 2 --next-token "$T"
+rec SES-35/09-identities-page1 aws ses list-identities --no-paginate --identity-type Domain --max-items 2
+I=$(out SES-35/09-identities-page1 | jq -r .NextToken)
+aws ses delete-identity --identity "$(out SES-35/09-identities-page1 | jq -r '.Identities[0]')"
+rec SES-35/10-identities-page2-after-delete aws ses list-identities --no-paginate --identity-type Domain --max-items 2 --next-token "$I"
+rec SES-35/11-sets-all aws ses list-configuration-sets --no-paginate --max-items 100
+v2 SES-35/12-v2-templates-page1 GET '/v2/email/templates?PageSize=2'
+body() { tail -n 1 "$REC/$1.http"; }   # the JSON body a v2 step received
+V=$(body SES-35/12-v2-templates-page1 | jq -r .NextToken)
+aws sesv2 delete-email-template --template-name "$(body SES-35/12-v2-templates-page1 | jq -r '.TemplatesMetadata[0].TemplateName')"
+v2 SES-35/13-v2-templates-page2-after-delete GET "/v2/email/templates?PageSize=2&NextToken=$(jq -rn --arg t "$V" '$t|@uri')"
+```
+In `notes.md`, write the creation order beside the order steps 01 and 11 list, and for steps 03, 04, 10 and 13 the names each page holds against the names that existed throughout. The account's other templates, sets and identities are in the pages too: list them before step 01 and leave them out of the comparison. If step 02 returns no `NextToken`, the account holds too few templates for a second page: stop and note it. Cost 0, 5 min. Teardown: shared (the names match the prefix filter), plus `aws ses delete-configuration-set` for each `$P-` set.
+
 ### 12.3 Results of 2026-11-03
 
 Recorded in us-east-2 from a sandbox account (`ProductionAccessEnabled` false, quota 200 and 1, plan `ESSENTIALS`) with no verified identity and no readable mailbox: `$M` was `us1103-me@example.com`, which stayed `Pending`, so every step that sends from `$M` is n/a. Fixtures and per-step verdicts are under `testdata/parity/ses/<case>/`; the v1 steps of the cases marked replayed run in `internal/parity` (the v2 REST steps are skipped until the replayer routes REST).
@@ -1034,6 +1219,7 @@ For the steps that deliver to the inbox (SES-19 `labeled-me`, SES-22), save the 
 [tf-v2-del]: https://github.com/hashicorp/terraform-provider-aws/blob/v6.68.0/internal/service/sesv2/email_identity.go#L245-L263
 [tf-v2-arn]: https://github.com/hashicorp/terraform-provider-aws/blob/v6.68.0/internal/service/sesv2/email_identity.go#L358-L360
 [tf-v2-test]: https://github.com/hashicorp/terraform-provider-aws/blob/v6.68.0/internal/service/sesv2/email_identity_test.go#L23-L89
+[tf-v2-test-key]: https://github.com/hashicorp/terraform-provider-aws/blob/v6.68.0/internal/service/sesv2/email_identity_test.go
 [tf-v2-tags]: https://github.com/hashicorp/terraform-provider-aws/blob/v6.68.0/internal/service/sesv2/tags_gen.go#L26-L130
 [tf-cs-create]: https://github.com/hashicorp/terraform-provider-aws/blob/v6.68.0/internal/service/ses/configuration_set.go#L101-L173
 [tf-cs-read]: https://github.com/hashicorp/terraform-provider-aws/blob/v6.68.0/internal/service/ses/configuration_set.go#L175-L217
@@ -1063,10 +1249,15 @@ For the steps that deliver to the inbox (SES-19 `labeled-me`, SES-22), save the 
 [ex-js-dir]: https://github.com/awsdocs/aws-doc-sdk-examples/tree/a352b0479dfad38b850d4daed9e28de4020aa30e/javascriptv3/example_code/ses/src
 [ex-js-att]: https://github.com/awsdocs/aws-doc-sdk-examples/blob/a352b0479dfad38b850d4daed9e28de4020aa30e/javascriptv3/example_code/ses/src/send-with-attachments.js#L7-L14
 [ex-py]: https://github.com/awsdocs/aws-doc-sdk-examples/tree/a352b0479dfad38b850d4daed9e28de4020aa30e/python/example_code
+[bc-pag1]: https://github.com/boto/botocore/blob/90ffd2092716bd2792a7eceb0dedfb59af833496/botocore/data/ses/2010-12-01/paginators-1.json
+[bc-pag2]: https://github.com/boto/botocore/blob/90ffd2092716bd2792a7eceb0dedfb59af833496/botocore/data/sesv2/2019-09-27/paginators-1.json
 [d-sandbox]: https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html
 [d-err]: https://docs.aws.amazon.com/ses/latest/dg/troubleshoot-error-messages.html
 [d-sim]: https://docs.aws.amazon.com/ses/latest/dg/send-an-email-from-console.html#send-email-simulator
 [d-ident]: https://docs.aws.amazon.com/ses/latest/dg/creating-identities.html
+[d-dkim]: https://docs.aws.amazon.com/ses/latest/dg/send-email-authentication-dkim.html
+[d-dkim-easy]: https://docs.aws.amazon.com/ses/latest/dg/send-email-authentication-dkim-easy-managing.html
+[d-gr-dkim]: https://docs.aws.amazon.com/general/latest/gr/ses.html
 [d-ident-email]: https://docs.aws.amazon.com/ses/latest/dg/creating-identities.html#default-config-set-at-create-api
 [d-quotas]: https://docs.aws.amazon.com/ses/latest/dg/quotas.html
 [d-raw]: https://docs.aws.amazon.com/ses/latest/dg/send-email-raw.html

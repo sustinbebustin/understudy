@@ -53,6 +53,8 @@ the archives are identical
 
 Loading replaces all state, stops running Lambda environments, and sets the clock to the snapshot's time, even if that is earlier. It leaves the journal as it is: the journal is history, not state (`docs/ARCHITECTURE.md` 10). DynamoDB tables are exported through DynamoDB Local when the snapshot is saved and re-created from the archive when it is loaded.
 
+Text a request stored that is not UTF-8, such as a Latin-1 byte in a parameter value, is saved with U+FFFD in place of each invalid byte. Of two entries of one map, such as two tags, whose keys become equal that way, one is kept. A running Step Functions execution goes on after the load with the replaced text.
+
 An archive is capped at 1 GiB, counted decompressed. A save that would pass the cap is refused with nothing saved, and a larger archive is refused on load, at start or under `--persist`. Raise the cap up to 4 GiB with `serve --snapshot-max-bytes` (`UNDERSTUDY_SNAPSHOT_MAX_BYTES`, file key `snapshotMaxBytes`).
 
 ## Snapshots as fixtures
@@ -63,9 +65,9 @@ Build an expensive state once (a Terraform apply, a seeded dataset), save it, an
 understudy serve --load-snapshot fixtures/base.tar
 ```
 
-or load it between tests with `understudy snapshot load`.
+or load it between tests with `understudy snapshot load`. A client that is still writing when the load runs, overwriting or deleting the fixture's objects, does not fail the load. The load does not hold that client's requests back, though: one that arrives while the state is being replaced can be answered that its resource does not exist (`NoSuchBucket` for a `PutObject` to a bucket both states hold), and one that arrives after the load changes the loaded state. Stop what writes before the load when a test needs the fixture exactly.
 
-The archive format is version 0 until the first release. An archive whose service sections were written by a schema version this understudy does not read is refused with a message naming the versions, never loaded wrongly. DynamoDB and Lambda also read the sections some earlier versions wrote, so their saved state survives an upgrade.
+The archive format is version 0 until the first release. An archive whose service sections were written by a schema version this understudy does not read is refused with a message naming the versions, never loaded wrongly. DynamoDB, Lambda and SES also read the sections some earlier versions wrote, so their saved state survives an upgrade.
 
 ## Persistence across restarts
 
@@ -75,7 +77,7 @@ Persistence is off by default. With `--persist`, understudy keeps its state in a
 understudy serve --persist ./.understudy
 ```
 
-It writes a checkpoint every 30 seconds of wall time while state changes (`--persist-every`) and on a clean shutdown, so a crash loses at most that interval. A change is anything a restart restores: resources, fault rules, the clock's mode or a frozen clock's time, a seeded id draw, or a journaled event, so any API call counts, read-only ones included. Emulator time passing on a running or scaled clock, and an advance of one, are not changes on their own: an idle server writes nothing, and such an advance is saved with the next change or at shutdown. On a restart, a running clock keeps its offset from wall time at the last checkpoint, so an `understudy clock advance` survives however long the server was stopped; a frozen clock holds its time, and a scaled one resumes from its saved time. `snapshot load` keeps the archive's time in every mode. The directory is locked while a server uses it. Under `--persist`, DynamoDB Local keeps its tables in the same directory.
+It writes a checkpoint every 30 seconds of wall time while state changes (`--persist-every`) and on a clean shutdown, so a crash loses at most that interval. Object bodies, stream records and the like are on disk before a checkpoint names them; when the disk refuses one, the log gets a warning and the checkpoint writes it again. If the disk refuses it once more the checkpoint fails, also with a warning, the last saved state stays, and the next checkpoint tries again. A change is anything a restart restores: resources, fault rules, the clock's mode or a frozen clock's time, a seeded id draw, or a journaled event, so any API call counts, read-only ones included. Emulator time passing on a running or scaled clock, and an advance of one, are not changes on their own: an idle server writes nothing, and such an advance is saved with the next change or at shutdown. On a restart, a running clock keeps its offset from wall time at the last checkpoint, so an `understudy clock advance` survives however long the server was stopped; a frozen clock holds its time, and a scaled one resumes from its saved time. `snapshot load` keeps the archive's time in every mode. The directory is locked while a server uses it. Under `--persist`, DynamoDB Local keeps its tables in the same directory. It writes them as they change rather than at checkpoints, so after a crash understudy and DynamoDB Local can disagree about a table created or deleted since the last one: a created table keeps its items but loses its tags, TTL setting and stream until you delete it and create it again, and a deleted one is gone though `understudy resources` still lists it.
 
 With persistence on, `--on-server` saves to and loads from the server's own `<dir>/snapshots/`, which avoids sending the archive over the connection:
 
@@ -105,6 +107,30 @@ understudy reset --clock --faults
 ```
 
 A reset drops state, all of it or for the services, accounts and regions named, and keeps the clock and fault rules unless `--clock` or `--faults` is given. It is faster than a restart: pulled images stay, and DynamoDB Local keeps running with its tables dropped.
+
+The deliveries understudy accepted and has not made yet, such as an SNS fan-out still on its way to its queues or a delivery waiting for a retry, are state too, held under the service name `outbox`. A reset of everything drops them and none is attempted afterwards, so a queue created after the reset under a name used before it receives nothing from before it. You do not need to settle first:
+
+```sh
+aws sns publish --topic-arn arn:aws:sns:us-east-1:000000000000:orders --message before-the-reset
+understudy reset
+aws sqs create-queue --queue-name work
+understudy settle
+aws sqs get-queue-attributes --queue-url http://127.0.0.1:4566/000000000000/work --attribute-names ApproximateNumberOfMessages
+```
+
+```json
+{
+    "Attributes": {
+        "ApproximateNumberOfMessages": "0"
+    }
+}
+```
+
+A Lambda invocation still running when the reset arrives finishes first, and its log lines go with the state it ran in: `/aws/lambda/<function>` does not come back. `understudy reset --service lambda` keeps the log groups, those lines included.
+
+Two limits. A delivery to a queue, topic, event bus, bucket or state machine either took effect before the reset, and was dropped with the rest of the state, or does not happen; one a latency [fault rule](faults.md) is still holding does not happen. The exception is an event S3, Parameter Store or a CloudWatch alarm sends to the default event bus while a latency rule holds `eventbridge.PutServiceEventInternal`: it reaches the bus when the hold ends, and an EventBridge rule created after the reset receives it. But work a delivery has already started outside understudy's state is not recalled: an HTTP POST to an `http` or `https` subscription that is on the wire when the reset arrives still reaches its endpoint, and nothing is retried or dead-lettered for it. And `--service` resets only the services named: `understudy reset --service sqs` leaves the deliveries pending into SQS, which are then attempted against the queues that exist when they fall due. Name `outbox` as well, `understudy reset --service sqs --service outbox`, to drop them. `understudy resources --service outbox` lists what is pending.
+
+A snapshot load replaces state the same way: the deliveries pending before the load are not attempted after it, and those the archive holds are.
 
 ## Treat archives as secrets
 

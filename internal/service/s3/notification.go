@@ -23,6 +23,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/registry"
 	"github.com/sustinbebustin/understudy/internal/service/s3/notify"
+	"github.com/sustinbebustin/understudy/internal/serviceevent"
 )
 
 // bindNotification binds the event notification operations.
@@ -40,8 +41,12 @@ func (s *Service) bindNotification(b s3api.Binder) {
 // notificationNote is PutBucketNotificationConfiguration's coverage note.
 // AWS refuses a destination whose policy does not admit S3 at validation
 // (iam-enforcement-surfaces.md 8.3); understudy does so only under
-// iam.enforce=enforce, like its other configuration-time checks.
-const notificationNote = "deliveries to SQS, SNS and Lambda; an EventBridge configuration is stored but sends nothing; " +
+// iam.enforce=enforce, like its other configuration-time checks. The
+// EventBridge events are busEvent's (s3.md 13.3).
+const notificationNote = "deliveries to SQS, SNS and Lambda; " +
+	"an EventBridge configuration puts Object Created, Object Deleted, Object Tags Added, Object Tags Deleted and Object Retention Updated events on the default bus, " +
+	"with details that follow AWS's documentation as no recording covers them (the s3.eventbridge.* switches), from the next object change where AWS takes about five minutes, " +
+	"and sends no Object Multipart Upload Part Created or Object Multipart Upload Aborted event; " +
 	"destination validation checks existence, refuses FIFO queues and topics, and asks whether each destination's policy admits s3.amazonaws.com from the bucket: " +
 	"under iam.enforce=enforce a refusal fails the call, under advise it is journaled, and under off it is not asked, where AWS refuses in every case; " +
 	"a destination whose policy refuses S3 later refuses each notification under enforce, which is dropped (s3.notification.delivery-denied)"
@@ -163,7 +168,8 @@ type unvalidated struct {
 	name, value string
 }
 
-// s3Principal is the service principal S3 delivers notifications as.
+// s3Principal is S3's service principal: what it delivers notifications
+// as, and what a replication role is passed to.
 const s3Principal = "s3.amazonaws.com"
 
 // checkDestinations looks up every destination as S3 would before it
@@ -337,12 +343,13 @@ func (e *DestinationCheckError) Error() string {
 }
 
 // requestOf is the call as a notification echoes it: x-amz-request-id and
-// x-amz-id-2 as the response carried them, the caller's principal id, and
-// the loopback address understudy listens on, as the call carries no peer
-// address.
+// x-amz-id-2 as the response carried them, the caller's principal id and
+// its requester, and the loopback address understudy listens on, as the
+// call carries no peer address.
 func requestOf(c *kernel.Call) notify.Request {
 	id := string(c.ID())
-	return notify.Request{ID: id, HostID: restxml.HostID(id), Principal: principalID(c.Principal()), SourceIP: "127.0.0.1"}
+	p := c.Principal()
+	return notify.Request{ID: id, HostID: restxml.HostID(id), Principal: principalID(p), Requester: requester(p), SourceIP: "127.0.0.1"}
 }
 
 // principalID is userIdentity.principalId: "AWS:" and the caller's unique
@@ -370,8 +377,8 @@ func notifyBucket(b *Bucket) notify.Bucket {
 }
 
 // event is an object change that event notifications report: the object
-// it changed and what happened to it. The sequencer of a Created or
-// Removed change is left zero; notify stamps it.
+// it changed and what happened to it. The sequencer of a Created, Removed
+// or Retained change is left zero; notify stamps it.
 type event struct {
 	key       string
 	versionID string
@@ -380,18 +387,20 @@ type event struct {
 
 // notify raises ev to the notification configuration of b that selects
 // it, if any (Parse refuses two that select one change), as a Deliver
-// effect of the write w that commits the change. The record's time is the
-// commit instant, and its sequencer is notify.Next of that instant after
-// the bucket's last one: bucket-wide, so it strictly increases per key
-// though the clock stands still or is restored to an earlier time, and
-// kept in the snapshotted Bucket.
+// effect of the write w that commits the change, and, when b's
+// configuration enables EventBridge, as the event w's commit queues for
+// the default bus (s3.md 13.3). The record's time is the commit instant,
+// and its sequencer is notify.Next of that instant after the bucket's
+// last one: bucket-wide, so it strictly increases per key though the
+// clock stands still or is restored to an earlier time, and kept in the
+// snapshotted Bucket.
 func (s *Service) notify(w objectTx, b *Bucket, ev event) {
 	if b.Notification == nil {
 		return
 	}
 	at := w.now.Wire()
 	b.Sequencer = notify.Next(b.Sequencer, at)
-	reqs, err := notifications(b, ev, at, w.request)
+	got, err := notifications(b, ev, at, w.request)
 	if err != nil {
 		// The change is valid and stays; only its notifications are lost,
 		// to a defect in this package. The seam has no context to log with.
@@ -399,30 +408,57 @@ func (s *Service) notify(w objectTx, b *Bucket, ev event) {
 			slog.String("bucket", b.Name), slog.String("key", ev.key), slog.String("error", err.Error()))
 		return
 	}
-	for i := range reqs {
-		w.tx.Deliver(reqs[i])
+	for i := range got.deliveries {
+		w.tx.Deliver(got.deliveries[i])
+	}
+	if got.bus != nil {
+		*w.bus = append(*w.bus, *got.bus)
 	}
 }
 
-// notifications are the deliveries ev raises in b at the given time, for
-// the call req, with b's last sequencer.
-func notifications(b *Bucket, ev event, at time.Time, req notify.Request) ([]delivery.Request, error) {
+// raised is what one object change sends out of S3: the deliveries to the
+// destinations whose configuration selects it, and its EventBridge event,
+// nil unless the bucket's configuration enables EventBridge.
+type raised struct {
+	deliveries []delivery.Request
+	bus        *serviceevent.Event
+}
+
+// notifications are what ev raises in b at the given time, for the call
+// req, with b's last sequencer.
+func notifications(b *Bucket, ev event, at time.Time, req notify.Request) (raised, error) {
 	cfg, err := notify.ParseStored(b.Name, *b.Notification)
 	if err != nil {
-		return nil, fmt.Errorf("the stored notification configuration no longer parses: %w", err)
+		return raised{}, fmt.Errorf("the stored notification configuration no longer parses: %w", err)
 	}
+	// The null version has no id to send, on a bucket never versioned
+	// (s3.md 13.2, 13.3) and, inferred, on one whose versioning is
+	// suspended (s3.eventbridge.null-version for the EventBridge event).
 	version := ev.versionID
 	if version == nullVersion {
 		version = ""
 	}
-	return cfg.Requests(notify.Event{
+	change := notify.Event{
 		Time: at, Region: b.Home.Region.String(), Bucket: notifyBucket(b),
 		Key: ev.key, VersionID: version, Change: sequenced(ev.change, b.Sequencer), Request: req,
-	})
+	}
+	deliveries, err := cfg.Requests(change)
+	if err != nil {
+		return raised{}, err
+	}
+	out := raised{deliveries: deliveries}
+	if cfg.EventBridge {
+		e, err := busEvent(b, change)
+		if err != nil {
+			return raised{}, err
+		}
+		out.bus = &e
+	}
+	return out, nil
 }
 
-// sequenced is c with seq as its sequencer; a Tagged or Retained change
-// carries none.
+// sequenced is c with seq as its sequencer; a Tagged change carries none.
+// Only the EventBridge event of a Retained change carries it.
 func sequenced(c notify.Change, seq notify.Sequencer) notify.Change {
 	switch c := c.(type) {
 	case notify.Created:
@@ -431,7 +467,10 @@ func sequenced(c notify.Change, seq notify.Sequencer) notify.Change {
 	case notify.Removed:
 		c.Sequencer = seq
 		return c
-	case notify.Tagged, notify.Retained:
+	case notify.Retained:
+		c.Sequencer = seq
+		return c
+	case notify.Tagged:
 	}
 	return c
 }

@@ -161,13 +161,7 @@ func (s *Service) receive(c *kernel.Call, st *State, q queueRef, queue *Queue, p
 // dropExpired deletes the messages past the queue's retention at now, as
 // their retention timers would (sqs.md 7.3), and reports whether any was.
 func (s *Service) dropExpired(tx *kernel.Tx, st *State, q queueRef, queue *Queue, now clock.Instant) bool {
-	retention := seconds(queue.Attributes.MessageRetentionPeriod)
-	var expired []int
-	for i, m := range queue.Messages.all() {
-		if m.expired(retention, now) {
-			expired = append(expired, i)
-		}
-	}
+	expired := queue.Messages.expired(seconds(queue.Attributes.MessageRetentionPeriod), now)
 	s.removeMessages(tx, st, q, queue, expired)
 	return len(expired) > 0
 }
@@ -182,9 +176,10 @@ const backAfterReceives = 3
 // queue offers its receivable messages oldest first; when its
 // maxReceiveCount is above backAfterReceives, the messages received that
 // many times come after all the others. A FIFO queue offers group by
-// group, in the order the groups first appear, each group's messages in
-// send order until the first that is not receivable: a group with a
-// message in flight ahead of the rest is closed (sqs.md 8.1).
+// group, each group's messages in send order until the first that is not
+// receivable: a group with a message in flight ahead of the rest is closed
+// (sqs.md 8.1). AWS leaves the order between groups open; here it is that
+// of their first messages.
 func plan(st *State, q queueRef, queue *Queue, limit int, now clock.Instant) (take, move []int) {
 	p := planner{queue: queue, limit: limit, redrive: redriveLimit(st, q, queue), now: now}
 	if queue.FIFO == nil {
@@ -213,20 +208,14 @@ func (p *planner) moves(m *Message) bool {
 	return p.redrive > 0 && m.receiveCount() >= p.redrive
 }
 
-// offer considers m, message i, reporting whether it was receivable: one
-// past the redrive limit is moved, any other taken while there is room.
-func (p *planner) offer(i int, m *Message) bool {
-	if !m.visible(p.now) {
-		return false
-	}
+// offer adds m, receivable message i, to a receive that is not full: one
+// past the redrive limit is moved, any other taken.
+func (p *planner) offer(i int, m *Message) {
 	if p.moves(m) {
 		p.move = append(p.move, i)
-		return true
+		return
 	}
-	if !p.full() {
-		p.take = append(p.take, i)
-	}
-	return true
+	p.take = append(p.take, i)
 }
 
 // standard offers a standard queue's messages oldest first, those sent to
@@ -240,10 +229,10 @@ func (p *planner) standard() {
 	p.pass(func(m *Message) bool { return m.receiveCount() >= backAfterReceives })
 }
 
-// pass offers, oldest first, the messages pick selects until the receive
-// is full.
+// pass offers, oldest first, the receivable messages pick selects until the
+// receive is full.
 func (p *planner) pass(pick func(*Message) bool) {
-	for i, m := range p.queue.Messages.all() {
+	for i, m := range p.queue.Messages.receivable(p.now) {
 		if p.full() {
 			return
 		}
@@ -254,58 +243,25 @@ func (p *planner) pass(pick func(*Message) bool) {
 }
 
 // fifo offers a FIFO queue's messages group by group, each group up to its
-// first message that is not receivable.
+// first message that is not receivable, until the receive is full. It reads
+// the messages it offers and at most one more of each group, whatever the
+// backlog, and passes the groups known to be blocked unread
+// (receivableGroups).
 func (p *planner) fifo() {
-	for _, group := range p.groups() {
-		for _, c := range group {
-			if p.full() || !p.offer(c.i, c.m) {
+	ms := &p.queue.Messages
+	for group := range ms.receivableGroups(p.now) {
+		for _, pos := range group.at {
+			if p.full() {
+				return
+			}
+			chunk, at := ms.seek(pos)
+			m := ms.message(chunk, at)
+			if !m.visible(p.now) {
 				break
 			}
+			p.offer(ms.indexOf(chunk, at), m)
 		}
 	}
-}
-
-// candidate is message m, at index i, as a FIFO receive may offer it.
-type candidate struct {
-	i int
-	m *Message
-}
-
-// groups returns the messages fifo may offer, by group, the groups in the
-// order their first message appears: each group's messages in send order
-// up to its first that is not receivable, which closes the group, or up to
-// the limit-th that a receive would take, past which the receive is full.
-// Stopping there keeps a receive's cost to what it can offer, not the
-// backlog.
-func (p *planner) groups() [][]candidate {
-	type group struct {
-		taken  int
-		closed bool
-	}
-	var out [][]candidate
-	var state []group
-	at := map[string]int{}
-	for i, m := range p.queue.Messages.all() {
-		g, ok := at[m.GroupID]
-		if !ok {
-			g = len(out)
-			at[m.GroupID] = g
-			out = append(out, nil)
-			state = append(state, group{})
-		}
-		if state[g].closed {
-			continue
-		}
-		out[g] = append(out[g], candidate{i: i, m: m})
-		switch {
-		case !m.visible(p.now):
-			state[g].closed = true
-		case !p.moves(m):
-			state[g].taken++
-			state[g].closed = state[g].taken == p.limit
-		}
-	}
-	return out
 }
 
 // redriveLimit is the maxReceiveCount of the queue's redrive policy, or 0

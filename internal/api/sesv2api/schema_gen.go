@@ -1971,9 +1971,9 @@ var memberListTenantsOutput_NextToken = smithy.Member{Name: "NextToken", Index: 
 
 var schemaMailFromAttributes = smithy.Schema{ID: "com.amazonaws.sesv2#MailFromAttributes", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberMailFromAttributes_MailFromDomain, &memberMailFromAttributes_MailFromDomainStatus, &memberMailFromAttributes_BehaviorOnMxFailure}}
 
-var memberMailFromAttributes_MailFromDomain = smithy.Member{Name: "MailFromDomain", Index: 0, Target: &schemaMailFromDomainName, Required: true}
+var memberMailFromAttributes_MailFromDomain = smithy.Member{Name: "MailFromDomain", Index: 0, Target: &schemaMailFromDomainName}
 
-var memberMailFromAttributes_MailFromDomainStatus = smithy.Member{Name: "MailFromDomainStatus", Index: 1, Target: &schemaMailFromDomainStatus, Required: true}
+var memberMailFromAttributes_MailFromDomainStatus = smithy.Member{Name: "MailFromDomainStatus", Index: 1, Target: &schemaMailFromDomainStatus}
 
 var memberMailFromAttributes_BehaviorOnMxFailure = smithy.Member{Name: "BehaviorOnMxFailure", Index: 2, Target: &schemaBehaviorOnMxFailure, Required: true}
 

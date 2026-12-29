@@ -15,8 +15,9 @@ import (
 const stateVersion = 1
 
 // State is the CloudWatch Logs state of one account and region. Records are
-// values replaced on change: an event slice is never written in place, so a
-// slice read out of a cell never aliases a later write.
+// values replaced on change. An event slice is replaced, resliced or
+// extended past its length (merge); the events below a length are never
+// rewritten, so a slice read out of a cell never shows a later write.
 type State struct {
 	Groups map[string]Group `json:"groups"`
 	// LastSeq is the sequence number of the latest ingested event; every
@@ -58,6 +59,12 @@ type Stream struct {
 	// LastSeq is the sequence number of the latest event stored in the
 	// stream, which its sequence token carries.
 	LastSeq uint64 `json:"lastSeq,omitempty"`
+	// dead counts the events retention dropped from the front of Events
+	// that its array still holds: reslicing keeps them and their messages
+	// reachable. expire moves the stream to a new array before they are
+	// as many as its events. It is zero for a new array, a decoded one
+	// included, so it is never persisted.
+	dead int
 }
 
 // Event is one stored log event.

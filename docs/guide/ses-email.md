@@ -106,6 +106,35 @@ The list applies when an identity is created, and an identity verified this way 
 
 `aws_ses_domain_identity_verification` polls until the domain reads `Success`, for up to 45 minutes. A domain understudy cannot verify stays `Pending`, so the apply waits out the whole timeout and then fails. List every domain such a resource names in `ses.verifiedIdentities`, and the resource completes at once. `aws_ses_email_identity` and `aws_sesv2_email_identity` do not wait: the provider accepts a `Pending` identity.
 
+### DKIM attributes of a v2 domain
+
+A domain made with `CreateEmailIdentity` gets three DKIM tokens. `GetEmailIdentity` returns them with `SigningHostedZone`, the zone their CNAME records point into:
+
+```sh
+aws sesv2 create-email-identity --email-identity shop.example.org \
+  --dkim-signing-attributes NextSigningKeyLength=RSA_1024_BIT
+aws sesv2 get-email-identity --email-identity shop.example.org --query DkimAttributes
+```
+
+```text
+{
+    "SigningEnabled": true,
+    "Status": "PENDING",
+    "Tokens": [
+        "gyahg1dfb446zr178lv4fm6q9yurxegw",
+        "92aojbxnjzgc96lejijo8wy02w8rm4sc",
+        "pnrmli2k177fbcchiqxuwzl9ssx373a6"
+    ],
+    "SigningHostedZone": "dkim.amazonses.com",
+    "SigningAttributesOrigin": "AWS_SES",
+    "NextSigningKeyLength": "RSA_1024_BIT",
+    "CurrentSigningKeyLength": "RSA_1024_BIT",
+    "LastKeyGenerationTimestamp": "2026-12-26T21:47:30.558000+00:00"
+}
+```
+
+understudy signs nothing and queries no DNS, so the DKIM status stays `PENDING`. `PutEmailIdentityDkimSigningAttributes` stores a key length, which reads back as `NextSigningKeyLength`, or a Bring Your Own DKIM selector, and changes neither the status, the tokens nor `CurrentSigningKeyLength`. Terraform's `next_signing_key_length` can therefore change in place. [How understudy differs from AWS](differences.md#ses) lists what is not recorded.
+
 ## The sandbox
 
 Each account and region starts in the sandbox, as on AWS. The sender must be verified, and so must every recipient unless it is a mailbox simulator address such as `success@simulator.amazonses.com`:
@@ -312,9 +341,9 @@ understudy ses messages --output json | jq '.messages[0] | {subject, text, html,
 v1 and v2 templates are one store: `aws sesv2 create-email-template` makes a template `aws ses send-templated-email` can use, and `aws ses create-template` one that v2 `Template` content can name. v2 templates also carry tags, read and changed through the template's ARN:
 
 ```sh
-aws sesv2 create-email-template --template-name welcome \
+aws sesv2 create-email-template --template-name greeting \
   --template-content '{"Subject":"Hi {{name}}","Text":"Dear {{name}}"}' --tags Key=team,Value=mail
-aws sesv2 list-tags-for-resource --resource-arn arn:aws:ses:us-east-1:000000000000:template/welcome
+aws sesv2 list-tags-for-resource --resource-arn arn:aws:ses:us-east-1:000000000000:template/greeting
 ```
 
 ```json
@@ -330,9 +359,54 @@ aws sesv2 list-tags-for-resource --resource-arn arn:aws:ses:us-east-1:0000000000
 
 A v2 template operation on a template the account and region do not hold is `NotFoundException`, `DeleteEmailTemplate` included; v1 `DeleteTemplate` of one succeeds.
 
+Templates list in creation order, 10 to a page unless the call asks for another size. A page's `NextToken` names the template the next page starts at, so a teardown loop that deletes each page as it reads it reaches every template, and one created meanwhile is not listed twice. The pages below are those of a store that holds no other template, so `welcome` and `greeting` from above go first:
+
+```sh
+for n in welcome greeting; do aws ses delete-template --template-name "$n"; done
+for n in invoice receipt reminder; do aws ses create-template --template "TemplateName=$n,TextPart=Hello"; done
+aws ses list-templates --no-paginate --max-items 2
+```
+
+```json
+{
+    "TemplatesMetadata": [
+        {
+            "Name": "invoice",
+            "CreatedTimestamp": "2026-10-30T09:00:00+00:00"
+        },
+        {
+            "Name": "receipt",
+            "CreatedTimestamp": "2026-10-30T09:00:00+00:00"
+        }
+    ],
+    "NextToken": "djF8c2VzLkxpc3RUZW1wbGF0ZXN8MDAwMDAwMDAwMDAwMDAwMDAwMDU"
+}
+```
+
+The token's text depends on the templates the store has held, deleted ones included, so take it from the page:
+
+```sh
+token=$(aws ses list-templates --no-paginate --max-items 2 | jq -r .NextToken)
+aws ses delete-template --template-name invoice
+aws ses list-templates --no-paginate --max-items 2 --next-token "$token"
+```
+
+```json
+{
+    "TemplatesMetadata": [
+        {
+            "Name": "reminder",
+            "CreatedTimestamp": "2026-10-30T09:00:00+00:00"
+        }
+    ]
+}
+```
+
+The identity and configuration set listings page the same way, and each API's listing reads only the tokens its own pages issued. The token is understudy's own and opaque: treat it as AWS's, a value to pass back unread. What AWS lists when templates change between pages is unrecorded ([differences](differences.md#ses)).
+
 ## Configuration sets
 
-An identity can carry a default set: `CreateEmailIdentity` takes `ConfigurationSetName` (the set must exist), `PutEmailIdentityConfigurationSetAttributes` sets or clears it, and `GetEmailIdentity` returns it. A send that names no set records the default of its sender, but only when that identity is verified; an address's default overrides its domain's, and a set named in the request or in `X-SES-CONFIGURATION-SET` always wins. A default naming a set that was deleted since applies nothing (inferred). `PutEmailIdentityDkimSigningAttributes` stores a BYODKIM selector and never changes a DKIM status.
+An identity can carry a default set: `CreateEmailIdentity` takes `ConfigurationSetName` (the set must exist), `PutEmailIdentityConfigurationSetAttributes` sets or clears it, and `GetEmailIdentity` returns it. A send that names no set records the default of its sender, but only when that identity is verified; an address's default overrides its domain's, and a set named in the request or in `X-SES-CONFIGURATION-SET` always wins. A default naming a set that was deleted since applies nothing (inferred).
 
 A configuration set made with either API is one store, as identities and templates are. A send names one with `ConfigurationSetName`, or a raw send with the `X-SES-CONFIGURATION-SET` header. A set the account and region do not hold is refused before the sender is checked, as on AWS, and a set that exists is recorded on the message as `configurationSet`:
 
@@ -392,7 +466,66 @@ aws sesv2 get-configuration-set --configuration-set-name marketing
 
 ## Policies on sends
 
-Under `--iam-enforce enforce` or `advise` ([Policies](policy.md)), a send is authorized as `ses:SendEmail` (v2 Raw content as `ses:SendRawEmail`, v1 `SendTemplatedEmail` as `ses:SendTemplatedEmail`) on the sender's identity, and a denied send answers SES's own text: `User '<principal arn>' is not authorized to perform 'ses:SendEmail' on resource '<identity arn>'`.
+Under `--iam-enforce enforce` or `advise` ([Policies](policy.md)), a send is authorized as `ses:SendEmail` (v2 Raw content as `ses:SendRawEmail`, v1 `SendTemplatedEmail` as `ses:SendTemplatedEmail`) on the sender's identity, and a denied send answers SES's own text: `User '<principal arn>' is not authorized to perform 'ses:SendEmail' on resource '<arn>'`, the ARN that of the identity or of the configuration set below.
+
+A send that names a configuration set, by `ConfigurationSetName` or a raw message's `X-SES-CONFIGURATION-SET` header, is authorized on the set as well: `arn:aws:ses:<region>:<account>:configuration-set/<name>`. The policy needs the action on both, as the policy AWS's guide gives an application has it. A user allowed `ses:Send*` on `identity/sender@example.com` alone sends without a set and is refused with one:
+
+```sh
+aws sesv2 send-email --from-email-address sender@example.com --destination ToAddresses=success@simulator.amazonses.com \
+  --content 'Simple={Subject={Data=Hi},Body={Text={Data=Hello}}}' --configuration-set-name orders
+```
+
+```text
+aws: [ERROR]: An error occurred (AccessDeniedException) when calling the SendEmail operation: User 'arn:aws:iam::000000000000:user/identity-only' is not authorized to perform 'ses:SendEmail' on resource 'arn:aws:ses:us-east-1:000000000000:configuration-set/orders'
+```
+
+The same holds for v1 `SendEmail`, `SendTemplatedEmail` and `SendRawEmail`, and for the header of a raw message. An explicit `Deny` on the set refuses the send too. A user allowed on the identity and on `configuration-set/orders` sends through the set, and `understudy iam policy` writes both resources into the policy it builds from those sends:
+
+```sh
+understudy iam policy --principal arn:aws:iam::000000000000:user/app
+```
+
+```json
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Action": [
+                "ses:SendEmail",
+                "ses:SendRawEmail"
+            ],
+            "Resource": "arn:aws:ses:us-east-1:000000000000:configuration-set/orders"
+        },
+        {
+            "Effect": "Allow",
+            "Action": [
+                "ses:SendEmail",
+                "ses:SendRawEmail"
+            ],
+            "Resource": "arn:aws:ses:us-east-1:000000000000:identity/sender@example.com"
+        }
+    ]
+}
+```
+
+What is inferred here, not recorded from AWS (the `ses.authorize.configuration-set` switch):
+
+- The identity is asked about first, so a caller allowed neither is refused on the identity. The text of a refusal on the set is the identity's text with the set's ARN.
+- A set that does not exist is asked about before it is looked up: without the grant the send is refused on its ARN, and with it the send gets the not-found answer.
+- An empty `ConfigurationSetName` or header names no set: the send is asked about on the identity alone and gets the not-found answer, `Configuration set <> does not exist.`
+- **An identity's default configuration set is not authorized.** AWS's guide says SES checks permission for the default set "on every send from your domain, even though your code doesn't name it"; an answer on AWS re:Post says it is not evaluated. understudy asks about the identity alone when the send names no set, so under `enforce` it can let through a send AWS refuses, and the policy `understudy iam policy` builds for such a workload lacks the set. If your identity has a default set, grant the send on that set as well. Each such send journals a `check-not-run` advisory naming the set, under every `--iam-enforce` mode:
+
+  ```sh
+  understudy journal --kind advisory --resource '*configuration-set/orders'
+  ```
+
+  ```text
+  25     2026-10-30T09:00:00.000000000Z  advisory       000000000000/us-east-1 check-not-run: understudy did not authorize this send on the default configuration set of its sender's identity: AWS's guide says SES checks permission for that set on every send, an AWS re:Post answer says it is not evaluated, and no recording settles it (iam-enforcement-surfaces.md 10.6, SES-34); the send was accepted, and understudy iam policy leaves the set out
+  ```
+
+- **A recipient's identity is not authorized.** AWS's guide says "In the sandbox, SES also checks permissions for recipient identities". understudy asks about the sender's identity alone, so in the sandbox a user allowed the send on `identity/sender@example.com` only, or denied it on the recipient's identity, still sends to a verified recipient where AWS, by that sentence, refuses. Nothing is journaled for it. Grant the send on the recipients' identities as well, or on `identity/*` as AWS's guide does.
+- A template is not authorized: a send with a stored template needs nothing on the template's ARN, which AWS lists as a resource of `ses:SendEmail` and `ses:SendTemplatedEmail`.
 
 These condition keys are evaluated:
 
@@ -424,7 +557,6 @@ A condition on one of these keys answers 501 `NotImplemented` naming the key und
 
 A member or header understudy would have to fake answers `NotImplemented` and names it:
 
-- `ConfigurationSetName` on v2 `CreateEmailIdentity`.
 - The sending-authorization ARNs and their `X-SES-*-ARN` headers.
 - `TemplateArn` (v1) and `Template.TemplateArn` (v2).
 - v2 `ConfigurationOverrides`, `EndpointId`, `TenantName` and `ListManagementOptions`.

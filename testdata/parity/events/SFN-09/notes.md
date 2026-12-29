@@ -15,3 +15,10 @@
 - execution name (sfn.events.target-execution-name, default a UUID from the seeded stream): differs: `<event id>_<uuid-shaped id>` (e.g. `c0b994c3-4517-5d32-a438-c80b59610a54_de0b4877-ea28-82ed-c77f-fb82ea7c6c11`, the first half equal to the PutEvents EventId), 73 characters
 - input is the full event (UNVERIFIED 10.1): yes -- compact JSON with keys in order `version, id, detail-type, source, account, time, region, resources, detail`; `detail` an object
 - 05 describe: SUCCEEDED, `redriveStatus NOT_REDRIVABLE`, `redriveStatusReason` `Execution is SUCCEEDED and cannot be redriven` (matches 6.3)
+
+## Replay (internal/parity)
+
+`scenario.json` replays steps 01 to 03; internal/parity/baseline.json holds the outcomes.
+
+- The setup is the recipe's (stepfunctions-api.md 14): the state machine `us1103-pass` and the rule `us1103-sfn-rule`, whose pattern matches source `us1103.test`. The state machine's role is `us1103-sfn`.
+- Not replayed: the execution PutEvents starts, sfn/SFN-09 steps 04 and 05, since it is a delivery between services. `internal/service/events/statemachine_test.go` holds the recorded name form and input.
