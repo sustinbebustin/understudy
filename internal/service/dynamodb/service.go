@@ -124,11 +124,11 @@ func (s *Service) bindItems(b dynamodbapi.Binder) {
 	getItem := named(func(in *dynamodbapi.GetItemInput) string { return in.TableName })
 	b.GetItemRaw(passthrough(s, getItem, echoed(getItem)), notes(noThroughput), tables(getItem))
 	putItem := named(func(in *dynamodbapi.PutItemInput) string { return in.TableName })
-	b.PutItemRaw(ttlWrites(s, fed(s, passthrough(s, putItem, echoed(putItem)), putItem), putItemWrites), notes(noThroughput, noConflicts), tables(putItem))
+	b.PutItemRaw(ttlWrites(s, fed(s, putItem, echoed(putItem)), putItemWrites), notes(noThroughput, noConflicts), tables(putItem))
 	updateItem := named(func(in *dynamodbapi.UpdateItemInput) string { return in.TableName })
-	b.UpdateItemRaw(ttlWrites(s, fed(s, passthrough(s, updateItem, echoed(updateItem)), updateItem), updateItemWrites), notes(noThroughput, noConflicts), tables(updateItem))
+	b.UpdateItemRaw(ttlWrites(s, fed(s, updateItem, echoed(updateItem)), updateItemWrites), notes(noThroughput, noConflicts), tables(updateItem))
 	deleteItem := named(func(in *dynamodbapi.DeleteItemInput) string { return in.TableName })
-	b.DeleteItemRaw(fed(s, passthrough(s, deleteItem, echoed(deleteItem)), deleteItem), notes(noThroughput, noConflicts), tables(deleteItem))
+	b.DeleteItemRaw(fed(s, deleteItem, echoed(deleteItem)), notes(noThroughput, noConflicts), tables(deleteItem))
 	query := named(func(in *dynamodbapi.QueryInput) string { return in.TableName })
 	b.QueryRaw(passthrough(s, query, echoed(query)), notes(noThroughput), tables(query),
 		onIndex("Query", indexAlone, func(in *dynamodbapi.QueryInput) (string, *string) { return in.TableName, in.IndexName }))
@@ -138,24 +138,24 @@ func (s *Service) bindItems(b dynamodbapi.Binder) {
 	batchGet := func(in *dynamodbapi.BatchGetItemInput) []string { return slices.Sorted(maps.Keys(in.RequestItems)) }
 	b.BatchGetItemRaw(passthrough(s, batchGet, echoed(batchGet, "Responses", "UnprocessedKeys")), notes(noThroughput), tables(batchGet))
 	batchWrite := func(in *dynamodbapi.BatchWriteItemInput) []string { return slices.Sorted(maps.Keys(in.RequestItems)) }
-	b.BatchWriteItemRaw(ttlWrites(s, fed(s, passthrough(s, batchWrite, echoed(batchWrite, "UnprocessedItems", "ItemCollectionMetrics")), batchWrite), batchWrites),
+	b.BatchWriteItemRaw(ttlWrites(s, fed(s, batchWrite, echoed(batchWrite, "UnprocessedItems", "ItemCollectionMetrics")), batchWrites),
 		notes(noThroughput), tables(batchWrite))
 	// A cancellation reason lines up with each requested item
 	// (smithy-protocol-tests.md 12.2), so fault matching counts them.
 	b.TransactGetItemsRaw(passthrough(s, transactGetTables, echoed(transactGetTables)), notes(noThroughput, noTxConflicts), tables(transactGetTables),
 		kernel.WithItemCount(func(in *dynamodbapi.TransactGetItemsInput) int { return len(in.TransactItems) }))
-	b.TransactWriteItemsRaw(ttlWrites(s, fed(s, passthrough(s, transactWriteTables, echoed(transactWriteTables, "ItemCollectionMetrics")), transactWriteTables), transactWrites),
+	b.TransactWriteItemsRaw(ttlWrites(s, fed(s, transactWriteTables, echoed(transactWriteTables, "ItemCollectionMetrics")), transactWrites),
 		notes(noThroughput, noTxConflicts, transactPutAlways), tables(transactWriteTables),
 		kernel.WithItemCount(func(in *dynamodbapi.TransactWriteItemsInput) int { return len(in.TransactItems) }))
 }
 
 // bindStatements binds PartiQL, whose tables are inside the statements.
 func (s *Service) bindStatements(b dynamodbapi.Binder) {
-	b.ExecuteStatementRaw(ttlStatements(s, fedScope(s, passthrough(s, noTables, plainAnswer[dynamodbapi.ExecuteStatementInput])), statementOf),
+	b.ExecuteStatementRaw(ttlStatements(s, fedScope[dynamodbapi.ExecuteStatementInput](s), statementOf),
 		notes(noThroughput, noConflicts, statementLimit, statementTwins, partiQLSelectAlways))
-	b.BatchExecuteStatementRaw(ttlStatements(s, fedScope(s, passthrough(s, noTables, plainAnswer[dynamodbapi.BatchExecuteStatementInput])), batchStatements),
+	b.BatchExecuteStatementRaw(ttlStatements(s, fedScope[dynamodbapi.BatchExecuteStatementInput](s), batchStatements),
 		notes(noThrottling, statementTwins, partiQLSelectAlways))
-	b.ExecuteTransactionRaw(ttlStatements(s, fedScope(s, passthrough(s, noTables, plainAnswer[dynamodbapi.ExecuteTransactionInput])), transactionStatements),
+	b.ExecuteTransactionRaw(ttlStatements(s, fedScope[dynamodbapi.ExecuteTransactionInput](s), transactionStatements),
 		notes(noThroughput, noTxConflicts, statementTwins, partiQLSelectAlways),
 		kernel.WithItemCount(func(in *dynamodbapi.ExecuteTransactionInput) int { return len(in.TransactStatements) }))
 }
