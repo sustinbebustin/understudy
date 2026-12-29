@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -297,6 +298,13 @@ func (s *Service) drain(ctx context.Context, c *kernel.Call, scope aws.Scope, ta
 	}
 	if t.feed.failed != nil {
 		c.Record(ctx, scope, journal.StateChange{Resource: t.arn, From: "DrainFailed", To: "Draining"})
+		if p.trimmed {
+			// Only a pending failed drain says records were owed. A
+			// position trimmed with none pending is a table quiet for a
+			// day, which loses nothing.
+			s.kernel.Log().LogAttrs(ctx, slog.LevelWarn, "DynamoDB Local trimmed its stream while a drain of it kept failing; records Local made more than 24 hours ago that understudy had not copied are gone and missing from the stream, and later records are unaffected",
+				slog.String("stream", t.arn.String()))
+		}
 	}
 	return true
 }
@@ -361,6 +369,9 @@ func (s *Service) failDrain(c *kernel.Call, scope aws.Scope, table string, label
 type pulled struct {
 	shard   string
 	records []pulledRecord
+	// trimmed is whether Local refused the feed's position as trimmed
+	// (pullEach).
+	trimmed bool
 }
 
 // pulledRecord is one of Local's records: its number in Local's stream
@@ -378,7 +389,7 @@ const drainPage = 1000
 // stamped at (pullEach).
 func (s *Service) pull(ctx context.Context, at clock.Instant, scope aws.Scope, localARN string, feed localFeed) (pulled, error) {
 	var records []pulledRecord
-	shard, err := s.pullEach(ctx, at, scope, localARN, feed, func(r *localPageRecord) error {
+	shard, trimmed, err := s.pullEach(ctx, at, scope, localARN, feed, func(r *localPageRecord) error {
 		v, err := r.value()
 		if err != nil {
 			return err
@@ -389,40 +400,98 @@ func (s *Service) pull(ctx context.Context, at clock.Instant, scope aws.Scope, l
 	if err != nil {
 		return pulled{}, err
 	}
-	return pulled{shard: shard, records: records}, nil
+	return pulled{shard: shard, records: records, trimmed: trimmed}, nil
 }
 
-// pullEach passes each record of Local's stream localARN after feed's
-// position to each, in order, and returns the stream's shard id:
-// DescribeStream once to learn the shard, GetShardIterator from the saved
-// number (or TRIM_HORIZON before the first record), then GetRecords until a
-// page is empty.
-func (s *Service) pullEach(ctx context.Context, at clock.Instant, scope aws.Scope, localARN string, feed localFeed, each func(*localPageRecord) error) (string, error) {
+// localStreamCall sends Local one DynamoDB Streams operation
+// (callLocalStreams).
+type localStreamCall func(op *registry.Operation, in, out any) error
+
+// pullEach passes each record of Local's stream localARN numbered above
+// feed's position to each, once and in order, and returns the stream's
+// shard id: DescribeStream once to learn the shard, then a read after the
+// saved number, or from TRIM_HORIZON before the first record.
+//
+// Local trims its own stream on the wall clock: a read is refused with
+// TrimmedDataAccessException when the shard holds no record under 24 hours
+// old, or when the position is below the oldest that is
+// (dynamodb-streams.md 8.4). The saved position is below it once the last
+// copied record is a day old and another table took a number of the
+// counter all tables share (8.3 row 7). A refused position is therefore
+// read again from TRIM_HORIZON, and trimmed reports it. That read asks
+// Local for the shard again rather than trust the remembered id: Local's
+// jar carries a shard rollover that nothing in a server run starts (8.4),
+// and this costs one call where the position was already refused. A
+// TRIM_HORIZON read refused the same way is a stream with nothing to
+// read, not a failure. Records Local trimmed before any read reached them
+// are gone.
+func (s *Service) pullEach(ctx context.Context, at clock.Instant, scope aws.Scope, localARN string, feed localFeed, each func(*localPageRecord) error) (shard string, trimmed bool, err error) {
 	endpoint, ok := s.local.Endpoint()
 	if !ok {
-		return "", errStopped
+		return "", false, errStopped
 	}
 	call := func(op *registry.Operation, in, out any) error {
 		return s.callLocalStreams(ctx, at, scope, endpoint, op, in, out)
 	}
-	shard := feed.shard
+	shard = feed.shard
 	if shard == "" {
-		var d struct {
-			StreamDescription struct {
-				Shards []struct {
-					ShardID string `json:"ShardId"`
-				}
+		if shard, err = localShard(call, localARN); err != nil {
+			return "", false, err
+		}
+	}
+	// copied is the number of the last record each took. The read from
+	// TRIM_HORIZON starts wherever Local's retention then begins, so it
+	// passes on only what is above copied: no record is taken twice.
+	copied := feed.last
+	above := func(r *localPageRecord) error {
+		if copied != "" && !localSeqAbove(r.Dynamodb.SequenceNumber, copied) {
+			return nil
+		}
+		if err := each(r); err != nil {
+			return err
+		}
+		copied = r.Dynamodb.SequenceNumber
+		return nil
+	}
+	err = readLocalShard(call, localARN, shard, copied, above)
+	if !isLocalTrimmed(err) {
+		return shard, false, err
+	}
+	if feed.last != "" {
+		if shard, err = localShard(call, localARN); err != nil {
+			return "", false, err
+		}
+		if err = readLocalShard(call, localARN, shard, "", above); !isLocalTrimmed(err) {
+			return shard, true, err
+		}
+	}
+	return shard, true, nil
+}
+
+// localShard asks Local for the shard of its stream localARN: the last it
+// lists, as Local keeps one shard per stream (dynamodb-streams.md 5.6).
+func localShard(call localStreamCall, localARN string) (string, error) {
+	var d struct {
+		StreamDescription struct {
+			Shards []struct {
+				ShardID string `json:"ShardId"`
 			}
 		}
-		if err := call(dynamodbstreamsapi.OpDescribeStream.Descriptor(), map[string]string{"StreamArn": localARN}, &d); err != nil {
-			return "", err
-		}
-		shards := d.StreamDescription.Shards
-		if len(shards) == 0 {
-			return "", &AnswerError{Op: dynamodbstreamsapi.OpDescribeStream.Descriptor().ID, Reason: "the stream " + localARN + " has no shard"}
-		}
-		shard = shards[len(shards)-1].ShardID
 	}
+	if err := call(dynamodbstreamsapi.OpDescribeStream.Descriptor(), map[string]string{"StreamArn": localARN}, &d); err != nil {
+		return "", err
+	}
+	shards := d.StreamDescription.Shards
+	if len(shards) == 0 {
+		return "", &AnswerError{Op: dynamodbstreamsapi.OpDescribeStream.Descriptor().ID, Reason: "the stream " + localARN + " has no shard"}
+	}
+	return shards[len(shards)-1].ShardID, nil
+}
+
+// readLocalShard passes each record of shard of Local's stream localARN
+// after the record numbered after, or from TRIM_HORIZON when after is
+// empty, to each: GetShardIterator, then GetRecords until a page is empty.
+func readLocalShard(call localStreamCall, localARN, shard, after string, each func(*localPageRecord) error) error {
 	type iteratorIn struct {
 		StreamArn         string
 		ShardID           string `json:"ShardId"`
@@ -430,12 +499,12 @@ func (s *Service) pullEach(ctx context.Context, at clock.Instant, scope aws.Scop
 		SequenceNumber    string `json:",omitempty"`
 	}
 	in := iteratorIn{StreamArn: localARN, ShardID: shard, ShardIteratorType: "TRIM_HORIZON"}
-	if feed.last != "" {
-		in.ShardIteratorType, in.SequenceNumber = "AFTER_SEQUENCE_NUMBER", feed.last
+	if after != "" {
+		in.ShardIteratorType, in.SequenceNumber = "AFTER_SEQUENCE_NUMBER", after
 	}
 	var it struct{ ShardIterator *string }
 	if err := call(dynamodbstreamsapi.OpGetShardIterator.Descriptor(), in, &it); err != nil {
-		return "", err
+		return err
 	}
 	for next := it.ShardIterator; next != nil; {
 		type recordsIn struct {
@@ -444,19 +513,33 @@ func (s *Service) pullEach(ctx context.Context, at clock.Instant, scope aws.Scop
 		}
 		var page localPage
 		if err := call(dynamodbstreamsapi.OpGetRecords.Descriptor(), recordsIn{ShardIterator: *next, Limit: drainPage}, &page); err != nil {
-			return "", err
+			return err
 		}
 		if len(page.Records) == 0 {
 			break
 		}
 		for i := range page.Records {
 			if err := each(&page.Records[i]); err != nil {
-				return "", err
+				return err
 			}
 		}
 		next = page.NextShardIterator
 	}
-	return shard, nil
+	return nil
+}
+
+// isLocalTrimmed reports whether err is Local refusing a read as behind
+// its retention (dynamodb-streams.md 8.4).
+func isLocalTrimmed(err error) bool {
+	refused, ok := errors.AsType[*LocalError](err)
+	return ok && refused.is("TrimmedDataAccessException")
+}
+
+// localSeqAbove reports whether Local's sequence number a is above b. Both
+// are decimal digits, which Local pads with zeros to 21 (dynamodb-streams.md
+// 4.3); they compare as numbers whatever their padding.
+func localSeqAbove(a, b string) bool {
+	return shardlog.Seq(strings.TrimLeft(a, "0")).Compare(shardlog.Seq(strings.TrimLeft(b, "0"))) > 0
 }
 
 // localTip is feed moved to the end of Local's stream localARN: its shard
@@ -465,7 +548,7 @@ func (s *Service) pullEach(ctx context.Context, at clock.Instant, scope aws.Scop
 // restored stream to the tip of the table's new Local stream, so the
 // load's own writes emit nothing (ADR 0009 amendment of 2026-10-27).
 func (s *Service) localTip(ctx context.Context, at clock.Instant, scope aws.Scope, localARN string, feed localFeed) (localFeed, error) {
-	shard, err := s.pullEach(ctx, at, scope, localARN, feed, func(r *localPageRecord) error {
+	shard, _, err := s.pullEach(ctx, at, scope, localARN, feed, func(r *localPageRecord) error {
 		feed.last = r.Dynamodb.SequenceNumber
 		return nil
 	})

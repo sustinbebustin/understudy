@@ -50,11 +50,15 @@ const getShardIteratorNote = "aws-differs: understudy: " + trimTexts + "; " +
 	" (dynamodb-streams.md 3.5, 5.5, 6.5)"
 
 // getRecordsNote is GetRecords' coverage note, the differences
-// DDBS-04, DDBS-10 and DDBS-15 recorded (dynamodb-streams.md 3.3, 5.5, 7.3).
+// DDBS-04, DDBS-10 and DDBS-15 recorded (dynamodb-streams.md 3.3, 5.5, 7.3),
+// and the records DynamoDB Local's own retention can cost (8.4).
 const getRecordsNote = "aws-differs: understudy: more than two concurrent readers of a shard are never throttled; inject LimitExceededException with a fault rule; " +
 	"ApproximateCreationDateTime is written as a plain epoch-seconds number, where AWS writes the exponent form (1.793723928E9); " +
 	"ExpiredIteratorException carries the __type namespace com.amazonaws.dynamodb.v20120810, where AWS's is com.amazonaws.dynamodb.streams.v20120810; " +
-	trimTexts + " (dynamodb-streams.md 3.3, 5.5, 7.3)"
+	trimTexts + "; " +
+	"a record DynamoDB Local trimmed before understudy copied it, which takes 24 wall-clock hours in which no read of the table's changes from Local succeeds, is never returned, " +
+	"where AWS keeps every record readable for 24 hours" +
+	" (dynamodb-streams.md 3.3, 5.5, 7.3, 8.4)"
 
 // NewStreams binds the DynamoDB Streams operations understudy serves,
 // reading svc's log.

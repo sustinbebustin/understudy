@@ -180,7 +180,7 @@ From MODEL:
 
 - "All data in DynamoDB Streams is subject to a 24-hour lifetime ... data that is older than 24 hours is susceptible to trimming (removal) at any moment." "There is no mechanism for manually deleting an existing stream." (STREAMS, "Data retention limit").
 - `TRIM_HORIZON` starts "at the last (untrimmed) stream record, which is the oldest record in the shard" (GetShardIterator). `TrimmedDataAccessException` is raised for an iterator requested with a sequence number older than the trim point, or for one whose next record was trimmed before it was used (GetRecords).
-- Whether and when Local trims was not observed (a short session cannot). Its other timers, the TTL sweep (dynamodb-local.md 5.2) and iterator expiry (4.4), run on the wall clock.
+- Local trims after 24 hours of its wall clock, as its TTL sweep (dynamodb-local.md 5.2) and iterator expiry (4.4) run on the wall clock: GetRecords answers `TrimmedDataAccessException` for a position behind the oldest record under 24 hours old, and for any position once a shard that held records holds none that young (observed with aged records, 8.4). understudy reads Local only to copy new records, so this never reaches a client as an error; what it means for the feed, and which records it can cost, is 8.4.
 - aws-recorded (DDBS-15, recorded 2026-11-04; `testdata/parity/dynamodb/DDBS-15/`): AWS did not trim the record; it removed the record's whole shard. The target was DDBS-09's first record, written 2026-11-03T16:38:48Z in one of the 4 initial shards, which closed at 21:04:37Z when its child was stamped (5.6). Hourly from 25 h after the record to 29 h (tries 1 to 5, 2026-11-04T17:47Z to 21:48Z), `AT_SEQUENCE_NUMBER` at the record answered 200 and `TRIM_HORIZON` GetRecords returned all 5 of the shard's records, the target first (try 5, 29.2 h: `try-5-at-old-sequence.json`, `try-5-trim-horizon.json`). At 30 h (try 6, 22:48Z, 25.7 h after the shard closed), `AT_SEQUENCE_NUMBER` answered 400 `{"__type":"com.amazonaws.dynamodb.v20120810#ResourceNotFoundException","message":"Requested resource not found: Shard does not exist"}` (`01-at-old-sequence.json`), as for a shard that never existed (DDBS-01). That run's `02-trim-horizon.json`, `ValidationException` "Invalid ShardIterator", is a script artifact: the CLI's `TRIM_HORIZON` GetShardIterator had failed on the missing shard and the request carried `{"ShardIterator":""}`. `TrimmedDataAccessException` was never observed, so its text stays UNVERIFIED; the "24-hour lifetime" bounds when data may go, and here records outlived it by more than 5 hours.
 - understudy keeps one shard that never closes (5.6), so it cannot retire records by removing shards: it trims records from that shard at exactly 24 hours and answers `TrimmedDataAccessException` with the model's text. The GetShardIterator and GetRecords coverage notes state the difference.
 
@@ -388,7 +388,7 @@ The pinned image `amazon/dynamodb-local@sha256:ff89bd48ff32cd8d9be5fee8873b65b88
 | 1 | Region `ddblocal` and account `000000000000` in every ARN, iterator prefix and `awsRegion` (dynamodb-local.md 3) | the caller's | rewrite them on the way out. On the way in, Local answers a rewritten `StreamArn` with "Requested resource not found" or "Stream does not exist", and a rewritten iterator prefix with an empty page |
 | 2 | `ApproximateCreationDateTime` from the wall clock, floored to the minute | floored to the second | stamp each record with its write's emulator instant |
 | 3 | iterators expire after 15 wall-clock minutes, with `"Message":""` | 15 minutes | expire them on the emulator clock |
-| 4 | retention on the wall clock; deleted-table streams never seen to expire | 24 hours | trim and delete on the emulator clock |
+| 4 | retention on the wall clock: a read behind the oldest record under 24 hours old is refused (8.4); deleted-table streams never seen to expire | 24 hours | trim and delete on the emulator clock; read past Local's own trim (8.4) |
 | 5 | `ENABLED` and `DISABLED` at once | `ENABLING`, `DISABLING` exist (DDBS-05) | switch `dynamodb.streams.status-transitions` |
 | 6 | one shard per stream, never split | several shards that split and close | coverage note; switch `dynamodb.streams.shard-rollover` |
 | 7 | a 21-digit zero-padded counter shared by all tables; first record equals `StartingSequenceNumber` | per shard; first record above the start | mint sequence numbers per shard |
@@ -400,6 +400,26 @@ The pinned image `amazon/dynamodb-local@sha256:ff89bd48ff32cd8d9be5fee8873b65b88
 | 13 | `x-amz-crc32` on 200 only | on 200 and 400 (aws-recorded, 3.1) | compute it over every final body |
 | 14 | ListStreams with `Limit 1` returns the older of two streams, unpaged the newer first | DDBS-08 | serve the listing from understudy's own state |
 | 15 | label from the wall clock, while understudy's `CreationDateTime` follows the emulator clock | label equals the creation instant | mint labels on the emulator clock |
+
+### 8.4 Local's own retention
+
+Observed 2026-12-28 and 2026-12-29 on the pinned image, and read from its `DynamoDBLocal.jar` (sha256 `3630bab3785e952e320dc050d026a4c1ca9a8910ae1ace6c0fd6d1177e20d121`) with the image's own `javap`. Evidence about Local only.
+
+Method. No run waited a day. Local stamps its stream tables `us` (records), `ss` (shards) and `sm` (streams) with `System.currentTimeMillis()` and compares the stamps with now less 24 hours at each read, so `CreationDateTime` in those tables was moved 25 hours back in Local's SQLite file (`-dbPath`), once with Local stopped and once while it ran; a 1-hour and a 5-hour shift changed nothing. Whatever only true elapsed time does inside Local is not exercised, and an in-memory Local left running for a day is inferred from the same code path, not run. The server takes no retention or clock option (`-help` lists `-port`, `-inMemory`, `-delayTransientStatuses`, `-dbPath`, `-sharedDb`, `-disableTelemetry`, `-cors`, `-version`). The jar's `dilateEventTimes`, which shifts the same stored times with `UPDATE <table> SET <column> = <column> + ?`, is reachable from the embedded Java API only (`AmazonDynamoDBLocal`, `DynamoDBEmbedded`).
+
+What Local answers (`LocalDynamoDbStreamsClient`, `RECORD_SURVIVAL_DURATION` 24 hours):
+
+- GetShardIterator checks no retention. `AFTER_SEQUENCE_NUMBER` n issues an iterator at n + 1; `TRIM_HORIZON` issues one at the oldest record under 24 hours old, or at the shard's start when there is none.
+- GetRecords on a shard that ever held a record answers 400 `com.amazonaws.dynamodb.v20120810#TrimmedDataAccessException`, "The operation attempted to read past the oldest stream record in a shard.", when no record of the shard is under 24 hours old, or when the iterator's number is below the oldest that is. A shard that never held a record answers an empty page (read from the jar).
+- So with day-1 records aged: `TRIM_HORIZON` was refused before any write of day 2, and after a write returned exactly the day-2 record. With two tables the day-2 records were numbered 4 and 5 after day-1 records 2 and 3: the counter is shared (8.3 row 7), so a table's next record is not its last plus one once another table was written.
+- Nothing in a server run rolls a shard over. The jar has a 4-hour `SHARD_ROLLOVER_TIME`, a `ShardRolloverJob` and a `ShardRolloverJobScheduler`, but no class or resource of the jar or its libraries names the scheduler, and the job is scheduled only by `dilateEventTimes` and `triggerShardRollovers`, both of the embedded API. A shard aged 5 or 25 hours was still the stream's only shard after a restart. A server up for more than four hours of real time was not watched.
+
+What it means for the feed (11.1 item 2), which reads after the number of the last record it copied:
+
+- The saved position is refused once that record is over 24 hours old and either the table's next record is not its last plus one, because another streamed table of the same account and region was written in between, or there is no new record, as after a refused conditional write, a write that changes nothing, or a PartiQL call on any table. A lone streamed table whose next call is a changing write is not refused: its new record is the position plus one.
+- The feed reads a refused position again from `TRIM_HORIZON`, on the shard Local reports then, and passes over every record numbered at or below the last one copied, compared as numbers (4.3), so no record is copied twice. A `TRIM_HORIZON` read refused as trimmed means Local holds nothing under 24 hours old: an empty read, not a failure. Until 2026-12-29 the feed retried the refused position for ever: the table's later writes answered 200 and reached neither the stream nor an event source mapping, and UpdateTable disabling the stream and DeleteTable answered 500.
+- Records are lost only when Local trimmed them before the feed copied them, which takes 24 hours of wall clock without one successful drain of the table: a drain that kept failing that long, or a server stopped with `--persist` for a day between a write reaching Local and its drain. Local's numbers do not show the loss, because the gap could be another table's records. understudy invents nothing (11.8): the stream lacks those records, later records follow as usual, and when a failed drain was pending the server log names the stream.
+- A consumer therefore sees no error for such a record; it is simply never returned. On AWS the same consumer has 24 hours to read every record ("Each stream record appears exactly once in the stream"; "You can retrieve and analyze the last 24 hours of activity for any given table", STREAMS), and a position read after that is the documented `TrimmedDataAccessException`, or as recorded the shard's `ResourceNotFoundException` (5.5). understudy answers its own `TrimmedDataAccessException` only for records it did copy, 24 hours of emulator time after they arrived.
 
 ## 9. Terraform v6.68.0
 
@@ -529,7 +549,7 @@ Only `dynamodb.streams.sequence-number` and `dynamodb.streams.iterator-reuse` ar
 - No record without a Local record behind it, no images understudy did not receive from Local, and no `userIdentity` on a delete that did not come from the sweeper.
 - No `ddblocal` region or `000000000000` account in any answer, iterator included.
 - No `AT_TIMESTAMP` before the vendored model carries it, and no throttling or `LimitExceededException` unless a fault rule injects it.
-- No dropped records on a failed drain (11.1 item 3).
+- No dropped records on a failed drain (11.1 item 3). The one exception is not understudy's to prevent: records Local itself trimmed while the drain kept failing for 24 wall-clock hours, which are logged, not invented (8.4).
 - No "Invalid TableArn" for a stream ARN (11.6).
 
 ### 11.9 Tests
@@ -544,6 +564,7 @@ Only `dynamodb.streams.sequence-number` and `dynamodb.streams.iterator-reuse` ar
   - Drain-on-write with concurrent writers to one table attributes each record to its write.
   - Rewritten ARNs round-trip, and a TTL sweep produces a REMOVE with `userIdentity`.
   - Snapshot save and load keeps labels and records.
+  - With Local's stream times moved 25 hours back in its database, later writes of several streamed tables are all in their streams, and a stream that got nothing new can be closed (8.4).
 - Terraform conformance as in 11.7.
 
 ## 12. Recording queue
