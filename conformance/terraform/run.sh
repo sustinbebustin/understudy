@@ -55,7 +55,7 @@ phase_timeout="${CONFORMANCE_PHASE_TIMEOUT:-900}"
 
 # Each service runs in an account of its own: understudy derives the account
 # from a 12-digit access key, so services never see each other's resources.
-all_services=(sqs sns s3 dynamodb kms secretsmanager iam lambda logs events cloudwatch apigatewayv2 dynamodbstreams ssm sfn kinesis ses apigateway scheduler)
+all_services=(sqs sns s3 dynamodb kms secretsmanager iam lambda logs events cloudwatch apigatewayv2 dynamodbstreams ssm sfn kinesis ses apigateway scheduler ecr)
 declare -A accounts=(
   [sqs]=100000000001
   [sns]=100000000002
@@ -76,6 +76,7 @@ declare -A accounts=(
   [ses]=100000000017
   [apigateway]=100000000018
   [scheduler]=100000000019
+  [ecr]=100000000020
 )
 phases=(apply-create plan-create-no-changes apply-update plan-update-no-changes destroy nothing-left)
 
@@ -118,6 +119,7 @@ mkdir -p -- "$logs_dir" "$work_dir" "$artifacts_dir/go-worker"
 data_dir=$(mktemp -d "${TMPDIR:-/tmp}/understudy-terraform.XXXXXX")
 server_pid=""
 receiver_pid=""
+ecr_image=""
 
 stop_server() {
   local status=$?
@@ -163,6 +165,10 @@ stop_server() {
     fi
   else
     echo "run.sh: understudy cleanup failed; see $logs_dir/cleanup.json" >&2
+  fi
+  if [[ -n "$ecr_image" ]]; then
+    docker rmi --force "$ecr_image" >"$logs_dir/ecr-image-rm.log" 2>&1 ||
+      echo "run.sh: could not remove the image $ecr_image; see $logs_dir/ecr-image-rm.log" >&2
   fi
   rm -rf -- "$data_dir"
   if ((status == 0)); then
@@ -279,6 +285,21 @@ export TF_IN_AUTOMATION=1
 export TF_INPUT=0
 
 run_id=$(printf '%x' "$(date +%s)")
+
+# ecr.tf's function runs the image its repository's URL names. understudy has
+# no registry, so the image is tagged under that URL in the local image store
+# instead of pushed (docs/research/ecr.md 11.1). It holds the Go worker alone,
+# so no base image is pulled.
+if [[ " ${services[*]} " == *" ecr "* ]]; then
+  ecr_image="${accounts[ecr]}.dkr.ecr.us-east-1.amazonaws.com/tfc-ecr-$run_id/worker:latest"
+  echo "==> tagging the ecr function's image $ecr_image"
+  docker build --platform linux/amd64 --provenance=false --tag "$ecr_image" --file - "$artifacts_dir/go-worker" \
+    <<'DOCKERFILE' >"$logs_dir/ecr-image.log" 2>&1 || die "docker could not build the ecr function's image; see $logs_dir/ecr-image.log"
+FROM scratch
+COPY bootstrap /bootstrap
+ENTRYPOINT ["/bootstrap"]
+DOCKERFILE
+fi
 
 # record TEST STATUS DETAIL appends one result line.
 record() {
@@ -486,6 +507,35 @@ check_apigateway() {
     echo "the update kept deployment $deployment; its triggers should have replaced it"
     return 1
   fi
+}
+
+# check_ecr STEP: the repository's URL is the one the image was tagged under,
+# and the function whose image_uri is built from it runs that image: the Go
+# worker, which reports the message whose body is not a JSON object.
+check_ecr() {
+  local url name answer
+  url=$(tf ecr output -raw ecr_repository_url) || {
+    echo "terraform output ecr_repository_url failed"
+    return 1
+  }
+  name=$(tf ecr output -raw ecr_function_name) || {
+    echo "terraform output ecr_function_name failed"
+    return 1
+  }
+  if [[ "$url:latest" != "$ecr_image" ]]; then
+    echo "repository_url is $url; expected ${ecr_image%:latest}"
+    return 1
+  fi
+  answer=$(mktemp "$run_dir/body.XXXXXX")
+  "$sealed" --endpoint "$endpoint" --access-key-id "${accounts[ecr]}" \
+    aws lambda invoke --function-name "$name" --cli-binary-format raw-in-base64-out \
+    --payload '{"Records":[{"messageId":"good","body":"{}"},{"messageId":"bad","body":"nope"}]}' "$answer" || return 1
+  if ! jq -e '.batchItemFailures == [{"itemIdentifier":"bad"}]' "$answer" >/dev/null 2>&1; then
+    echo "$name answered $(head -c 400 "$answer"); expected the message \"bad\" as the one batch item failure"
+    rm -f -- "$answer"
+    return 1
+  fi
+  rm -f -- "$answer"
 }
 
 # check SERVICE STEP runs check_SERVICE, when there is one, after an apply,
