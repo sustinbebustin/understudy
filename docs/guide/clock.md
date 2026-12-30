@@ -140,6 +140,26 @@ aws cloudwatch describe-alarm-history --alarm-name high-load --history-item-type
 
 An alarm with `--extended-statistic`, `--metrics`, a threshold metric, evaluation criteria or a wall-clock window is stored and never evaluated, and the journal says so with an `alarm-not-evaluated` advisory.
 
+`set-alarm-state` still moves such an alarm and runs its actions, which is how to test what a consumer makes of its notification. For an alarm on `--metrics`, such as an error rate, the message's `Trigger` lists the alarm's queries as `Metrics` and has no `MetricName`, `Namespace`, `Statistic` or `Dimensions` of its own:
+
+```sh
+aws cloudwatch put-metric-alarm --alarm-name error-rate \
+  --metrics '[{"Id":"e1","Expression":"m1/m2*100","Label":"ErrorRate","ReturnData":true},
+    {"Id":"m1","MetricStat":{"Metric":{"Namespace":"AWS/Lambda","MetricName":"Errors","Dimensions":[{"Name":"FunctionName","Value":"orders"}]},"Period":60,"Stat":"Sum"},"ReturnData":false},
+    {"Id":"m2","MetricStat":{"Metric":{"Namespace":"AWS/Lambda","MetricName":"Invocations","Dimensions":[{"Name":"FunctionName","Value":"orders"}]},"Period":60,"Stat":"Sum"},"ReturnData":false}]' \
+  --evaluation-periods 1 --threshold 5 --comparison-operator GreaterThanThreshold \
+  --alarm-actions arn:aws:sns:us-east-1:000000000000:alerts
+aws cloudwatch set-alarm-state --alarm-name error-rate --state-value ALARM --state-reason 'testing the pipeline'
+aws sqs receive-message --queue-url http://127.0.0.1:4566/000000000000/alerts-inbox --max-number-of-messages 10 \
+  --query 'Messages[].Body' --output json | jq -c '.[] | fromjson | select(.AlarmName == "error-rate") | .Trigger'
+```
+
+```
+{"Period":60,"EvaluationPeriods":1,"ComparisonOperator":"GreaterThanThreshold","Threshold":5.0,"TreatMissingData":"","EvaluateLowSampleCountPercentile":"","Metrics":[{"Expression":"m1/m2*100","Id":"e1","Label":"ErrorRate","ReturnData":true},{"Id":"m1","MetricStat":{"Metric":{"Dimensions":[{"value":"orders","name":"FunctionName"}],"MetricName":"Errors","Namespace":"AWS/Lambda"},"Period":60,"Stat":"Sum"},"ReturnData":false},{"Id":"m2","MetricStat":{"Metric":{"Dimensions":[{"value":"orders","name":"FunctionName"}],"MetricName":"Invocations","Namespace":"AWS/Lambda"},"Period":60,"Stat":"Sum"},"ReturnData":false}]}
+```
+
+That form is the one of AWS's SDK fixture and of public samples of such messages; no recording covers it, and [the differences page](differences.md#cloudwatch-and-cloudwatch-logs) says which of its details are inferred.
+
 Two things differ from an alarm on AWS:
 
 - understudy publishes no `AWS/*` metrics of its own. An alarm on `AWS/SQS` `NumberOfMessagesSent` sees only missing data, so with `--treat-missing-data breaching` it goes to `ALARM` at its first evaluation: `Threshold Crossed: no datapoints were received for 1 period and 1 missing datapoint was treated as [Breaching].` Put the data an alarm watches with `put-metric-data`.
