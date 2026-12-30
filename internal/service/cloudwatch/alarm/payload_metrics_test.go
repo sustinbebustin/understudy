@@ -13,7 +13,7 @@ import (
 // on Metrics (cwa 5.1; CWA-28, not recorded).
 const (
 	metricsTriggerSwitch = "cloudwatch.alarm.sns.metrics-trigger"
-	metricsTriggerValue  = "period-of-returned-query-else-first,queries-as-sent,dimensions-by-name,return-data-true-unset,label-unit-omitted-unset,threshold-metric-id-for-threshold"
+	metricsTriggerValue  = "period-of-returned-query-else-first-else-null,datapoints-to-alarm-after-evaluation-periods,treat-missing-data-plain,queries-as-sent,dimensions-by-name,return-data-true-unset,label-unit-omitted-unset,threshold-metric-id-for-threshold"
 )
 
 // The Trigger objects of three public notifications of alarms on Metrics
@@ -114,9 +114,14 @@ func triggerOf(t *testing.T, message string) string {
 // array of the alarm's queries with PascalCase members in alphabetical
 // order, and no MetricName, Namespace, StatisticType, Statistic, Unit or
 // Dimensions member (cwa 5.1). An anomaly detection alarm names its band
-// as ThresholdMetricId where Threshold stands. TreatMissingData is the
-// plain value, as CWA-11 recorded it in 2026.
+// as ThresholdMetricId where Threshold stands.
+//
+// Two points of every case follow the switch: TreatMissingData is the
+// plain value, as CWA-11 recorded it in 2026, where each sample holds a
+// line of text; and two third-party messages of 2021 are the only source
+// of the anomaly form.
 func TestSNSMessageOfAMetricsAlarmMatchesTheSamples(t *testing.T) {
+	followsSwitch(t, metricsTriggerSwitch, metricsTriggerValue)
 	for _, tc := range []struct {
 		name string
 		cfg  cloudwatchapi.PutMetricAlarmInput
@@ -165,13 +170,58 @@ func TestSNSMessageOfAMetricsAlarmMatchesTheSamples(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.name == "jojoldu anomaly detection message1" {
-				// Two third-party messages of 2021 are the only source of
-				// the anomaly form.
-				followsSwitch(t, metricsTriggerSwitch, metricsTriggerValue)
-			}
 			if got := triggerOf(t, alarm.SNSMessage(metricsSubject(t, tc.cfg), recordedChange())); got != tc.want {
 				t.Errorf("Trigger =\n%s\nwant\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
+// The period of the query an alarm on Metrics watches is one rule, read by
+// PutMetricAlarm's bound on the evaluation range and by the notification:
+// the period of the first query that returns data (ReturnData true or
+// unset) and has one of its own, a MetricStat's or an expression's Period.
+// When there is one the Trigger's Period is that number, so the two cannot
+// drift apart when CWA-28 settles the rule (inferred; cwa 5.1).
+func TestWatchedPeriodIsTheTriggerPeriod(t *testing.T) {
+	followsSwitch(t, metricsTriggerSwitch, metricsTriggerValue)
+	stat := func(period int32, returned *bool) cloudwatchapi.MetricDataQuery {
+		return cloudwatchapi.MetricDataQuery{Id: "m", ReturnData: returned, MetricStat: &cloudwatchapi.MetricStat{Period: period, Stat: "Sum"}}
+	}
+	expr := func(period *int32, returned *bool) cloudwatchapi.MetricDataQuery {
+		return cloudwatchapi.MetricDataQuery{Id: "e", Expression: new("m*1"), Period: period, ReturnData: returned}
+	}
+	for _, tc := range []struct {
+		name    string
+		metrics []cloudwatchapi.MetricDataQuery
+		want    int32
+		ok      bool
+	}{
+		{"a returned MetricStat", []cloudwatchapi.MetricDataQuery{stat(60, new(false)), stat(300, new(true))}, 300, true},
+		{"ReturnData unset returns data", []cloudwatchapi.MetricDataQuery{stat(60, new(false)), stat(120, nil)}, 120, true},
+		{"a returned expression with a Period", []cloudwatchapi.MetricDataQuery{stat(60, new(false)), expr(new(int32(3600)), new(true))}, 3600, true},
+		{"a returned expression without one", []cloudwatchapi.MetricDataQuery{expr(nil, new(true)), stat(60, new(false))}, 0, false},
+		{"nothing returned", []cloudwatchapi.MetricDataQuery{stat(60, new(false))}, 0, false},
+		{"no queries", nil, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := alarm.WatchedPeriod(tc.metrics)
+			if got != tc.want || ok != tc.ok {
+				t.Fatalf("WatchedPeriod = %d, %t, want %d, %t", got, ok, tc.want, tc.ok)
+			}
+			if !ok || len(tc.metrics) == 0 {
+				return
+			}
+			cfg := cloudwatchapi.PutMetricAlarmInput{
+				EvaluationPeriods: new(int32(3)), Threshold: new(5.0),
+				ComparisonOperator: new(cloudwatchapi.ComparisonOperatorGreaterThanThreshold), Metrics: tc.metrics,
+			}
+			var trigger struct{ Period *int32 }
+			if err := json.Unmarshal([]byte(triggerOf(t, alarm.SNSMessage(metricsSubject(t, cfg), recordedChange()))), &trigger); err != nil {
+				t.Fatal(err)
+			}
+			if trigger.Period == nil || *trigger.Period != got {
+				t.Errorf("Trigger.Period = %v, want the watched period %d", trigger.Period, got)
 			}
 		})
 	}
@@ -181,8 +231,10 @@ func TestSNSMessageOfAMetricsAlarmMatchesTheSamples(t *testing.T) {
 // (inferred; CWA-28, not recorded): the top-level Period is the period of
 // the query the alarm watches when it has one of its own, else of the first
 // query that has one, and null when none has; DatapointsToAlarm stands
-// after EvaluationPeriods as in the single-metric form (CWA-11); the
-// queries keep the order they were sent in; dimensions are sorted by name
+// after EvaluationPeriods as in the single-metric form (CWA-11);
+// TreatMissingData is the plain value, "" when unset, as CWA-11 recorded
+// it, where every sample holds a line of text; the queries keep the order
+// they were sent in; dimensions are sorted by name
 // as the single-metric Trigger sorts them (CWA-11); ReturnData is always
 // written, true when unset; Label and Unit only when set; and a query's
 // AccountId and Period, and a MetricStat's Unit, stand where the
@@ -252,6 +304,11 @@ func TestSNSMessageOfAMetricsAlarmInferredMembers(t *testing.T) {
 			name:    "the queries in the order sent",
 			metrics: []cloudwatchapi.MetricDataQuery{stat("m2", 60, new(false)), expr("e1", new(true)), stat("m1", 60, new(false))},
 			want:    []string{`"Metrics":[{"Id":"m2",`, `},{"Expression":"m1/m2*100","Id":"e1","ReturnData":true},{"Id":"m1",`},
+		},
+		{
+			name:    "TreatMissingData set: the plain value, not the samples' text",
+			metrics: []cloudwatchapi.MetricDataQuery{stat("m1", 60, nil)},
+			want:    []string{`"Threshold":5.0,"TreatMissingData":"notBreaching","EvaluateLowSampleCountPercentile":"","Metrics":[`},
 		},
 		{
 			name:    "TreatMissingData unset",

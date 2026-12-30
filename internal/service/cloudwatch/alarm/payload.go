@@ -118,13 +118,15 @@ func SNSMessage(s Subject, ch Change) string {
 // the evaluation members.
 //
 // An alarm on Metrics has none of the metric members: its Trigger is the
-// evaluation members with a numeric Period, then Metrics, the alarm's
-// queries. No recording covers one (CWA-28); that form and its member
-// order are those of an AWS SDK fixture (aws-lambda-go,
+// evaluation members with a numeric Period (null only when no query has a
+// period, see triggerPeriod), then Metrics, the alarm's queries. No
+// recording covers one (CWA-28); that form and its member order are those
+// of an AWS SDK fixture (aws-lambda-go,
 // events/testdata/cloudwatch-alarm-sns-payload-multiple-metrics.json) and
 // of messages published in aws-samples/kinesis-auto-scaling and
-// jojoldu/blog-code. What those samples leave open is inferred and named
-// by cloudwatch.alarm.sns.metrics-trigger.
+// jojoldu/blog-code. What those samples leave open, and the
+// TreatMissingData written unlike theirs, is inferred and named by
+// cloudwatch.alarm.sns.metrics-trigger.
 func appendTrigger(b []byte, c *cloudwatchapi.PutMetricAlarmInput) []byte {
 	if len(c.Metrics) > 0 {
 		b = append(b, '{')
@@ -237,31 +239,27 @@ func appendTriggerEvaluation(b []byte, c *cloudwatchapi.PutMetricAlarmInput, per
 }
 
 // triggerPeriod is the top-level Period of the Trigger of an alarm on
-// Metrics: the period of the query the alarm watches (ReturnData true, or
-// unset) when it has one of its own, a MetricStat's or an Expression's
-// Period; else the period of the first query that has one. Every sample
-// has queries of one period, 60, and prints 60 where the watched query is
-// an expression without a period, so the rule beyond that is inferred
-// (cloudwatch.alarm.sns.metrics-trigger; CWA-28). It is nil, printed null,
-// when no query has a period: understudy stores such an alarm, AWS is not
-// known to accept one, and no number is invented for it.
+// Metrics: the period of the query the alarm watches when it has one of
+// its own (WatchedPeriod, which PutMetricAlarm's bound on the evaluation
+// range reads too); else the period of the first query that has one. Every
+// sample has queries of one period, 60, and prints 60 where the watched
+// query is an expression without a period, so the rule beyond that is
+// inferred (cloudwatch.alarm.sns.metrics-trigger; CWA-28). It is nil,
+// printed null, when no query has a period: understudy stores such an
+// alarm, AWS is not known to accept one, and no number is invented for it.
 func triggerPeriod(qs []cloudwatchapi.MetricDataQuery) *int32 {
-	var first *int32
+	if period, ok := WatchedPeriod(qs); ok {
+		return &period
+	}
 	for i := range qs {
-		q := &qs[i]
-		period := q.Period
-		if q.MetricStat != nil {
-			period = &q.MetricStat.Period
-		}
-		switch {
-		case period == nil:
-		case q.ReturnData == nil || *q.ReturnData:
-			return period
-		case first == nil:
-			first = period
+		switch q := &qs[i]; {
+		case q.MetricStat != nil:
+			return &q.MetricStat.Period
+		case q.Period != nil:
+			return q.Period
 		}
 	}
-	return first
+	return nil
 }
 
 // appendTriggerQueries appends the Metrics array of the Trigger of an alarm

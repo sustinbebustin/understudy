@@ -295,7 +295,7 @@ All five agree (captured, not recorded): the `Trigger` is `Period` (a number), `
 
 understudy writes that form. Inferred, under switch `cloudwatch.alarm.sns.metrics-trigger` until CWA-28 is recorded:
 
-- The top-level `Period`. Every sample's queries have one period, 60, and the fixture prints 60 although the query its alarm watches is an expression without a period. understudy prints the period of the query the alarm watches (`ReturnData` true or unset) when it has one of its own, a `MetricStat`'s or an expression's `Period`; else the period of the first query that has one; and `null` when no query has a period, an alarm understudy stores and AWS is not known to accept.
+- The top-level `Period`. Every sample's queries have one period, 60, and the fixture prints 60 although the query its alarm watches is an expression without a period. understudy prints the period of the query the alarm watches (`ReturnData` true or unset) when it has one of its own, a `MetricStat`'s or an expression's `Period`; else the period of the first query that has one; and `null` when no query has a period, an alarm understudy stores and AWS is not known to accept. The first of those is the period `PutMetricAlarm` bounds the evaluation range by (3.4), one function for both (`alarm.WatchedPeriod`), so a rule CWA-28 changes changes in both.
 - `DatapointsToAlarm` after `EvaluationPeriods` when set, as in the single-metric form; no sample has one.
 - `TreatMissingData` as the plain value, `""` when unset, as CWA-11 recorded in 2026. The samples of 2020 and 2021 hold `"- TreatMissingData:                    missing"` (one has a single space), text of the email's line, which the 2026 recordings no longer show.
 - The queries in the order `PutMetricAlarm` sent them, and the dimensions inside one sorted by name as `Trigger.Dimensions` is; each sample has one dimension.
@@ -455,7 +455,7 @@ From the model docs of `com.amazonaws.cloudwatch#GetMetricStatisticsInput`, iden
 | Operation | Status | Coverage note |
 |---|---|---|
 | `PutMetricAlarm` | Partial | `alarms on a Statistic with a sliding window are evaluated on the emulator clock; alarms on an ExtendedStatistic, Metrics, a ThresholdMetricId or EvaluationCriteria, or with a WallClockWindow, are stored and never evaluated; SNS and Lambda actions run, and EC2, Auto Scaling, Systems Manager and investigation actions are journaled and never run; EvaluationState is never reported` |
-| `SetAlarmState` | Partial | `the state is set and its actions run when it changes; the next evaluation re-derives it, except on alarms that are never evaluated (see PutMetricAlarm); the SNS notification of an alarm on Metrics, which only this operation sends, has the Trigger of public samples and no recording (a numeric Period, Metrics, no single-metric member); inferred in it: the Period when the queries' periods differ, the place of DatapointsToAlarm, the order of queries and dimensions, ReturnData, Label and Unit when unset, and ThresholdMetricId in place of Threshold for an anomaly detection alarm` (5.1) |
+| `SetAlarmState` | Partial | `the state is set and its actions run when it changes; the next evaluation re-derives it, except on alarms that are never evaluated (see PutMetricAlarm); the SNS notification of an alarm on Metrics, which only this operation sends, has the Trigger of public samples and no recording (a Period that is a number, or null when no query of the alarm has a period, Metrics, no single-metric member); inferred in it: the Period when the queries' periods differ or none has one, the place of DatapointsToAlarm, TreatMissingData as the plain value where the samples hold a line of text, the order of queries and dimensions, ReturnData, Label and Unit when unset, and ThresholdMetricId in place of Threshold for an anomaly detection alarm` (5.1) |
 | `EnableAlarmActions`, `DisableAlarmActions` | Full (from StoredOnly) | they now gate actions; EventBridge events are sent either way (6.2) |
 | `DescribeAlarms` | Partial, note unchanged | `StateReasonData` is now filled by evaluation |
 | `DescribeAlarmHistory` | Partial | `StateUpdate, ConfigurationUpdate and SNS actions' Action items, kept 30 days on the emulator clock and after the alarm is deleted; Lambda actions write no Action item, since no recording shows one, and AlarmContributorId selects nothing; inferred: EnableAlarmActions writes an update item as DisableAlarmActions does, the item's alarm object carries alarmDescription, unit, datapointsToAlarm, evaluateLowSampleCountPercentile and thresholdMetricId only when set and leaves out Metrics, EvaluationCriteria, EvaluationWindow, EvaluationInterval and WarmUpConfiguration, an Action item's email text shows a description, dimensions, a unit, an ExtendedStatistic and DatapointsToAlarm in unrecorded forms, and the Action item of an alarm on Metrics carries the unrecorded notification SetAlarmState describes and an email text with empty metric lines` (8.3) |
@@ -488,7 +488,7 @@ Recorded 2026-11-03: every alarm switch's item was recorded, but for `cloudwatch
 | `cloudwatch.alarm.sns.subject` | `state-quoted-name-in-region-long-name,100-chars` | aws-recorded | 5.2 | CWA-11, CWA-12 |
 | `cloudwatch.alarm.sns.fifo-group` | `sha256-hex-of-alarm-arn,uuid-dedup-id` | aws-recorded | 5.3 | CWA-13 |
 | `cloudwatch.alarm.sns.source-owner` | `present` | inferred | 5.3 | CWA-25, not recorded |
-| `cloudwatch.alarm.sns.metrics-trigger` | `period-of-returned-query-else-first,queries-as-sent,dimensions-by-name,return-data-true-unset,label-unit-omitted-unset,threshold-metric-id-for-threshold` | inferred | 5.1 | CWA-28, not recorded |
+| `cloudwatch.alarm.sns.metrics-trigger` | `period-of-returned-query-else-first-else-null,datapoints-to-alarm-after-evaluation-periods,treat-missing-data-plain,queries-as-sent,dimensions-by-name,return-data-true-unset,label-unit-omitted-unset,threshold-metric-id-for-threshold` | inferred | 5.1 | CWA-28, not recorded |
 | `cloudwatch.alarm.events.actions-disabled` | `events-sent` | aws-recorded | 6.2 | CWA-14 |
 | `cloudwatch.alarm.events.metric-id` | `one-per-configuration` | aws-recorded | 6.2 | CWA-14, CWA-15 |
 | `cloudwatch.alarm.actions.denied` | `dropped` | aws-recorded | 12.4 | CWA-23 |
@@ -1211,7 +1211,7 @@ Cost under USD 0.01; 8 minutes, half of them the drains.
 
 ### 13.28 CWA-28: the notification of an alarm on Metrics
 
-Not recorded (added 2026-12-30). Settles `cloudwatch.alarm.sns.metrics-trigger` (5.1): the `Trigger` of an alarm defined with `Metrics`, which understudy writes from three public samples. Needs the SNS fixture of 13.1 (`$T`, queue `$P-cwa`). Six alarms on `AWS/Lambda` metrics of a function that does not exist, so no data arrives and `notBreaching` keeps them from alarming by themselves: `math-same` (an expression over two metrics of one period, with `DatapointsToAlarm`, a `Label` on one metric and a `Unit` on the other, dimensions sent out of name order), `math-mixed` (two periods, 60 and 300, the watched expression having none), `stat-only` (one `MetricStat` query, no `Label`, no `ReturnData`), `band` (an anomaly detection band), `insights` (a lone Metrics Insights query with its own `Period`) and `insights-bare` (the same without one).
+Not recorded (added 2026-12-30). Settles `cloudwatch.alarm.sns.metrics-trigger` (5.1): the `Trigger` of an alarm defined with `Metrics`, which understudy writes from three public samples. Needs the SNS fixture of 13.1 (`$T`, queue `$P-cwa`). Six alarms on `AWS/Lambda` metrics of a function that does not exist, so no data arrives and `notBreaching` keeps them from alarming by themselves: `math-same` (an expression over two metrics of one period, with `DatapointsToAlarm`, a `Label` on one metric and a `Unit` on the other, dimensions sent out of name order), `math-mixed` (two periods, 60 and 300, the watched expression having none), `stat-only` (one `MetricStat` query, no `Label`, no `ReturnData`), `band` (an anomaly detection band), `insights` (a lone Metrics Insights query with its own `Period`) and `insights-bare` (the same without one). A seventh, `stat-default` (added after review), is `stat-only` sent no `TreatMissingData`: the default `missing` takes it back to `INSUFFICIENT_DATA` at its next evaluation, after the notification has gone.
 
 ```sh
 ms() {  # ms <id> <metric> <period> <more query JSON> [more MetricStat JSON]: a MetricStat query on AWS/Lambda
@@ -1235,7 +1235,9 @@ ma stat-only "[$(ms m1 Errors 60 '{}')]" "${GT[@]}"
 ma band "[$(ms m1 Errors 60 '{"ReturnData":true}'),$AD]" --comparison-operator GreaterThanUpperThreshold --threshold-metric-id ad1
 ma insights "[{\"Id\":\"q1\",\"Expression\":\"$QI\",\"Period\":120,\"ReturnData\":true}]" "${GT[@]}"
 ma insights-bare "[{\"Id\":\"q1\",\"Expression\":\"$QI\",\"ReturnData\":true}]" "${GT[@]}"     # AWS may refuse a query without a period
-for a in math-same math-mixed stat-only band insights insights-bare; do
+rec CWA-28/put-stat-default aws cloudwatch put-metric-alarm --alarm-name "$P-stat-default" --metrics "[$(ms m1 Errors 60 '{}')]" \
+  --evaluation-periods 3 "${GT[@]}" --alarm-actions "$T"                                      # stat-only with no TreatMissingData
+for a in math-same math-mixed stat-only band insights insights-bare stat-default; do
   aws cloudwatch set-alarm-state --alarm-name "$P-$a" --state-value ALARM --state-reason "cwa $a"
 done
 sleep 120
@@ -1247,7 +1249,8 @@ Capture: the answer of each `put-metric-alarm`; the bytes of each `Message`; the
 
 Expected (the switch's value), and what a difference means:
 
-- Every `Trigger` is `Period, EvaluationPeriods, [DatapointsToAlarm,] ComparisonOperator, Threshold, TreatMissingData, EvaluateLowSampleCountPercentile, Metrics` with no single-metric member, `TreatMissingData` `"notBreaching"`. A different member set or order: write it as recorded.
+- Every `Trigger` is `Period, EvaluationPeriods, [DatapointsToAlarm,] ComparisonOperator, Threshold, TreatMissingData, EvaluateLowSampleCountPercentile, Metrics` with no single-metric member, `TreatMissingData` `"notBreaching"`. A different member set or order: write it as recorded. A `TreatMissingData` of the samples' text, `"- TreatMissingData:                    notBreaching"`: write that text for an alarm on `Metrics`, and keep the plain value for a single-metric one (CWA-11).
+- `stat-default` (added after review): `stat-only` with no `TreatMissingData`; its `Trigger` has `"TreatMissingData":""` as the single-metric form does (CWA-11). `"missing"` or a line of text: write that for an alarm on `Metrics` that sets none.
 - `math-same`: `Period` 60; `"EvaluationPeriods":3,"DatapointsToAlarm":2`; the queries `e1, m1, m2` as sent; `m1`'s `Label` and `m2`'s `"Unit":"Count"` after `Stat`, and neither member on the entry that set none; each `Dimensions` as `FunctionName` then `Resource`. Dimensions in the order sent (`Resource` first): drop the sorting inside `Metrics`.
 - `math-mixed`: if AWS creates it, `Period` 60, the first query that has a period. A refusal: record its code and text; the rule then only ever sees one period, and `PutMetricAlarm` should refuse such an array too. Another number: fit the rule to it.
 - `stat-only`: `Period` 60; the entry `{"Id":"m1","MetricStat":{...},"ReturnData":true}`, `ReturnData` written though unset and no `Label`.
@@ -1256,6 +1259,6 @@ Expected (the switch's value), and what a difference means:
 - `insights-bare`: understudy stores it and prints `"Period":null`. A refusal: `PutMetricAlarm` should refuse it as well, and the null goes. A number: that is the default period, and understudy prints it.
 - The `Action` item's `publishedMessage.default` is the message; its `email` shows the lines of an alarm on `Metrics`, which understudy prints empty today (8.3).
 
-Teardown: `cwdel math-same math-mixed stat-only band insights insights-bare`, in the same session: anomaly detection and Metrics Insights alarms cost more than a plain one. Delete any detector `aws cloudwatch describe-anomaly-detectors --namespace AWS/Lambda` then lists. The fixture goes with 13.26.
+Teardown: `cwdel math-same math-mixed stat-only band insights insights-bare stat-default`, in the same session: anomaly detection and Metrics Insights alarms cost more than a plain one. Delete any detector `aws cloudwatch describe-anomaly-detectors --namespace AWS/Lambda` then lists. The fixture goes with 13.26.
 
 Cost under USD 0.05 if the alarms are deleted within the hour; 10 minutes.

@@ -115,17 +115,20 @@ func alarmSwitches() []fidelity.Entry {
 			// The form itself, a numeric Period, Metrics and no
 			// single-metric member in the samples' member order, is what an
 			// AWS SDK fixture and two public samples show; the value names
-			// what they leave open. Alarms on Metrics are never evaluated,
-			// so only SetAlarmState sends this message, and the Action item
-			// of DescribeAlarmHistory embeds it.
+			// what they leave open and the one member written unlike them,
+			// TreatMissingData, which is the plain value CWA-11 recorded
+			// and not the samples' line of text. Alarms on Metrics are
+			// never evaluated, so only SetAlarmState sends this message,
+			// and the Action item of DescribeAlarmHistory embeds it.
 			Name:  "cloudwatch.alarm.sns.metrics-trigger",
-			Value: "period-of-returned-query-else-first,queries-as-sent,dimensions-by-name,return-data-true-unset,label-unit-omitted-unset,threshold-metric-id-for-threshold",
+			Value: "period-of-returned-query-else-first-else-null,datapoints-to-alarm-after-evaluation-periods,treat-missing-data-plain,queries-as-sent,dimensions-by-name,return-data-true-unset,label-unit-omitted-unset,threshold-metric-id-for-threshold",
 			Label: evidence.Inferred, Ref: alarmResearch + "#51-message-body", Record: "CWA-28",
 			Ops: []string{"cloudwatch.SetAlarmState", "cloudwatch.DescribeAlarmHistory"},
 			Settles: fidelity.NoScenario{Reason: "unrecorded: no recording covers the notification of an alarm on Metrics (CWA-28 is queued). Its Trigger follows " +
 				"the aws-lambda-go fixture cloudwatch-alarm-sns-payload-multiple-metrics.json and the messages in aws-samples/kinesis-auto-scaling and " +
 				"jojoldu/blog-code, which all have queries of one period, one dimension each and no DatapointsToAlarm; the anomaly detection form rests " +
-				"on the two jojoldu/blog-code messages of 2021 alone"},
+				"on the two jojoldu/blog-code messages of 2021 alone. Their TreatMissingData is a line of text, \"- TreatMissingData: missing\" with " +
+				"padding after the colon, which understudy does not write: it writes the plain value, as the single-metric messages of 2026 have it (CWA-11)"},
 		},
 		{
 			Name: "cloudwatch.alarm.sns.subject", Value: "state-quoted-name-in-region-long-name,100-chars",
