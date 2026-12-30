@@ -7,6 +7,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sustinbebustin/understudy/internal/api/dynamodbapi"
+	"github.com/sustinbebustin/understudy/internal/kernel"
+	"github.com/sustinbebustin/understudy/internal/registry"
 )
 
 // capacity is a ProvisionedThroughput of a request, and the two members of
@@ -223,6 +227,22 @@ func TestIndexCapacityIsRecordedOnTheWayBack(t *testing.T) {
 		raised := h.mustCall("UpdateTable", `{"TableName":"Jobs","GlobalSecondaryIndexUpdates":[`+capacityUpdate("ByOwner", capacity(5, 2))+`]}`)
 		if got := path(indexMembers(path(raised, "TableDescription"), "ProvisionedThroughput")["ByOwner"], "LastIncreaseDateTime"); got != created2000+60 {
 			h.Errorf("ByOwner LastIncreaseDateTime = %v, want %v, the update's instant", got, created2000+60)
+		}
+	})
+}
+
+// TestIndexCapacityNoteSaysWhatIsInferred: UpdateTable's coverage note says
+// that understudy, not a recording of AWS, takes an index's old capacity
+// back, and which recording settles it.
+func TestIndexCapacityNoteSaysWhatIsInferred(t *testing.T) {
+	const clause = "an index update that gives the index the capacity it had before the table went on-demand is accepted, which is inferred (DDB-GSI-01 is unrecorded)"
+	run(t, func(h *harness) {
+		bound, ok := h.Kernel.Bindings().Status(dynamodbapi.OpUpdateTableRaw.Descriptor()).(kernel.Bound)
+		if !ok {
+			h.Fatal("UpdateTable is not bound")
+		}
+		if p, ok := bound.Coverage.(registry.Partial); !ok || !strings.Contains(p.Note, clause) {
+			h.Errorf("UpdateTable coverage = %#v; want Partial with the note %q", bound.Coverage, clause)
 		}
 	})
 }

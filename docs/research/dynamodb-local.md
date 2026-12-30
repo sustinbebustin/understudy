@@ -300,7 +300,9 @@ In `notes.md`, write for each step's table and indexes whether `OnDemandThroughp
 
 No output of a table that was `PROVISIONED` before was found, nor of `CreateTable`, `UpdateTable` or `DeleteTable`. For those the zero rests on the sentence above and on the Terraform provider's `TestAccDynamoDBTable_BillingModeGSI_provisionedToPayPerRequest` (v6.68.0, [table_test.go L3753](https://github.com/hashicorp/terraform-provider-aws/blob/v6.68.0/internal/service/dynamodb/table_test.go#L3753)), which switches a table with an index and then needs an empty plan; passes against AWS are posted in [#47867](https://github.com/hashicorp/terraform-provider-aws/pull/47867) and [#49032](https://github.com/hashicorp/terraform-provider-aws/pull/49032). What an index reads while the table is still `UPDATING`, which AWS says "can take several minutes" and serves at the old throughput, is unknown.
 
-**That AWS takes the old capacity back is inferred.** The described capacity is 0 meanwhile, so an update to the old one repeats nothing. The provider sends every index whose described capacity differs from the configuration, "Must update all indexes when switching BillingMode from PAY_PER_REQUEST to PROVISIONED" ([table.go L1298](https://github.com/hashicorp/terraform-provider-aws/blob/v6.68.0/internal/service/dynamodb/table.go#L1298)); its test of that way, `..._BillingModeGSI_payPerRequestToProvisioned` (L3711), starts on-demand, so its index had no capacity before.
+**That AWS takes the old capacity back is inferred.** The described capacity is 0 meanwhile, so an update to the old one repeats nothing. The provider sends every index whose described capacity differs from the configuration, "Must update all indexes when switching BillingMode from PAY_PER_REQUEST to PROVISIONED" ([table.go L1299](https://github.com/hashicorp/terraform-provider-aws/blob/v6.68.0/internal/service/dynamodb/table.go#L1299)); its test of that way, `..._BillingModeGSI_payPerRequestToProvisioned` (L3711), starts on-demand, so its index had no capacity before.
+
+**What AWS answers when that switch does not name an index is unknown.** The API reference says two things of the switch: "initial provisioned capacity values must be set", which reads as a refusal, and that they "are estimated based on the consumed read and write capacity of your table and global secondary indexes over the past 30 minutes", which reads as a default ([UpdateTable](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_UpdateTable.html), `BillingMode`; read 2026-12-30). No public output or error text of such a request was found; step 10 of the recipe sends one.
 
 What Local 3.3.1 does (observed 2026-12-30):
 
@@ -314,7 +316,8 @@ What Local 3.3.1 does (observed 2026-12-30):
 | the same index named twice | 400 "Only one global secondary index update per index is allowed simultaneously." |
 | an index that does not exist | 400 "Invalid global secondary index name" |
 | an index's capacity on a table that stays on-demand | 500 `InternalFailure` |
-| an index update equal to the current capacity of a `PROVISIONED` table | the same 400 as above |
+| an index update equal to the index's current capacity on a `PROVISIONED` table | the same 400 as above |
+| a `ProvisionedThroughput` equal to a `PROVISIONED` table's own, alone or beside an index update that differs | the same 400 as above |
 
 With Local's descriptions Terraform planned the indexes again after every apply that switched a table to on-demand, and its way back failed with the 400 unless every index changed capacity (observed). understudy therefore:
 
