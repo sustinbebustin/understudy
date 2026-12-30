@@ -154,9 +154,10 @@
 //     checkpoints, the sweep and the background DynamoDB Local start),
 //     removes the Lambda environments (the pool drains them; function
 //     runtimes ignore SIGTERM) and DynamoDB Local, which refuses any later
-//     start, stops the kernel, then saves the state. With persistence, the
-//     startup sweep runs before the background DynamoDB Local start, so a
-//     crashed run's container never shares <dir>/dynamodb with the new one.
+//     start, stops the kernel, then saves the state (ADR 0022). With
+//     persistence, the startup sweep runs before the background DynamoDB
+//     Local start, so a crashed run's container never shares <dir>/dynamodb
+//     with the new one.
 //   - The banner is a text block on the log output with text logs and one
 //     record with JSON logs, so a log pipeline never sees an unparsable
 //     line. It reads the components as health does: it lists every
