@@ -15,7 +15,7 @@ Nothing here was recorded against AWS, and no AWS documentation page or provider
 | tf-binary | error codes and function names in the strings of the provider 6.75.0 binary. A code there is one the provider matches on or passes through, which says AWS sends it and not when |
 | moto | moto 5.2.3's source. Another emulator: evidence of a spelling, not of AWS's behavior |
 | inferred | derived here; the reasoning is given |
-| UNVERIFIED | no source fixes the behavior; section 8 lists what understudy does |
+| UNVERIFIED | no source fixes the behavior; section 8 lists what understudy does and the case, `EC2-NN`, that would record AWS's answer |
 
 ## 2. What Terraform calls
 
@@ -44,7 +44,7 @@ What follows from it:
 4. **Deleting a group ends on `InvalidGroup.NotFound`** and retries `DependencyViolation` (tf-triage).
 5. **`referenced_security_group_id` drifts when the provider does not know its account.** `ReferencedGroupInfo` carries the `UserId` of the group's owner, the caller's own account included (cli: `describe-security-group-rules`, `authorize-security-group-ingress`). The provider writes `<account>/<group>` unless that is its own account, which it does not know under `skip_credentials_validation` and `skip_requesting_account_id`. Every plan then shows a change. That is the provider's doing and would be so against AWS; a provider block without the two settings plans empty.
 
-understudy binds the sixteen operations of the table other than `DescribeRouteTables`; `codegen/services/ec2.json` lists them.
+understudy binds the sixteen operations of the table other than `DescribeRouteTables`; `codegen/services/ec2.json` lists them. One of the sixteen, `DescribeAvailabilityZones`, is outside the list the brief of issue #49 asks for: only `data "aws_availability_zones"` calls it, and nothing in scope does. It is bound because the issue itself suggested it, configurations that look up subnets often pick them by the zones it lists, and it needs no state: it answers the zones the default subnets are in (3.2).
 
 ## 3. Objects that exist without being created
 
@@ -58,6 +58,7 @@ An id is a prefix, `-`, and lower-case hexadecimal digits: `vpc-1a2b3c4d` and `s
 - Every VPC has a default security group (model, `CreateSecurityGroup`: "You have a default security group for use in your VPC"), named `default` (cli, `describe-security-groups` example 2). It has a rule that lets its members reach each other (model). cli shows a group with exactly that inbound rule, protocol `-1` from the group itself, and one outbound rule, `-1` to `0.0.0.0/0`. Its description, `default VPC security group`, is inferred from moto.
 - **Zones**: understudy gives every Region the zones `a`, `b` and `c`, each with a default subnet, `172.31.0.0/20`, `172.31.16.0/20` and `172.31.32.0/20` in that order. This is a choice, labelled `inferred` (switch `ec2.region.zones`). AWS's Regions have other sets, and AWS documents no block per zone.
 - A zone id is the Region's short form and a number: `usw2-az1` for `us-west-2a` in cli, `use1-az1` in the model. AWS maps letters to ids per account, so the letter's place in the alphabet is understudy's mapping (inferred). The group is `us-east-1-zg-1` (model); cli's older example has the bare Region name.
+- A zone is named after its Region: with a letter, `us-east-1a`; for a Local Zone with a location, a number and a letter, `us-west-2-lax-1a`; for a Wavelength Zone `us-east-1-wl1-bos-wlz-1`, which ends in `-wlz-` and a number (model, the `zone-name` filter of `DescribeAvailabilityZones`). That every zone follows one of the three forms is inferred from these examples; `ec2.vpcs` takes a subnet's zone in any of them.
 - Ids of default objects are derived from the account, the Region and the object's name, so they are the same in every run (ADR 0018, amendment of 2026-12-30). AWS's are random.
 
 ### 3.3 What a VPC and a subnet report
@@ -74,7 +75,7 @@ An id is a prefix, `-`, and lower-case hexadecimal digits: `vpc-1a2b3c4d` and `s
 - A name is up to 255 characters of `a-z`, `A-Z`, `0-9`, space and `._-:/()#,@[]+=&;{}!$*`, does not start with `sg-`, and is unique within the VPC without regard to case. A description has the same length and characters (model, `CreateSecurityGroupRequest`).
 - `VpcId` is "Required for a nondefault VPC" (model): without one the group is in the default VPC.
 - A new group allows all outbound IPv4 traffic with one rule, `-1` to `0.0.0.0/0`, and no inbound traffic (tf-triage: the provider's revoke must succeed). The matching IPv6 rule exists only in a VPC with an IPv6 block (inferred from the provider tolerating its absence); no VPC here has one.
-- `default` is refused as the name of a new group, as a duplicate, since every VPC has the group (inferred).
+- `default` cannot be the name of a new group, since every VPC has one (inferred). The error is UNVERIFIED (EC2-01): understudy answers `InvalidParameterValue`, `Cannot use reserved security group name: default`. Another casing, such as `Default`, answers `InvalidGroup.Duplicate`, which follows from names being unique without regard to case; whether AWS treats it as the reserved name instead is part of the same case.
 
 ### 4.2 Rules
 
@@ -83,9 +84,9 @@ An id is a prefix, `-`, and lower-case hexadecimal digits: `vpc-1a2b3c4d` and `s
 - `DescribeSecurityGroups` groups rules by protocol and ports, and leaves the ports out for `-1` (cli).
 - AWS clears a CIDR block's host bits: `100.68.0.18/18` is stored as `100.68.0.0/18`, and adding either form again is a duplicate (model, `IpRange`). The error is `InvalidPermission.Duplicate` (tf-binary). Two rules that differ only in description are duplicates (inferred).
 - A description has up to 255 characters of the same set as a name (model).
-- The group a permission names must be in the same VPC or a peered one (cli: "The source group must be in the same VPC or in a peer VPC"). understudy has no peering: a group it does not hold, or of another VPC, is `InvalidGroup.NotFound` (inferred), and a permission that names another account or a peering connection answers 501.
+- The group a permission names must be in the same VPC or a peered one (cli: "The source group must be in the same VPC or in a peer VPC"). understudy has no peering: a group it does not hold is `InvalidGroup.NotFound` (inferred), and a permission that names another account or a peering connection answers 501. For a group of another VPC of the account it answers `InvalidGroup.NotFound` too, which is UNVERIFIED (EC2-03).
 - Inbound calls also take a single rule in top-level members, `IpProtocol`, `FromPort`, `ToPort` and `CidrIp` (model). The outbound calls carry the same members as "Not supported. Use IP permissions instead." (model), so understudy refuses them there; the error is inferred.
-- Revoking takes rule ids or permissions, whose values must match exactly but for the description. For a permission the group does not have, the default VPC answers success and lists it in `UnknownIpPermissions`; any other VPC answers `InvalidPermission.NotFound` and revokes nothing (model, `RevokeSecurityGroupIngress`; the egress text states only the first half, and the provider relies on the second, finding 2).
+- Revoking takes rule ids or permissions, whose values must match exactly but for the description. For a permission the group does not have, the default VPC answers success and lists it in `UnknownIpPermissions`; any other VPC answers `InvalidPermission.NotFound` and revokes nothing (model, `RevokeSecurityGroupIngress`; the egress text states only the first half, and the provider relies on the second, finding 2). Ports sent with protocol `-1` are ignored: finding 2 shows it for a new group's egress rule, and that it holds for every such rule is UNVERIFIED (EC2-02).
 - `ModifySecurityGroupRules` replaces the rule and answers `Return` `true` (cli). A call without a description is taken to clear it (inferred).
 
 ### 4.3 Deleting
@@ -108,13 +109,13 @@ The model declares no error shapes for EC2: every code below is added by `codege
 |---|---|---|
 | `InvalidGroup.NotFound`, `InvalidPermission.NotFound`, `InvalidPermission.Duplicate`, `InvalidSecurityGroupRuleId.NotFound`, `InvalidVpcID.NotFound`, `InvalidSubnetID.NotFound`, `InvalidNetworkInterfaceID.NotFound` | the id or rule is unknown, or already there | tf-binary; `InvalidPermission.NotFound` also in the model |
 | `InvalidGroup.Duplicate`, `InvalidGroupId.Malformed`, `InvalidID`, `InvalidParameterValue`, `InvalidParameterCombination`, `MissingParameter`, `TagLimitExceeded` | as named; `InvalidID` for a tag call on something that is no taggable id | moto |
-| `CannotDelete`, `InvalidPermission.Malformed`, `InvalidNextToken` | a default group; a permission of the wrong form; a page token understudy did not issue | inferred |
+| `CannotDelete`, `InvalidNextToken` | a default group; a page token understudy did not issue | inferred |
 | `DryRunOperation` (412) | `DryRun` and the call is allowed | model for the code; the status is inferred from moto |
 | `UnauthorizedOperation` (403) | the caller lacks the permission | model for the code |
 | `RequestLimitExceeded` (503) | an injected throttle | inferred |
 | `NotImplemented` (501) | understudy's own: an operation, member or filter it does not have | not AWS's |
 
-Texts follow moto's where it has one and are understudy's otherwise.
+Texts follow moto's where it has one and are understudy's otherwise. A permission of the wrong form answers `InvalidParameterValue`, or `MissingParameter` when a part of it is absent (inferred).
 
 ## 6. Filters and paging
 
@@ -122,7 +123,7 @@ Texts follow moto's where it has one and are understudy's otherwise.
 - The filters of each listing are those its request documents (model). Subnets take `availabilityZone`, `availabilityZoneId`, `cidr`, `cidrBlock` and `defaultForAz` beside the hyphenated names (model); VPCs take `isDefault` (section 2).
 - Filters on rules may each be met by a different rule of the group (model, `DescribeSecurityGroupsRequest`).
 - An unknown filter is `InvalidParameterValue`, `The filter '<name>' is invalid` (inferred). A documented filter over something understudy does not hold (`dhcp-options-id`, `group-long-name`) answers 501, since an empty list would be a wrong answer.
-- `MaxResults` is 5 to 1000 for `DescribeSecurityGroups` and `DescribeSecurityGroupRules` (model); the other listings document no range, and understudy uses 1000 as the most for all. How AWS answers a value out of range is UNVERIFIED; understudy clamps it.
+- `MaxResults` is 5 to 1000 for `DescribeVpcs`, `DescribeSubnets`, `DescribeSecurityGroups` and `DescribeSecurityGroupRules` (model). How AWS answers a value out of range is UNVERIFIED (EC2-04); understudy refuses it with `InvalidParameterValue`, as it does every constraint of the model. Without `MaxResults` "all items are returned" (model, the two security group listings); understudy does the same for the other two (inferred).
 
 ## 7. Lambda's VpcId
 
@@ -132,13 +133,14 @@ A function's `vpc_config` re-plans empty with either answer (tf-observed).
 
 ## 8. Unverified, and what understudy does
 
-| Question | Now |
-|---|---|
-| The status and text of every error in section 5 | 400 and moto's text, or understudy's |
-| Whether AWS lists all other default-group and new-group attributes as section 3.2 and 4.1 have them | as written there |
-| Whether revoking `-1` in a VPC other than the default ignores the ports sent | ignores them (finding 2 of section 2) |
-| Whether a rule naming a group in an unrelated VPC is `InvalidGroup.NotFound` | yes |
-| `MaxResults` out of range | clamped |
-| `DescribeNetworkInterfaces` filters | not read, since no interface exists |
+| Case | Question | Now | Calls that record it |
+|---|---|---|---|
+| EC2-01 | What `CreateSecurityGroup` answers for the name `default`, and for another casing (4.1) | `InvalidParameterValue`; for `Default`, `InvalidGroup.Duplicate` (switch `ec2.group.reserved-name`) | `create-security-group` with `default`, then `Default`, in the default VPC and in another. The code to check first is `InvalidGroup.Reserved`, remembered from EC2's published error list; no source here holds it, so understudy does not send it |
+| EC2-02 | Whether revoking `-1` ignores the ports sent with it (4.2) | yes (switch `ec2.revoke.all-protocols-ports`) | authorize `-1` to a block, then revoke it with ports 80 to 80, in the default VPC and in another |
+| EC2-03 | What a rule that names a group of an unpeered VPC of the account answers (4.2) | `InvalidGroup.NotFound` (switch `ec2.rule.other-vpc-group`) | `authorize-security-group-ingress` and `modify-security-group-rules` naming such a group |
+| EC2-04 | What `MaxResults` outside 5 to 1000 answers (6) | `InvalidParameterValue` (switch `ec2.paging.max-results-range`) | each of the four listings with 4 and with 1001 |
+| EC2-05 | The status and text of every error in section 5 | 400 and moto's text, or understudy's | one call per code |
+| EC2-06 | Whether AWS lists all other attributes of a default group and of a new group as 3.2 and 4.1 have them | as written there | `describe-security-groups` and `describe-security-group-rules` on both |
+| EC2-07 | What `DescribeNetworkInterfaces` answers to an unknown filter | an empty list: filters are not read, since no interface exists | the call with a made-up filter name |
 
-A recording against AWS would settle all of these with calls that cost nothing.
+None of the calls costs anything.

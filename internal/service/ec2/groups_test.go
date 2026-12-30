@@ -111,7 +111,9 @@ func TestCreateSecurityGroupRefusals(t *testing.T) {
 		}{
 			{"a name twice in a VPC", ec2api.CreateSecurityGroupInput{GroupName: "app", Description: "d"}, "InvalidGroup.Duplicate"},
 			{"a name twice in another case", ec2api.CreateSecurityGroupInput{GroupName: "APP", Description: "d"}, "InvalidGroup.Duplicate"},
+			// Understudy's choice, unrecorded (ec2.md 8, EC2-01).
 			{"the default group's name", ec2api.CreateSecurityGroupInput{GroupName: "default", Description: "d"}, "InvalidParameterValue"},
+			{"the default group's name in another case", ec2api.CreateSecurityGroupInput{GroupName: "Default", Description: "d"}, "InvalidGroup.Duplicate"},
 			{"a name like an id", ec2api.CreateSecurityGroupInput{GroupName: "sg-app", Description: "d"}, "InvalidParameterValue"},
 			{"a name of 256 characters", ec2api.CreateSecurityGroupInput{GroupName: strings.Repeat("a", 256), Description: "d"}, "InvalidParameterValue"},
 			{"a description outside the character set", ec2api.CreateSecurityGroupInput{GroupName: "b", Description: "it's"}, "InvalidParameterValue"},

@@ -236,21 +236,6 @@ func (*InvalidPermissionDuplicate) ErrorIdentity() awserr.Identity {
 	return IdentityInvalidPermissionDuplicate()
 }
 
-// IdentityInvalidPermissionMalformed returns the identity of com.amazonaws.ec2#InvalidPermissionMalformed.
-func IdentityInvalidPermissionMalformed() awserr.Identity {
-	return awserr.Identity{Shape: "com.amazonaws.ec2#InvalidPermissionMalformed", JSONType: "InvalidPermissionMalformed", QueryCode: "InvalidPermission.Malformed", Status: 400, Fault: awserr.Sender, MessageKey: awserr.MessageLower}
-}
-
-// ErrInvalidPermissionMalformed returns an InvalidPermissionMalformed error with message.
-func ErrInvalidPermissionMalformed(message string) *awserr.Error {
-	return &awserr.Error{ID: IdentityInvalidPermissionMalformed(), Message: message, Origin: awserr.Modeled{}}
-}
-
-// ErrorIdentity returns the identity of com.amazonaws.ec2#InvalidPermissionMalformed.
-func (*InvalidPermissionMalformed) ErrorIdentity() awserr.Identity {
-	return IdentityInvalidPermissionMalformed()
-}
-
 // IdentityInvalidPermissionNotFound returns the identity of com.amazonaws.ec2#InvalidPermissionNotFound.
 func IdentityInvalidPermissionNotFound() awserr.Identity {
 	return awserr.Identity{Shape: "com.amazonaws.ec2#InvalidPermissionNotFound", JSONType: "InvalidPermissionNotFound", QueryCode: "InvalidPermission.NotFound", Status: 400, Fault: awserr.Sender, MessageKey: awserr.MessageLower}

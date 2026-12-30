@@ -58537,17 +58537,6 @@ func (v *InvalidPermissionDuplicate) serialize(s smithy.Serializer, m *smithy.Me
 }
 
 // Serialize writes v through s.
-func (v *InvalidPermissionMalformed) Serialize(s smithy.Serializer) { v.serialize(s, nil) }
-
-func (v *InvalidPermissionMalformed) serialize(s smithy.Serializer, m *smithy.Member) {
-	s.WriteStruct(m, &schemaInvalidPermissionMalformed)
-	if v.Message != nil {
-		s.WriteString(&memberInvalidPermissionMalformed_message, *v.Message)
-	}
-	s.CloseStruct()
-}
-
-// Serialize writes v through s.
 func (v *InvalidPermissionNotFound) Serialize(s smithy.Serializer) { v.serialize(s, nil) }
 
 func (v *InvalidPermissionNotFound) serialize(s smithy.Serializer, m *smithy.Member) {

@@ -17340,10 +17340,6 @@ var schemaInvalidPermissionDuplicate = smithy.Schema{ID: "com.amazonaws.ec2#Inva
 
 var memberInvalidPermissionDuplicate_message = smithy.Member{Name: "message", Index: 0, Target: &schemaSmithyString}
 
-var schemaInvalidPermissionMalformed = smithy.Schema{ID: "com.amazonaws.ec2#InvalidPermissionMalformed", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberInvalidPermissionMalformed_message}, Error: &smithy.ErrorTrait{Fault: smithy.ClientFault, HTTPError: 400}}
-
-var memberInvalidPermissionMalformed_message = smithy.Member{Name: "message", Index: 0, Target: &schemaSmithyString}
-
 var schemaInvalidPermissionNotFound = smithy.Schema{ID: "com.amazonaws.ec2#InvalidPermissionNotFound", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberInvalidPermissionNotFound_message}, Error: &smithy.ErrorTrait{Fault: smithy.ClientFault, HTTPError: 400}}
 
 var memberInvalidPermissionNotFound_message = smithy.Member{Name: "message", Index: 0, Target: &schemaSmithyString}

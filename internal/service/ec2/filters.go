@@ -120,17 +120,16 @@ func always[T any](value string) func(T) []string {
 // block: AWS matches the filter against nothing on such an item too.
 func none[T any](T) []string { return nil }
 
-// maxPage is the items a listing returns without MaxResults and the most
-// one may ask for (ec2.md 6).
-const maxPage = 1000
-
-// page cuts the page of items at token, MaxResults long, in id order. It
-// sorts pointers, so that every listing shares one copy of the sort code
-// (ADR 0001, amendment 2026-11-11).
+// page cuts the page of items at token, MaxResults long, in id order;
+// without MaxResults it is every item from token on (ec2.md 6). The
+// generated validator has refused a MaxResults outside the model's 5 to
+// 1000 (switch ec2.paging.max-results-range). page sorts pointers, so that
+// every listing shares one copy of the sort code (ADR 0001, amendment
+// 2026-11-11).
 func page[T any](listing string, items []T, id func(T) string, maxResults *int32, token *string) (paging.Page[*T], *awserr.Error) {
-	limit := maxPage
+	limit := max(len(items), 1) // a page holds at least one item
 	if maxResults != nil {
-		limit = min(max(int(*maxResults), 1), maxPage)
+		limit = int(*maxResults)
 	}
 	refs := make([]*T, 0, len(items))
 	for i := range items {

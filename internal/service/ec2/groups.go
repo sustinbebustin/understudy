@@ -28,6 +28,10 @@ func checkGroupText(parameter, value string) *awserr.Error {
 	return nil
 }
 
+// checkGroupName refuses a name no created group may have. What AWS answers
+// for default is unrecorded: the code and text here are inferred, not its
+// (switch ec2.group.reserved-name). Another casing of it passes, and is
+// then a duplicate of the VPC's own default group.
 func checkGroupName(name string) *awserr.Error {
 	switch {
 	case name == defaultGroupName:

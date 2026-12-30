@@ -132,7 +132,7 @@ Evidence is the weakest claim attributed to the operation, and how many of its c
 | cloudwatch | 55 | 4 | 0 | 11 | 40 | 0 | 0 |
 | dynamodb | 58 | 5 | 2 | 20 | 31 | 0 | 0 |
 | dynamodbstreams | 4 | 1 | 0 | 3 | 0 | 0 | 0 |
-| ec2 | 807 | 0 | 16 | 0 | 791 | 0 | 0 |
+| ec2 | 807 | 0 | 9 | 7 | 791 | 0 | 0 |
 | eventbridge | 57 | 6 | 1 | 15 | 35 | 1 | 0 |
 | iam | 180 | 10 | 1 | 53 | 116 | 1 | 0 |
 | kinesis | 45 | 0 | 2 | 19 | 24 | 0 | 0 |
@@ -535,22 +535,22 @@ Raw operations:
 
 | Operation | Status | Evidence | Note |
 |---|---|---|---|
-| AuthorizeSecurityGroupEgress | stored-only | inferred, 2 of 2 claims | a rule allows or blocks nothing; quotas on rules per group are not applied; a peer group of another account or VPC answers 501 |
-| AuthorizeSecurityGroupIngress | stored-only | inferred, 2 of 2 claims | a rule allows or blocks nothing; quotas on rules per group are not applied; a peer group of another account or VPC answers 501, as does SourceSecurityGroupName |
-| CreateSecurityGroup | stored-only | inferred, 2 of 2 claims | a security group filters no traffic; quotas on groups are not applied |
-| CreateTags | stored-only | inferred, 2 of 2 claims | security groups and their rules only; the tags of a VPC or subnet come from ec2.vpcs and changing them answers 501 |
+| CreateSecurityGroup | stored-only | inferred, 3 of 3 claims | a security group filters no traffic; quotas on groups are not applied; the name default answers InvalidParameterValue, and in another casing InvalidGroup.Duplicate, both unrecorded (switch ec2.group.reserved-name) |
 | DeleteSecurityGroup | stored-only | inferred, 2 of 2 claims | a security group filters no traffic; never answers DependencyViolation, so a group in use is deleted |
-| DeleteTags | stored-only | inferred, 2 of 2 claims | security groups and their rules only; the tags of a VPC or subnet come from ec2.vpcs and changing them answers 501 |
-| DescribeAvailabilityZones | stored-only | inferred, 3 of 3 claims | three zones, a, b and c, in every Region (switch ec2.region.zones); a zone named only by a declared subnet is not listed |
 | DescribeNetworkInterfaces | stored-only | inferred, 2 of 2 claims | always empty: understudy models no network interface, a Lambda function's included; filters are not checked |
-| DescribeSecurityGroupRules | stored-only | inferred, 2 of 2 claims | a rule allows or blocks nothing |
-| DescribeSecurityGroups | stored-only | inferred, 2 of 2 claims | a security group filters no traffic |
-| DescribeSubnets | stored-only | inferred, 3 of 3 claims | answers for the default VPC and the VPCs declared in ec2.vpcs; no call creates one and no network exists; DhcpOptionsId is absent and its filter answers 501; AvailableIpAddressCount never falls |
+| DescribeSecurityGroupRules | stored-only | inferred, 3 of 3 claims | a rule allows or blocks nothing |
+| DescribeSecurityGroups | stored-only | inferred, 3 of 3 claims | a security group filters no traffic |
+| DescribeSubnets | stored-only | inferred, 4 of 4 claims | answers for the subnets of the default VPC and of the VPCs declared in ec2.vpcs; no call creates one and no network exists; AvailableIpAddressCount never falls |
 | DescribeVpcAttribute | stored-only | inferred, 2 of 2 claims | the values AWS creates a VPC with; ModifyVpcAttribute answers 501 |
-| DescribeVpcs | stored-only | inferred, 2 of 2 claims | answers for the default VPC and the VPCs declared in ec2.vpcs; no call creates one and no network exists; DhcpOptionsId is absent and its filter answers 501 |
-| ModifySecurityGroupRules | stored-only | inferred, 2 of 2 claims | a rule allows or blocks nothing; quotas on rules per group are not applied; a peer group of another account or VPC answers 501 |
-| RevokeSecurityGroupEgress | stored-only | inferred, 2 of 2 claims | a rule allows or blocks nothing |
-| RevokeSecurityGroupIngress | stored-only | inferred, 2 of 2 claims | a rule allows or blocks nothing; SourceSecurityGroupName answers 501 |
+| ModifySecurityGroupRules | stored-only | inferred, 3 of 3 claims | a rule allows or blocks nothing; a peer group of another VPC of the account answers InvalidGroup.NotFound, unrecorded (switch ec2.rule.other-vpc-group) |
+| RevokeSecurityGroupEgress | stored-only | inferred, 3 of 3 claims | a rule allows or blocks nothing |
+| AuthorizeSecurityGroupEgress | partial | inferred, 3 of 3 claims | stored only; a rule allows or blocks nothing; quotas on rules per group are not applied; a peer group of another account or over a peering connection answers 501; a peer group of another VPC of the account answers InvalidGroup.NotFound, unrecorded (switch ec2.rule.other-vpc-group) |
+| AuthorizeSecurityGroupIngress | partial | inferred, 3 of 3 claims | stored only; a rule allows or blocks nothing; quotas on rules per group are not applied; a peer group of another account or over a peering connection answers 501; a peer group of another VPC of the account answers InvalidGroup.NotFound, unrecorded (switch ec2.rule.other-vpc-group); SourceSecurityGroupName answers 501 |
+| CreateTags | partial | inferred, 2 of 2 claims | stored only; security groups and their rules only; the tags of a VPC or subnet come from ec2.vpcs and changing them answers 501 |
+| DeleteTags | partial | inferred, 2 of 2 claims | stored only; security groups and their rules only; the tags of a VPC or subnet come from ec2.vpcs and changing them answers 501 |
+| DescribeAvailabilityZones | partial | inferred, 3 of 3 claims | stored only; three zones, a, b and c, in every Region (switch ec2.region.zones); a zone named only by a declared subnet is not listed; the group-long-name filter answers 501 |
+| DescribeVpcs | partial | inferred, 3 of 3 claims | stored only; answers for the default VPC and the VPCs declared in ec2.vpcs; no call creates one and no network exists; DhcpOptionsId is absent and the dhcp-options-id filter answers 501 |
+| RevokeSecurityGroupIngress | partial | inferred, 3 of 3 claims | stored only; a rule allows or blocks nothing; SourceSecurityGroupName answers 501 |
 | AcceptAddressTransfer | unbound | unassessed |  |
 | AcceptCapacityReservationBillingOwnership | unbound | unassessed |  |
 | AcceptReservedInstancesExchangeQuote | unbound | unassessed |  |
@@ -2624,7 +2624,7 @@ Internal operations:
 
 Named behavior choice points, labelled by what backs their values, with the research they rest on and the parity scenario step that settles them, or why none does. A recorded deviation, where AWS was recorded doing otherwise, keeps the label of understudy's own choice and a reason that opens "AWS contradicts it". The count and order follow the label the code states; the Label column shows the recording's verdict where a replayed step settles or contradicts the switch.
 
-239 switches: 150 aws-recorded, 1 third-party-recorded, 16 aws-doc, 72 inferred.
+243 switches: 150 aws-recorded, 1 third-party-recorded, 16 aws-doc, 76 inferred.
 
 | Switch | Value | Label | Reference | Settled by |
 |---|---|---|---|---|
@@ -2807,7 +2807,11 @@ Named behavior choice points, labelled by what backs their values, with the rese
 | `cloudwatch.get-metric-statistics.order` | `timestamp-ascending,then-unit` | inferred | docs/research/cloudwatch-alarms.md#92-response | none: AWS documents no order ("Data points are not returned in chronological order"), so no recording can pin one |
 | `cloudwatch.put-metric-data.timestamp-window` | `wall-or-emulator` | inferred | docs/research/secrets-logs-events-alarms.md#52-putmetricdata | none: AWS has one clock: which of understudy's two the windows read is understudy's choice, which no recording settles |
 | `dynamodb.streams.sequence-number` | `decimal-21` | inferred | docs/research/dynamodb-streams.md#43-sequence-numbers | none: recorded in dynamodb/DDBS-09: AWS numbers records with 23 digits above a 21-digit StartingSequenceNumber, which neither value does |
+| `ec2.group.reserved-name` | `default: InvalidParameterValue; another casing: InvalidGroup.Duplicate` | inferred | docs/research/ec2.md#41-creating | none: unrecorded: no recording creates a group named default |
+| `ec2.paging.max-results-range` | `InvalidParameterValue outside 5 to 1000` | inferred | docs/research/ec2.md#6-filters-and-paging | none: unrecorded: the model states the range, not what a value outside it answers |
 | `ec2.region.zones` | `a, b and c in every Region` | inferred | docs/research/ec2.md#32-default-objects-and-zones | none: a uniform rule by choice: AWS's Regions have between two and six zones, and each account maps their letters itself |
+| `ec2.revoke.all-protocols-ports` | `ignored` | inferred | docs/research/ec2.md#42-rules | none: unrecorded: Terraform sends ports 0 to 0 with protocol -1 and fails on an error, which shows it for a new group's egress rule only |
+| `ec2.rule.other-vpc-group` | `InvalidGroup.NotFound` | inferred | docs/research/ec2.md#42-rules | none: unrecorded: no recording names a group of an unpeered VPC in a rule |
 | `events.input-path.unmatched` | `not-delivered` | inferred | docs/research/secrets-logs-events-alarms.md#45-targets | none: unrecorded: no recording delivers to a target whose InputPath selects nothing |
 | `events.pattern.bare-number` | `numeric-or-text` | inferred | docs/research/matching-engines.md#10 | none: events/R14's H8 steps do not decide it: both values answer false for a string |
 | `events.pattern.exists-true-empty-value` | `any-value` | inferred | docs/research/matching-engines.md#10 | none: unrecorded for EventBridge: matching-engines.md H2 was recorded for SNS and Lambda only |
@@ -2872,7 +2876,7 @@ Named behavior choice points, labelled by what backs their values, with the rese
 
 Corrections to the vendored models in `codegen/overlays`, one row per evidence item. The count and order, strongest evidence first, follow the label the overlay states; the Label column shows the recording's verdict where a replayed step settles or contradicts the item.
 
-465 evidence items: 131 aws-recorded, 109 third-party-recorded, 58 aws-doc, 5 sdk-source, 162 inferred.
+464 evidence items: 131 aws-recorded, 109 third-party-recorded, 58 aws-doc, 5 sdk-source, 161 inferred.
 
 | Label | Overlay | Shape | Covers | Source |
 |---|---|---|---|---|
@@ -3198,7 +3202,6 @@ Corrections to the vendored models in `codegen/overlays`, one row per evidence i
 | inferred | ec2.json | `com.amazonaws.ec2#InvalidParameterCombination` |  | docs/research/ec2.md#5-error-codes: the code moto sends for the case; no AWS recording |
 | inferred | ec2.json | `com.amazonaws.ec2#InvalidParameterValue` |  | docs/research/ec2.md#5-error-codes: the code moto sends for the case; no AWS recording |
 | inferred | ec2.json | `com.amazonaws.ec2#InvalidPermissionDuplicate` |  | docs/research/ec2.md#5-error-codes: the code is one the Terraform AWS provider matches on; the HTTP status is not recorded |
-| inferred | ec2.json | `com.amazonaws.ec2#InvalidPermissionMalformed` |  | docs/research/ec2.md#5-error-codes: no source names the code for this case beyond general knowledge of EC2; unrecorded |
 | inferred | ec2.json | `com.amazonaws.ec2#InvalidPermissionNotFound` |  | docs/research/ec2.md#5-error-codes: the EC2 model's own documentation names the code; the HTTP status is not recorded |
 | inferred | ec2.json | `com.amazonaws.ec2#InvalidSecurityGroupRuleIdNotFound` |  | docs/research/ec2.md#5-error-codes: the code is one the Terraform AWS provider matches on; the HTTP status is not recorded |
 | inferred | ec2.json | `com.amazonaws.ec2#InvalidSubnetIDNotFound` |  | docs/research/ec2.md#5-error-codes: the code is one the Terraform AWS provider matches on; the HTTP status is not recorded |

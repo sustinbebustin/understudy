@@ -27917,11 +27917,6 @@ type InvalidPermissionDuplicate struct {
 	Message *string
 }
 
-// InvalidPermissionMalformed is the error com.amazonaws.ec2#InvalidPermissionMalformed.
-type InvalidPermissionMalformed struct {
-	Message *string
-}
-
 // InvalidPermissionNotFound is the error com.amazonaws.ec2#InvalidPermissionNotFound.
 type InvalidPermissionNotFound struct {
 	Message *string

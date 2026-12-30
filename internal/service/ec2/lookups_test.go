@@ -221,6 +221,36 @@ func TestSubnetPages(t *testing.T) {
 	})
 }
 
+// MaxResults is 5 to 1000 for each listing that takes one (the model's
+// range, ec2.md 6); the code of the refusal is understudy's choice.
+func TestMaxResultsOutOfRange(t *testing.T) {
+	run(t, nil, func(h *harness) {
+		for _, n := range []int32{4, 1001} {
+			wantRefused(h, ec2api.OpDescribeVpcs, &ec2api.DescribeVpcsInput{MaxResults: &n}, "InvalidParameterValue")
+			wantRefused(h, ec2api.OpDescribeSubnets, &ec2api.DescribeSubnetsInput{MaxResults: &n}, "InvalidParameterValue")
+			wantRefused(h, ec2api.OpDescribeSecurityGroups, &ec2api.DescribeSecurityGroupsInput{MaxResults: &n}, "InvalidParameterValue")
+			wantRefused(h, ec2api.OpDescribeSecurityGroupRules, &ec2api.DescribeSecurityGroupRulesInput{MaxResults: &n}, "InvalidParameterValue")
+		}
+	})
+}
+
+// "If this parameter is not specified, then all items are returned" (the
+// MaxResults documentation of DescribeSecurityGroupRules, ec2.md 6).
+func TestAllItemsWithoutMaxResults(t *testing.T) {
+	run(t, nil, func(h *harness) {
+		id := h.create("app", "")
+		perm := ports("tcp", 80, 80)
+		for i := range 1001 {
+			perm = with(perm, netip.PrefixFrom(netip.AddrFrom4([4]byte{10, byte(i >> 8), byte(i), 0}), 24).String())
+		}
+		must(h, ec2api.OpAuthorizeSecurityGroupIngress, ingress(id, perm))
+		out := must(h, ec2api.OpDescribeSecurityGroupRules, &ec2api.DescribeSecurityGroupRulesInput{Filters: []ec2api.Filter{filter("group-id", id)}})
+		if len(out.SecurityGroupRules) != 1002 || out.NextToken != nil {
+			h.Errorf("without MaxResults %d rules are listed, token %v, want all 1002 and none", len(out.SecurityGroupRules), out.NextToken)
+		}
+	})
+}
+
 // The three attributes data "aws_vpc" reads: a default VPC resolves and
 // assigns DNS names, another VPC only resolves them, as AWS creates each
 // (ec2.md 3.3).

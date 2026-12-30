@@ -255,6 +255,7 @@ EC2 here is VPC, subnet and security group lookups, and security groups with the
 - Lambda accepts subnet and security group ids EC2 does not hold, where AWS refuses them. `GetFunction` returns a `VpcId` only when EC2 holds every subnet the function names and they share a VPC.
 - `DescribeVpcs` leaves out `DhcpOptionsId`, and `DescribeRouteTables` answers 501, so Terraform's `data "aws_vpc"` has an empty `dhcp_options_id` and `main_route_table_id`.
 - A rule that names a group of another account or over a peering connection answers 501. The quotas on groups and on rules per group are not applied.
+- Four answers are understudy's choice, since AWS's are not recorded: a security group named `default` is refused with `InvalidParameterValue` (`Default`, or any other casing, with `InvalidGroup.Duplicate`), a rule naming a group of another VPC of the account with `InvalidGroup.NotFound`, and a `MaxResults` outside 5 to 1000 with `InvalidParameterValue`; ports sent when revoking a rule for all protocols are ignored.
 
 ## KMS, Secrets Manager, IAM and STS
 

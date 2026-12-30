@@ -170,26 +170,6 @@
         }
       }
     },
-    "com.amazonaws.ec2#InvalidPermissionMalformed": {
-      "type": "structure",
-      "members": {
-        "message": {
-          "target": "smithy.api#String"
-        }
-      },
-      "traits": {
-        "smithy.api#error": "client",
-        "smithy.api#httpError": 400,
-        "aws.protocols#awsQueryError": {
-          "code": "InvalidPermission.Malformed",
-          "httpResponseCode": 400
-        },
-        "dev.understudy#evidence": {
-          "label": "inferred",
-          "source": "docs/research/ec2.md#5-error-codes: no source names the code for this case beyond general knowledge of EC2; unrecorded"
-        }
-      }
-    },
     "com.amazonaws.ec2#InvalidSecurityGroupRuleIdNotFound": {
       "type": "structure",
       "members": {
