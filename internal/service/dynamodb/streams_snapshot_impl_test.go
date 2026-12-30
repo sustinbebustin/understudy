@@ -1,10 +1,13 @@
 package dynamodb_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sustinbebustin/understudy/internal/kernel"
@@ -12,35 +15,77 @@ import (
 	"github.com/sustinbebustin/understudy/internal/store"
 )
 
-// saveLoad saves, resets and loads the service as a snapshot load does
-// (ARCHITECTURE.md 13), passing every saved section through edit first.
+// savedService is what a snapshot save keeps of the service.
+type savedService struct{ items, cells []store.Section }
+
+// saveService saves svc as a snapshot save does (ARCHITECTURE.md 13).
+func saveService(t *testing.T, svc *dynamodb.Service) savedService {
+	t.Helper()
+	items, err := svc.ExportLate(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cells, err := svc.Export()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return savedService{items: items, cells: cells}
+}
+
+// load loads s into svc in the order a snapshot load does: the items while
+// calls still run against the old state, then the cells under k's gate
+// (ARCHITECTURE.md 13).
+func (s savedService) load(t *testing.T, k *kernel.Kernel, svc *dynamodb.Service) {
+	t.Helper()
+	if err := svc.ImportLate(t.Context(), s.items); err != nil {
+		t.Fatal(err)
+	}
+	s.importCells(t, k, svc)
+}
+
+// importCells replaces svc's cells with s's under k's gate and leaves
+// DynamoDB Local alone, as a start under --persist does.
+func (s savedService) importCells(t *testing.T, k *kernel.Kernel, svc *dynamodb.Service) {
+	t.Helper()
+	release := k.Gate().Exclusive()
+	svc.Reset(kernel.ResetScope{})
+	err := svc.Import(s.cells)
+	release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Rearm(k.Clock().Now())
+}
+
+// saveLoad saves and loads the service, passing every saved section through
+// edit in between.
 func (h *streamsHarness) saveLoad(edit func(*store.Section)) {
 	h.Helper()
-	items, err := h.svc.ExportLate(h.Context())
-	if err != nil {
-		h.Fatal(err)
-	}
-	cells, err := h.svc.Export()
-	if err != nil {
-		h.Fatal(err)
-	}
-	for _, ss := range [][]store.Section{items, cells} {
+	saved := saveService(h.T, h.svc)
+	for _, ss := range [][]store.Section{saved.items, saved.cells} {
 		for i := range ss {
 			edit(&ss[i])
 		}
 	}
-	if err := h.svc.ResetLate(h.Context(), kernel.ResetScope{}); err != nil {
-		h.Fatal(err)
-	}
-	h.svc.Reset(kernel.ResetScope{})
-	if err := h.svc.ImportLate(h.Context(), items); err != nil {
-		h.Fatal(err)
-	}
-	if err := h.svc.Import(cells); err != nil {
-		h.Fatal(err)
-	}
-	h.svc.Rearm(h.Clock.Now())
+	saved.load(h.T, h.Kernel, h.svc)
 	h.settle()
+}
+
+// savedFeed is a feed's place in Local's stream, as a snapshot holds it.
+type savedFeed struct{ LocalLabel, LocalShard, LocalLast string }
+
+// feed is the place of the feed of the one stream the service holds.
+func (h *streamsHarness) feed() savedFeed {
+	h.Helper()
+	var cell struct{ Streams []savedFeed }
+	cells, err := h.svc.Export()
+	if err != nil || len(cells) != 1 {
+		h.Fatalf("Export = %d sections, %v; want 1", len(cells), err)
+	}
+	if err := json.Unmarshal(cells[0].Data, &cell); err != nil || len(cell.Streams) != 1 {
+		h.Fatalf("the section holds %d streams, %v; want 1", len(cell.Streams), err)
+	}
+	return cell.Streams[0]
 }
 
 func (h *streamsHarness) listStreams() []string {
@@ -154,5 +199,147 @@ func TestResetDropsStreams(t *testing.T) {
 		if got := h.allRecords(arn); len(got) != 0 {
 			h.Errorf("the re-created table's stream holds %d records, want none", len(got))
 		}
+	})
+}
+
+// staleDrains are the ways the drain of a write ends after the stream it
+// read was replaced: the write of id made no record, made one, or Local's
+// answer to the read was lost.
+var staleDrains = []struct {
+	name, id string
+	lost     error
+}{
+	{"read nothing", "saved", nil},
+	{"read a record", "late", nil},
+	{"failed", "late", errors.New("read tcp 172.17.0.1:50000->172.17.0.2:8000: connection reset by peer")},
+}
+
+// holdDrain writes id to Orders and holds the write's drain once Local has
+// read its stream for it, until release, which lets the read end with lost
+// and requires the write's 200.
+func (h *streamsHarness) holdDrain(id string, lost error) (release func()) {
+	h.Helper()
+	const read = streamsTarget + "GetRecords"
+	held, done := make(chan struct{}), make(chan response, 1)
+	h.local.pace(read, slowTrip{answer: held, err: lost})
+	go func() {
+		done <- h.call("PutItem", `{"TableName":"Orders","Item":{"id":{"S":"`+id+`"},"v":{"S":"1"}}}`)
+	}()
+	synctest.Wait()
+	h.local.pace(read, slowTrip{})
+	return func() {
+		h.Helper()
+		close(held)
+		if r := <-done; r.Status != http.StatusOK {
+			h.Errorf("the write whose drain was held = %d %s, want 200", r.Status, r.Body)
+		}
+	}
+}
+
+// A load maps a restored stream to the table's new Local stream, at its tip
+// (dynamodb-streams.md 11.1 item 7). A drain that read the replaced Local
+// stream and ends after the load leaves that feed as the load made it: it
+// stores no shard, appends no record of the replaced state and owes no
+// drain. So the next write is in the stream with its own instant, as
+// "whenever an application creates, updates, or deletes items in the table,
+// DynamoDB Streams writes a stream record" (11.1 item 3), and the table
+// can be deleted.
+func TestLoadIgnoresADrainOfTheReplacedStream(t *testing.T) {
+	for _, stale := range staleDrains {
+		t.Run(stale.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			runStreams(t, dynamodb.Options{}, func(h *streamsHarness) {
+				arn, _ := latest(h.createStreamTable("Orders", "KEYS_ONLY"))
+				first := h.Clock.Now()
+				h.put("Orders", "saved")
+				archive := saveService(h.T, h.svc)
+				release := h.holdDrain(stale.id, stale.lost)
+				h.advance(10 * time.Second)
+				archive.load(h.T, h.Kernel, h.svc)
+				loaded := h.feed()
+				release()
+				if got := h.feed(); got != loaded {
+					h.Errorf("the feed after the stale drain = %+v, want the load's %+v", got, loaded)
+				}
+				next := h.Clock.Now()
+				h.put("Orders", "next")
+				if got, want := h.streamIDs(arn), []string{"saved", "next"}; !slices.Equal(got, want) {
+					h.Errorf("the stream holds %v, want %v", got, want)
+				}
+				h.recordsOf(arn, first, next)
+				if got := h.stateChanges(arn); len(got) != 0 {
+					h.Errorf("journaled changes %v, want none: no drain of the restored stream failed", got)
+				}
+				h.mustCall("DeleteTable", `{"TableName":"Orders"}`)
+				if logs.Len() != 0 {
+					h.Errorf("logged %s, want no warning", logs.String())
+				}
+			}, warnings(&logs))
+		})
+	}
+}
+
+// A table created again after a reset can get its namesake's stream label,
+// which follows the emulator clock (dynamodb-streams.md 11.1 item 6). A
+// drain that read the deleted table's Local stream leaves the new table's
+// feed alone all the same.
+func TestResetIgnoresADrainOfTheReplacedStream(t *testing.T) {
+	for _, stale := range staleDrains {
+		t.Run(stale.name, func(t *testing.T) {
+			runStreams(t, dynamodb.Options{}, func(h *streamsHarness) {
+				old, _ := latest(h.createStreamTable("Orders", "KEYS_ONLY"))
+				h.put("Orders", "saved")
+				release := h.holdDrain(stale.id, stale.lost)
+				if err := h.svc.ResetLate(h.Context(), kernel.ResetScope{}); err != nil {
+					h.Fatal(err)
+				}
+				h.svc.Reset(kernel.ResetScope{})
+				arn, _ := latest(h.createStreamTable("Orders", "KEYS_ONLY"))
+				if arn != old {
+					h.Fatalf("the table created again has the stream %s, want its namesake's %s", arn, old)
+				}
+				created := h.feed()
+				release()
+				if got := h.feed(); got != created {
+					h.Errorf("the feed after the stale drain = %+v, want the new stream's %+v", got, created)
+				}
+				h.advance(500 * time.Millisecond)
+				h.put("Orders", "next")
+				if got, want := h.streamIDs(arn), []string{"next"}; !slices.Equal(got, want) {
+					h.Errorf("the stream holds %v, want %v", got, want)
+				}
+				if got := h.stateChanges(arn); len(got) != 0 {
+					h.Errorf("journaled changes %v, want none: no drain of the new stream failed", got)
+				}
+			})
+		})
+	}
+}
+
+// State a --persist directory restores names Local's stream and shard as
+// they were saved, and nothing maps them again. A saved shard that Local's
+// stream does not have, as 0.2.1 could leave behind when a client wrote
+// during a snapshot load, is asked for again rather than refused for ever.
+func TestFeedForgetsAShardLocalDoesNotHave(t *testing.T) {
+	runStreams(t, dynamodb.Options{}, func(h *streamsHarness) {
+		arn, _ := latest(h.createStreamTable("Orders", "KEYS_ONLY"))
+		h.put("Orders", "saved")
+		saved, shard := saveService(h.T, h.svc), h.feed().LocalShard
+		for i := range saved.cells {
+			sec := &saved.cells[i]
+			sec.Data = bytes.ReplaceAll(sec.Data, []byte(shard), []byte("shardId-00000001798620119000-0badcafe"))
+		}
+		saved.importCells(h.T, h.Kernel, h.svc)
+		if got := h.feed().LocalShard; got == shard {
+			h.Fatalf("the restored feed names Local's own shard %s, want another", got)
+		}
+		h.put("Orders", "next")
+		if got, want := h.streamIDs(arn), []string{"saved", "next"}; !slices.Equal(got, want) {
+			h.Errorf("the stream holds %v, want %v", got, want)
+		}
+		if got := h.feed().LocalShard; got != shard {
+			h.Errorf("the feed names the shard %s, want Local's %s", got, shard)
+		}
+		h.mustCall("DeleteTable", `{"TableName":"Orders"}`)
 	})
 }
