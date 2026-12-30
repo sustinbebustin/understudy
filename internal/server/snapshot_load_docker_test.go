@@ -18,8 +18,9 @@ import (
 	"github.com/sustinbebustin/understudy/internal/server"
 )
 
-// busyRuntime is a provided.al2023 runtime that logs "got <event>", sleeps
-// ten seconds for an event holding "busy" and answers null.
+// busyRuntime is a provided.al2023 runtime that logs "got <event>", waits
+// for the S3 object gate/open to exist when the event holds "busy", and
+// answers null.
 const busyRuntime = `#!/bin/sh
 set -eu
 API="http://${AWS_LAMBDA_RUNTIME_API}/2018-06-01/runtime"
@@ -28,7 +29,7 @@ while true; do
   EVENT=$(curl -sS -D "$HEADERS" "$API/invocation/next")
   ID=$(grep -i '^Lambda-Runtime-Aws-Request-Id:' "$HEADERS" | tr -d '\r' | cut -d' ' -f2)
   echo "got $EVENT"
-  case "$EVENT" in *'"body":"busy"'*) sleep 10 ;; esac
+  case "$EVENT" in *'"body":"busy"'*) until curl -sf -o /dev/null "$AWS_ENDPOINT_URL/gate/open"; do sleep 0.1; done ;; esac
   curl -sS -X POST "$API/invocation/$ID/response" -d 'null' >/dev/null
 done
 `
@@ -76,28 +77,33 @@ func TestSnapshotLoadInvokesForAVisibleMappedMessage(t *testing.T) {
 		}
 	}
 
+	// The archive both subtests load is saved while the function is held in
+	// "busy", with "kept" behind it; the gate then lets the function go on.
+	r := launch(t, cfg())
+	r.stopOnCleanup(t)
+	c := client(t, r)
+	mapWorker(t, r.endpoint)
+	jobs := r.endpoint + "/000000000000/jobs"
+	mustSQS(t, r.endpoint, "SendMessage", `{"QueueUrl":"`+jobs+`","MessageBody":"busy"}`)
+	waitFor(t, r, "poller that took \"busy\"", func() bool { return queueDepth(t, r.endpoint, "jobs") == "0 1" })
+	mustSQS(t, r.endpoint, "SendMessage", `{"QueueUrl":"`+jobs+`","MessageBody":"kept"}`)
+	var saved bytes.Buffer
+	if _, err := c.SaveSnapshot(t.Context(), &saved, admin.SaveOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := queueDepth(t, r.endpoint, "jobs"); got != "1 1" {
+		t.Fatalf("the queue holds %s messages visible and in flight after the save; want 1 1, \"kept\" behind \"busy\"", got)
+	}
+	if err := os.WriteFile(archive, saved.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustS3(t, http.MethodPut, r.endpoint+"/gate", "", http.StatusOK)
+	mustS3(t, http.MethodPut, r.endpoint+"/gate/open", "", http.StatusOK)
+	if _, err := c.Settle(t.Context(), 2*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
 	t.Run("into a running server", func(t *testing.T) {
-		r := launch(t, cfg())
-		r.stopOnCleanup(t)
-		c := client(t, r)
-		mapWorker(t, r.endpoint)
-		jobs := r.endpoint + "/000000000000/jobs"
-		mustSQS(t, r.endpoint, "SendMessage", `{"QueueUrl":"`+jobs+`","MessageBody":"busy"}`)
-		waitFor(t, r, "poller that took \"busy\"", func() bool { return queueDepth(t, r.endpoint, "jobs") == "0 1" })
-		mustSQS(t, r.endpoint, "SendMessage", `{"QueueUrl":"`+jobs+`","MessageBody":"kept"}`)
-		var saved bytes.Buffer
-		if _, err := c.SaveSnapshot(t.Context(), &saved, admin.SaveOptions{}); err != nil {
-			t.Fatal(err)
-		}
-		if got := queueDepth(t, r.endpoint, "jobs"); got != "1 1" {
-			t.Fatalf("the queue holds %s messages visible and in flight after the save; want 1 1, \"kept\" behind \"busy\"", got)
-		}
-		if err := os.WriteFile(archive, saved.Bytes(), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := c.Settle(t.Context(), 2*time.Minute); err != nil {
-			t.Fatal(err)
-		}
 		for round := range 3 {
 			mustS3(t, http.MethodPut, r.endpoint+"/filler-bucket", "", http.StatusOK)
 			for i := range 50 {
@@ -145,7 +151,7 @@ func mapWorker(t *testing.T, endpoint string) {
 			t.Fatalf("POST %s = %d %s", path, w.status, w.body)
 		}
 	}
-	post("/2015-03-31/functions", `{"FunctionName":"worker","Runtime":"provided.al2023","Handler":"bootstrap","Timeout":60,`+
+	post("/2015-03-31/functions", `{"FunctionName":"worker","Runtime":"provided.al2023","Handler":"bootstrap","Timeout":300,`+
 		`"Role":"arn:aws:iam::000000000000:role/fn","Code":{"ZipFile":"`+base64.StdEncoding.EncodeToString(executableZip(t, busyRuntime))+`"}}`, http.StatusCreated)
 	post("/2015-03-31/event-source-mappings", `{"FunctionName":"worker","EventSourceArn":"arn:aws:sqs:us-east-1:000000000000:jobs","BatchSize":1}`, http.StatusAccepted)
 }

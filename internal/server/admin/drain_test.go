@@ -3,9 +3,11 @@ package admin_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +29,8 @@ type bracket struct {
 	clock     *clock.Clock
 	scheduler *clock.Scheduler
 	steps     []string
+	// importErr is what Import answers.
+	importErr error
 	// liftedAt is emulator time when the hold was last lifted.
 	liftedAt clock.Instant
 }
@@ -44,10 +48,13 @@ func (b *bracket) RearmPollers() {
 	b.scheduler.Arm(clock.TimerKey{Kind: "test.poll", ID: "m"}, b.liftedAt.Add(time.Hour))
 }
 
-func (b *bracket) Reset(kernel.ResetScope)      { b.steps = append(b.steps, "reset") }
-func (b *bracket) ResetAll()                    { b.Reset(kernel.ResetScope{}) }
-func (b *bracket) Import([]store.Section) error { b.steps = append(b.steps, "import"); return nil }
-func (b *bracket) Rearm(clock.Instant)          { b.steps = append(b.steps, "rearm") }
+func (b *bracket) Reset(kernel.ResetScope) { b.steps = append(b.steps, "reset") }
+func (b *bracket) ResetAll()               { b.Reset(kernel.ResetScope{}) }
+func (b *bracket) Import([]store.Section) error {
+	b.steps = append(b.steps, "import")
+	return b.importErr
+}
+func (b *bracket) Rearm(clock.Instant) { b.steps = append(b.steps, "rearm") }
 
 // A service's Rearm starts work at once, such as a wake of a queue an event
 // source mapping polls, which a drain's hold still in place would refuse.
@@ -113,6 +120,27 @@ func TestTheDrainsHoldEndsBeforeServicesRearm(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A load that fails part way has no loaded state whose work must run: the
+// handler rearms what the load left, then lifts the hold, once, before it
+// answers, so a caller's next invocation starts.
+func TestAFailedLoadLiftsTheDrainsHold(t *testing.T) {
+	kerneltest.Run(t, func(k *kerneltest.K) {
+		b := &bracket{clock: k.Clock, scheduler: k.Kernel.Timers().Scheduler(), importErr: errors.New("the section does not decode")}
+		h := bracketHandler(k, b, k.Clock.Now())
+		saved := serve(k, h, http.MethodPost, admin.Prefix+"/snapshots")
+		if saved.Code != http.StatusOK {
+			k.Fatalf("save = %d %s", saved.Code, saved.Body)
+		}
+		rec := load(k, h, bytes.NewReader(saved.Body.Bytes()))
+		if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "partially loaded") {
+			k.Fatalf("load = %d %s, want 500 saying the state is partially loaded", rec.Code, rec.Body)
+		}
+		if want := []string{"drain", "reset", "import", "rearm", "lift"}; !slices.Equal(b.steps, want) {
+			k.Errorf("steps = %q, want %q", b.steps, want)
+		}
+	})
 }
 
 // bracketHandler is the admin handler over b, whose clock a reset returns
