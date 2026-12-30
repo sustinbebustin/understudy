@@ -138,7 +138,7 @@ Rejected:
 
 Consequences:
 
-- The pollers' first steps can run beside the services' `Rearm`, as a client's calls may. They read cells, which are whole by then, and no `Rearm` changes a cell a poller reads: a `Rearm` arms timers and wakes waiters, and those of EventBridge rules (ADR 0006) and EventBridge Scheduler also move a next fire that was missed.
+- The pollers' first steps can run beside the services' `Rearm`, as a client's calls may. They read cells, which are whole by then, and no `Rearm` changes a cell a poller reads: a `Rearm` arms timers and wakes waiters, and those of EventBridge rules (ADR 0006) and EventBridge Scheduler also move a next fire that was missed, and Scheduler's deletes a schedule that this leaves with no invocation under `ActionAfterCompletion` `DELETE`.
 - `Drain` does not wait for a poller's step already under way. What that step receives under the hold is refused and returns to its queue when its visibility timeout ends, so a reset of Lambda alone sent together with a message to a mapped queue can still cost that message a receive, as before. Closing that would have the drain wait for the steps under way and let each finish its invocation, which changes what a drain is. Such a step could also receive after a load has replaced the state; no run showed it.
 - On the failed-load path the handler's rearm still runs under the hold, so a Step Functions task or an asynchronous event it starts can be refused. That is read from the code, not reproduced.
 - A load at start, under `--persist` or `--load-snapshot`, drains nothing and has no poller running: `Coordinator.Load` passes no hook.
