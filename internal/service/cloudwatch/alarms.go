@@ -53,7 +53,7 @@ func (s *Service) bindAlarms(b cloudwatchapi.Binder) {
 		}))
 	b.DescribeAlarmsForMetric(s.describeAlarmsForMetric, registry.Full{})
 	b.DescribeAlarmHistory(s.describeAlarmHistory,
-		registry.Partial{Note: "StateUpdate, ConfigurationUpdate and SNS actions' Action items, kept 30 days on the emulator clock and after the alarm is deleted; Lambda actions write no Action item, since no recording shows one, and AlarmContributorId selects nothing; inferred: EnableAlarmActions writes an update item as DisableAlarmActions does, the item's alarm object carries alarmDescription, unit, datapointsToAlarm, evaluateLowSampleCountPercentile and thresholdMetricId only when set and leaves out Metrics, EvaluationCriteria, EvaluationWindow, EvaluationInterval and WarmUpConfiguration, and an Action item's email text shows a description, dimensions, a unit, an ExtendedStatistic and DatapointsToAlarm in unrecorded forms"})
+		registry.Partial{Note: "StateUpdate, ConfigurationUpdate and SNS actions' Action items, kept 30 days on the emulator clock and after the alarm is deleted; Lambda actions write no Action item, since no recording shows one, and AlarmContributorId selects nothing; inferred: EnableAlarmActions writes an update item as DisableAlarmActions does, the item's alarm object carries alarmDescription, unit, datapointsToAlarm, evaluateLowSampleCountPercentile and thresholdMetricId only when set and leaves out Metrics, EvaluationCriteria, EvaluationWindow, EvaluationInterval and WarmUpConfiguration, an Action item's email text shows a description, dimensions, a unit, an ExtendedStatistic and DatapointsToAlarm in unrecorded forms, and the Action item of an alarm on Metrics carries the unrecorded notification SetAlarmState describes and an email text with empty metric lines"})
 	b.DeleteAlarms(s.deleteAlarms, registry.Full{},
 		alarmsNamed(func(in *cloudwatchapi.DeleteAlarmsInput) []string { return in.AlarmNames }))
 	b.EnableAlarmActions(s.enableAlarmActions, registry.Full{},
@@ -61,7 +61,7 @@ func (s *Service) bindAlarms(b cloudwatchapi.Binder) {
 	b.DisableAlarmActions(s.disableAlarmActions, registry.Full{},
 		alarmsNamed(func(in *cloudwatchapi.DisableAlarmActionsInput) []string { return in.AlarmNames }))
 	b.SetAlarmState(s.setAlarmState,
-		registry.Partial{Note: "the state is set and its actions run when it changes; the next evaluation re-derives it, except on alarms that are never evaluated (see PutMetricAlarm)"},
+		registry.Partial{Note: "the state is set and its actions run when it changes; the next evaluation re-derives it, except on alarms that are never evaluated (see PutMetricAlarm); the SNS notification of an alarm on Metrics, which only this operation sends, has the Trigger of public samples and no recording (a numeric Period, Metrics, no single-metric member); inferred in it: the Period when the queries' periods differ, the place of DatapointsToAlarm, the order of queries and dimensions, ReturnData, Label and Unit when unset, and ThresholdMetricId in place of Threshold for an anomaly detection alarm"},
 		kernel.WithValidator(validateSetAlarmState),
 		kernel.WithCheck(checkSetAlarmState),
 		alarmsNamed(func(in *cloudwatchapi.SetAlarmStateInput) []string { return []string{in.AlarmName} }))

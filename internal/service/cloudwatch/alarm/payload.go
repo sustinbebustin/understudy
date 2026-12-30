@@ -74,9 +74,10 @@ func SNSSubject(s Subject, to cloudwatchapi.StateValue) string {
 
 // SNSMessage is the notification body JSON in the schema's field order
 // (cloudwatch.alarm.sns.unset-fields; cloudwatch-alarms.md 5.1). It
-// carries no reason data (cloudwatch-alarms.md 11). The Trigger is the
-// single-metric form; for an alarm on Metrics or an ExtendedStatistic its
-// metric fields print null, a shape no source records (CWA-11).
+// carries no reason data (cloudwatch-alarms.md 11). The Trigger of a
+// single-metric alarm, on a Statistic or an ExtendedStatistic, is recorded
+// (CWA-11); that of an alarm on Metrics follows public samples and is
+// unrecorded (appendTrigger).
 func SNSMessage(s Subject, ch Change) string {
 	c := s.Config
 	b := []byte(`{"AlarmName":`)
@@ -111,10 +112,38 @@ func SNSMessage(s Subject, ch Change) string {
 }
 
 // appendTrigger appends the notification's Trigger object
-// (cloudwatch-alarms.md 5.1): an ExtendedStatistic alarm's names its
-// percentile and has no Statistic, and Dimensions are sorted by name
-// (CWA-11).
+// (cloudwatch-alarms.md 5.1), which has two forms.
+//
+// A single-metric alarm's is recorded (CWA-11): the metric members, then
+// the evaluation members.
+//
+// An alarm on Metrics has none of the metric members: its Trigger is the
+// evaluation members with a numeric Period, then Metrics, the alarm's
+// queries. No recording covers one (CWA-28); that form and its member
+// order are those of an AWS SDK fixture (aws-lambda-go,
+// events/testdata/cloudwatch-alarm-sns-payload-multiple-metrics.json) and
+// of messages published in aws-samples/kinesis-auto-scaling and
+// jojoldu/blog-code. What those samples leave open is inferred and named
+// by cloudwatch.alarm.sns.metrics-trigger.
 func appendTrigger(b []byte, c *cloudwatchapi.PutMetricAlarmInput) []byte {
+	if len(c.Metrics) > 0 {
+		b = append(b, '{')
+		b = appendTriggerEvaluation(b, c, triggerPeriod(c.Metrics))
+		b = append(b, `,"Metrics":`...)
+		b = appendTriggerQueries(b, c.Metrics)
+		return append(b, '}')
+	}
+	b = appendTriggerMetric(b, c)
+	b = append(b, ',')
+	b = appendTriggerEvaluation(b, c, c.Period)
+	return append(b, '}')
+}
+
+// appendTriggerMetric opens a single-metric alarm's Trigger with its metric
+// members, MetricName to Dimensions: an ExtendedStatistic alarm's names
+// its percentile and has no Statistic, and Dimensions are sorted by name
+// (cloudwatch-alarms.md 5.1; CWA-11).
+func appendTriggerMetric(b []byte, c *cloudwatchapi.PutMetricAlarmInput) []byte {
 	b = append(b, `{"MetricName":`...)
 	b = appendOptString(b, c.MetricName)
 	b = append(b, `,"Namespace":`...)
@@ -135,9 +164,20 @@ func appendTrigger(b []byte, c *cloudwatchapi.PutMetricAlarmInput) []byte {
 	} else {
 		b = append(b, "null"...)
 	}
-	b = append(b, `,"Dimensions":[`...)
-	dims := slices.SortedStableFunc(slices.Values(c.Dimensions), func(x, y cloudwatchapi.Dimension) int { return strings.Compare(x.Name, y.Name) })
-	for i, d := range dims {
+	b = append(b, `,"Dimensions":`...)
+	return appendTriggerDimensions(b, c.Dimensions)
+}
+
+// appendTriggerDimensions appends a Trigger's dimension list: sorted by
+// name whatever order they were sent in, each entry value before name
+// (cloudwatch-alarms.md 5.1; CWA-11). Inside the Metrics of an alarm on
+// Metrics the entry form is the samples' and the sorting is inferred from
+// the single-metric form: each sample has one dimension
+// (cloudwatch.alarm.sns.metrics-trigger).
+func appendTriggerDimensions(b []byte, dims []cloudwatchapi.Dimension) []byte {
+	b = append(b, '[')
+	sorted := slices.SortedStableFunc(slices.Values(dims), func(x, y cloudwatchapi.Dimension) int { return strings.Compare(x.Name, y.Name) })
+	for i, d := range sorted {
 		if i > 0 {
 			b = append(b, ',')
 		}
@@ -147,8 +187,27 @@ func appendTrigger(b []byte, c *cloudwatchapi.PutMetricAlarmInput) []byte {
 		b = jsonx.AppendString(b, d.Name)
 		b = append(b, '}')
 	}
-	b = append(b, `],"Period":`...)
-	b = appendOptInt(b, c.Period)
+	return append(b, ']')
+}
+
+// appendTriggerEvaluation appends the members both forms of the Trigger
+// share, Period to EvaluateLowSampleCountPercentile, without braces
+// (cloudwatch-alarms.md 5.1): DatapointsToAlarm after EvaluationPeriods
+// when set, and TreatMissingData and EvaluateLowSampleCountPercentile ""
+// when unset (CWA-11).
+//
+// For an alarm on Metrics the samples show these members in this order.
+// Inferred (cloudwatch.alarm.sns.metrics-trigger): DatapointsToAlarm
+// stands where the single-metric form has it, since no sample carries it;
+// TreatMissingData is the plain value CWA-11 recorded in 2026, where the
+// samples of 2020 and 2021 hold the text
+// "- TreatMissingData:                    missing"; and an anomaly
+// detection alarm, which has a ThresholdMetricId and no Threshold, names
+// it where Threshold stands, as the two jojoldu/blog-code messages of 2021
+// do.
+func appendTriggerEvaluation(b []byte, c *cloudwatchapi.PutMetricAlarmInput, period *int32) []byte {
+	b = append(b, `"Period":`...)
+	b = appendOptInt(b, period)
 	b = append(b, `,"EvaluationPeriods":`...)
 	b = appendOptInt(b, c.EvaluationPeriods)
 	if c.DatapointsToAlarm != nil {
@@ -161,17 +220,113 @@ func appendTrigger(b []byte, c *cloudwatchapi.PutMetricAlarmInput) []byte {
 	} else {
 		b = append(b, "null"...)
 	}
-	b = append(b, `,"Threshold":`...)
-	if c.Threshold != nil {
+	switch {
+	case c.Threshold != nil:
+		b = append(b, `,"Threshold":`...)
 		b = append(b, FormatNumber(*c.Threshold)...)
-	} else {
-		b = append(b, "null"...)
+	case c.ThresholdMetricId != nil:
+		b = append(b, `,"ThresholdMetricId":`...)
+		b = jsonx.AppendString(b, *c.ThresholdMetricId)
+	default:
+		b = append(b, `,"Threshold":null`...)
 	}
 	b = append(b, `,"TreatMissingData":`...)
 	b = jsonx.AppendString(b, smithy.Deref(c.TreatMissingData))
 	b = append(b, `,"EvaluateLowSampleCountPercentile":`...)
-	b = jsonx.AppendString(b, smithy.Deref(c.EvaluateLowSampleCountPercentile))
-	return append(b, '}')
+	return jsonx.AppendString(b, smithy.Deref(c.EvaluateLowSampleCountPercentile))
+}
+
+// triggerPeriod is the top-level Period of the Trigger of an alarm on
+// Metrics: the period of the query the alarm watches (ReturnData true, or
+// unset) when it has one of its own, a MetricStat's or an Expression's
+// Period; else the period of the first query that has one. Every sample
+// has queries of one period, 60, and prints 60 where the watched query is
+// an expression without a period, so the rule beyond that is inferred
+// (cloudwatch.alarm.sns.metrics-trigger; CWA-28). It is nil, printed null,
+// when no query has a period: understudy stores such an alarm, AWS is not
+// known to accept one, and no number is invented for it.
+func triggerPeriod(qs []cloudwatchapi.MetricDataQuery) *int32 {
+	var first *int32
+	for i := range qs {
+		q := &qs[i]
+		period := q.Period
+		if q.MetricStat != nil {
+			period = &q.MetricStat.Period
+		}
+		switch {
+		case period == nil:
+		case q.ReturnData == nil || *q.ReturnData:
+			return period
+		case first == nil:
+			first = period
+		}
+	}
+	return first
+}
+
+// appendTriggerQueries appends the Metrics array of the Trigger of an alarm
+// on Metrics (cloudwatch-alarms.md 5.1): one object per query, PascalCase
+// members in alphabetical order as the samples have them, {Expression, Id,
+// Label, ReturnData} and {Id, Label, MetricStat{Metric{Dimensions,
+// MetricName, Namespace}, Period, Stat}, ReturnData}, with no Label on a
+// query that sets none. The events' form of the same queries is
+// appendQuery's, lower-case and with dimensions as an object.
+//
+// Inferred (cloudwatch.alarm.sns.metrics-trigger; CWA-28): the queries
+// keep the order they were sent in; ReturnData is always written, true
+// when unset, as every sample entry carries one; and a query's AccountId
+// and Period and a MetricStat's Unit, which no sample has, are written
+// when set where the alphabetical order puts them.
+func appendTriggerQueries(b []byte, qs []cloudwatchapi.MetricDataQuery) []byte {
+	b = append(b, '[')
+	for i := range qs {
+		q := &qs[i]
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = append(b, '{')
+		if q.AccountId != nil {
+			b = append(b, `"AccountId":`...)
+			b = jsonx.AppendString(b, *q.AccountId)
+			b = append(b, ',')
+		}
+		if q.Expression != nil {
+			b = append(b, `"Expression":`...)
+			b = jsonx.AppendString(b, *q.Expression)
+			b = append(b, ',')
+		}
+		b = append(b, `"Id":`...)
+		b = jsonx.AppendString(b, q.Id)
+		if q.Label != nil {
+			b = append(b, `,"Label":`...)
+			b = jsonx.AppendString(b, *q.Label)
+		}
+		if m := q.MetricStat; m != nil {
+			b = append(b, `,"MetricStat":{"Metric":{"Dimensions":`...)
+			b = appendTriggerDimensions(b, m.Metric.Dimensions)
+			b = append(b, `,"MetricName":`...)
+			b = jsonx.AppendString(b, smithy.Deref(m.Metric.MetricName))
+			b = append(b, `,"Namespace":`...)
+			b = jsonx.AppendString(b, smithy.Deref(m.Metric.Namespace))
+			b = append(b, `},"Period":`...)
+			b = strconv.AppendInt(b, int64(m.Period), 10)
+			b = append(b, `,"Stat":`...)
+			b = jsonx.AppendString(b, m.Stat)
+			if m.Unit != nil {
+				b = append(b, `,"Unit":`...)
+				b = jsonx.AppendString(b, string(*m.Unit))
+			}
+			b = append(b, '}')
+		}
+		if q.Period != nil {
+			b = append(b, `,"Period":`...)
+			b = appendOptInt(b, q.Period)
+		}
+		b = append(b, `,"ReturnData":`...)
+		b = strconv.AppendBool(b, q.ReturnData == nil || *q.ReturnData)
+		b = append(b, '}')
+	}
+	return append(b, ']')
 }
 
 // regionLabel is the region's long name, or the code when the table does
