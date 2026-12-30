@@ -153,7 +153,7 @@ level=WARN msg="replaced the stored TLS certificate with a new one; a CA bundle 
 
 ## S3 copy sources
 
-S3 form-decodes the `CopySource` of `CopyObject` and `UploadPartCopy`: `+` is a space and `%2B` is a `+`. The AWS CLI and boto3 escape the key for you:
+S3 form-decodes the `CopySource` of `CopyObject`: `+` is a space and `%2B` is a `+`. understudy reads that of `UploadPartCopy` the same way, which is inferred ([differences](differences.md#s3)). The AWS CLI and boto3 escape the key for you:
 
 ```sh
 aws s3api create-bucket --bucket docs
@@ -171,7 +171,7 @@ CopySource: aws.String(url.QueryEscape("docs/annual report+notes.txt")) // docs%
 CopySource: `docs/${key.split("/").map(encodeURIComponent).join("/")}` // docs/annual%20report%2Bnotes.txt
 ```
 
-Without the escaping, a key holding a `+` is not found: the copy fails with `NoSuchKey`, here as on AWS.
+Without the escaping, a key holding a `+` is not found: `CopyObject` fails with `NoSuchKey`, here as on AWS.
 
 ## S3 SSE-C and Object Lock
 

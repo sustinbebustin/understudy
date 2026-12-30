@@ -90,9 +90,10 @@ func TestCopySourceKeyHoldingPercent(t *testing.T) {
 // AWS-validated test_copy_object_special_character_plus_for_space (s3.md 7)
 // shows the space for CopyObject. A raw '+' finds no key holding a literal
 // one, also when no key with a space exists: the trace of
-// awslabs/aws-sdk-rust issue 1357 has S3 answer NoSuchKey to it. That a key
-// with a '+' stored beside the one with a space changes nothing, and all of
-// UploadPartCopy, are inferred. The journaled call names the object read.
+// awslabs/aws-sdk-rust issue 1357 has S3 answer NoSuchKey to it. Inferred:
+// that the error's Key is the decoded key, that a key with a '+' stored
+// beside the one with a space changes nothing, and all of UploadPartCopy.
+// The journaled call names the object read.
 func TestCopySourceFormDecoded(t *testing.T) {
 	runObjects(t, func(h *harness) {
 		h.createBucket("both")
