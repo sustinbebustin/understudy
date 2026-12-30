@@ -14,8 +14,9 @@ import (
 // caller names (a KMS key id, a Secrets Manager suffix, an SNS
 // subscription id, an event source mapping UUID, the log stream of a
 // function's execution environment, a DynamoDB stream label, an API
-// Gateway API, route, integration, resource or deployment id), and true; for any
-// other ARN it returns "" and false, and Policy renders the ARN exactly.
+// Gateway API, route, integration, resource or deployment id, an EC2
+// security group or rule id), and true; for any other ARN it returns ""
+// and false, and Policy renders the ARN exactly.
 // mode is the recorded use's Mode: a log stream is minted only under
 // AsExecutionRole.
 //
@@ -26,8 +27,8 @@ import (
 // table or stage name) is escaped with policydoc.Literal; the wildcards the
 // rule adds are not. Resource formats: the Service Authorization Reference
 // resource-type tables for AWS KMS, Secrets Manager, Amazon SNS, AWS
-// Lambda, Amazon CloudWatch Logs and Amazon DynamoDB, and API Gateway's
-// ARN reference (apigateway-http.md 8.1).
+// Lambda, Amazon CloudWatch Logs, Amazon DynamoDB and Amazon EC2, and API
+// Gateway's ARN reference (apigateway-http.md 8.1).
 func MintedPattern(mode Mode, a aws.ARN) (pattern string, minted bool) {
 	var rest []piece
 	switch a.Service {
@@ -47,6 +48,8 @@ func MintedPattern(mode Mode, a aws.ARN) (pattern string, minted bool) {
 		rest, minted = mintedStreamLabel(a.Resource)
 	case "apigateway":
 		rest, minted = mintedAPIGateway(a.Partition, a.Region, a.Resource)
+	case "ec2":
+		rest, minted = mintedSecurityGroup(a.Resource)
 	}
 	if !minted {
 		return "", false
@@ -144,6 +147,15 @@ func mintedStreamLabel(resource string) ([]piece, bool) {
 	}
 	table, label, ok := strings.Cut(rest, "/stream/")
 	return []piece{named("table/" + table + "/stream/"), wildcard("*")}, ok && table != "" && label != "" && !strings.Contains(table, "/")
+}
+
+// mintedSecurityGroup: security-group/${SecurityGroupId} and
+// security-group-rule/${SecurityGroupRuleId}. The pattern is * and not sg-*
+// or sgr-*, because the call that creates one is authorized on
+// security-group/*, before it has an id (ec2.md 4.4).
+func mintedSecurityGroup(resource string) ([]piece, bool) {
+	kind, id, ok := strings.Cut(resource, "/")
+	return []piece{named(kind + "/"), wildcard("*")}, ok && id != "" && (kind == "security-group" || kind == "security-group-rule")
 }
 
 // mintedAPIGateway: an API Gateway resource path, /apis/<api-id>[/...] of
