@@ -198,7 +198,10 @@ func (s *Service) onStep(c *kernel.Call, key clock.TimerKey, due clock.Instant) 
 }
 
 // onExpire removes a closed execution whose retention has passed, which
-// frees its name (stepfunctions-api.md 6.1).
+// frees its name (stepfunctions-api.md 6.1), and forgets the invocations
+// of its tasks whose function still runs: an execution started under the
+// name invokes its own tasks, and an answer for the removed one is dropped
+// (onInvoke).
 func (s *Service) onExpire(c *kernel.Call, key clock.TimerKey, due clock.Instant) {
 	ref, ok := executionOfKey(key.ID)
 	if !ok {
@@ -216,6 +219,7 @@ func (s *Service) onExpire(c *kernel.Call, key clock.TimerKey, due clock.Instant
 			return struct{}{}, nil
 		}
 		delete(st.Executions, ref.key())
+		s.running.dropExecution(ref.arn().String())
 		return struct{}{}, nil
 	})
 }
