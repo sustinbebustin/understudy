@@ -182,7 +182,7 @@ func (p *Pool) Acquire(ctx context.Context, spec launcher.Spec) (*Env, error) {
 		p.drainIdleLocked(victim, Evicted)
 		retire = append(retire, victim)
 	}
-	e := &Env{pool: p, id: newEnvID(), key: key, state: Starting{Elapsed: p.clock.Stopwatch()}, leased: true}
+	e := &Env{pool: p, id: newEnvID(), key: key, scope: scopeOf(spec.Function), state: Starting{Elapsed: p.clock.Stopwatch()}, leased: true}
 	p.envs[e] = struct{}{}
 	p.mu.Unlock()
 	p.retireLogged(ctx, retire)
@@ -249,7 +249,7 @@ func (p *Pool) Drain(ctx context.Context, sel Selector, reason DrainReason) erro
 	}
 	var retire []*Env
 	for e := range p.envs {
-		if !selects(sel, e.key) {
+		if !selects(sel, e) {
 			continue
 		}
 		switch e.state.(type) {
@@ -591,14 +591,16 @@ func (p *Pool) kill(ctx context.Context, e *Env) {
 	}
 }
 
-func selects(sel Selector, key Key) bool {
+func selects(sel Selector, e *Env) bool {
 	switch s := sel.(type) {
 	case Key:
-		return s == key
+		return s == e.key
 	case Function:
-		return s.ARN == key.Function
+		return s.ARN == e.key.Function
 	case FunctionVersion:
-		return s.ARN == key.Function && s.Version == key.Version
+		return s.ARN == e.key.Function && s.Version == e.key.Version
+	case InScope:
+		return s(e.scope)
 	case All:
 		return true
 	}

@@ -293,20 +293,27 @@ func (x *Execution) Name() ref.ServiceID { return x.svc.Name() }
 // the moment it is called no invocation of scope starts, until
 // RearmPollers follows the reset or load; idle environments stop at once,
 // and Drain waits, while ctx lasts, for the invocations of scope already
-// running to finish, whose environments are removed on release, and then
+// running to finish, whose environments are removed on release, or once
+// all have finished for one started after the idle ones stopped, and then
 // for their logs to be written (logScopes.finish). So none writes into the
-// new state. A failed Drain lets invocations start again and keeps the
-// queued events and the overlays, as the reset or load then replaces
-// nothing; only the stopped environments are gone, and the next
-// invocations start new ones.
+// new state, and no environment of scope is left. A failed Drain lets
+// invocations start again and keeps the queued events and the overlays, as
+// the reset or load then replaces nothing; only the stopped environments
+// are gone, and the next invocations start new ones. An invocation Drain
+// stopped waiting for loses its environment when it ends, unless it was
+// still preparing its code: that environment enters the pool after the
+// last pass and stays, idle, until the idle timeout, the function's next
+// cold start or the next Drain of its scope.
 func (x *Execution) Drain(ctx context.Context, scope kernel.ResetScope) error {
 	running := x.running.hold(scope)
 	errs := []error{x.endEnvironments(ctx, scope)}
 	if err := x.running.wait(ctx, running); err != nil {
-		errs = append(errs, fmt.Errorf("lambda: the drain stopped waiting for the invocations of the reset scope: %w; their environments are stopped, and the queued asynchronous invocations and hot-reload overlays are kept", err))
+		errs = append(errs, fmt.Errorf("lambda: the drain stopped waiting for the invocations of the reset scope: %w; their environments are removed as they end, except that of an invocation still preparing its code, which stays idle until its idle timeout or the next drain, and the queued asynchronous invocations and hot-reload overlays are kept", err))
 	}
-	// An invocation counted as running before the hold may have started its
-	// environment after the first pass.
+	// An invocation counted as running before the hold may have put its
+	// environment into the pool after the first pass, whether it leased its
+	// slot before that pass or after it. Every invocation of scope has
+	// ended, so the environment is idle and goes now.
 	errs = append(errs, x.endEnvironments(ctx, scope))
 	if err := errors.Join(errs...); err != nil {
 		x.running.resume()
@@ -332,16 +339,18 @@ func (x *Execution) Link(p identity.Principal, remote netip.AddrPort) kernel.Lin
 	return x.envs.link(p, remote)
 }
 
-// endEnvironments removes the idle environments of the functions in scope,
-// and the leased ones on release.
+// endEnvironments retires the slots of the function versions in scope and
+// removes the scope's environments: idle ones now, leased ones on release.
+// It asks the pool for every environment of scope, not for those of the
+// versions whose slots it retires: an invocation whose slot was retired
+// while it prepared its code, by an earlier pass or by DeleteFunction, puts
+// its environment into the pool afterwards, and no version owns that one.
 func (x *Execution) endEnvironments(ctx context.Context, scope kernel.ResetScope) error {
-	var errs []error
-	for _, fn := range x.envs.drop(func(v fnVersion) bool { return scope.Covers(v.scope) }) {
-		if x.pool != nil {
-			errs = append(errs, x.pool.Drain(ctx, pool.Function{ARN: fn}, pool.Reset))
-		}
+	x.envs.drop(func(v fnVersion) bool { return scope.Covers(v.scope) })
+	if x.pool == nil {
+		return nil
 	}
-	return errors.Join(errs...)
+	return x.pool.Drain(ctx, pool.InScope(scope.Covers), pool.Reset)
 }
 
 // endDeleted ends the environments of a function DeleteFunction deleted, or
@@ -349,7 +358,7 @@ func (x *Execution) endEnvironments(ctx context.Context, scope kernel.ResetScope
 // that ends. A container left behind does not concern the caller, whose
 // function is gone, so it is logged. An invocation that read the function
 // before it was deleted may still start an environment; that one goes at
-// the idle timeout.
+// the idle timeout, or with the next drain of its scope.
 func (x *Execution) endDeleted(ctx context.Context, r functionRef) {
 	x.envs.drop(func(v fnVersion) bool {
 		return v.scope == r.scope && v.name == r.name && (r.qualifier == "" || r.qualifier == v.version)

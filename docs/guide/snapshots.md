@@ -130,7 +130,7 @@ aws sqs get-queue-attributes --queue-url http://127.0.0.1:4566/000000000000/work
 }
 ```
 
-A Lambda invocation still running when the reset arrives finishes first, and its log lines go with the state it ran in: `/aws/lambda/<function>` does not come back. `understudy reset --service lambda` keeps the log groups, those lines included.
+A Lambda invocation still running when the reset arrives finishes first, and its log lines go with the state it ran in: `/aws/lambda/<function>` does not come back. `understudy reset --service lambda` keeps the log groups, those lines included. A reset that covers Lambda removes the function containers of the accounts and regions it names before it answers, the one of an invocation it waited for included: `docker ps --filter label=understudy.dev/function` lists none of them afterwards.
 
 A reset that leaves Lambda out does not wait for it. After `understudy reset --service sfn` a function that a Step Functions Task invoked runs on, and its answer is dropped with the execution that invoked it: an execution started after the reset under the same state machine and execution names invokes the function itself and takes that invocation's result.
 
