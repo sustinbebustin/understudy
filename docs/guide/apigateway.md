@@ -363,6 +363,18 @@ aws lambda add-permission --function-name pets --statement-id apigateway --actio
 
 The function gets the REST proxy event (payload format 1.0) and answers in the REST proxy format: `statusCode` and `body`, with `Content-Type: application/json` unless it sets one. As on AWS, API Gateway may invoke the function only if its resource policy says so: before `add-permission` a request answers `500 {"message": "Internal server error"}` and the function does not run, whatever `iam.enforce` says.
 
+The status tells whether the function ran. When Lambda refuses the invocation, for example because the function's reserved concurrency is used up, the answer is the same 500; when the function ran and failed, or returned something that is not a proxy response, it is `502 {"message": "Internal server error"}`. Reserved concurrency 0 switches the function off:
+
+```sh
+aws lambda put-function-concurrency --function-name pets --reserved-concurrent-executions 0
+curl -i http://leb10wzbif.execute-api.us-east-1.localhost:4566/dev/pets/rex
+# HTTP/1.1 500 Internal Server Error
+# X-Amzn-Errortype: InternalServerErrorException
+#
+# {"message": "Internal server error"}
+aws lambda delete-function-concurrency --function-name pets
+```
+
 ### Calling a REST API
 
 A REST API has no `ApiEndpoint`. AWS's invoke URL is `https://<api-id>.execute-api.<region>.amazonaws.com/<stage>/`, and understudy never answers an `amazonaws.com` name, so the local invoke URL is `http://<api-id>.execute-api.<region>.localhost:4566/<stage>/`, or, where `*.localhost` does not resolve (inside a container, for one), `http://localhost:4566/_understudy/execute-api/<api-id>/<stage>/`. The stage is always the first path segment:
