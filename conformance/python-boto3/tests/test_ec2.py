@@ -92,6 +92,8 @@ def test_tags_filter_groups(ec2: Any, group: str) -> None:
     ec2.create_tags(Resources=[group], Tags=[{"Key": "suite", "Value": value}])
     found = ec2.describe_security_groups(Filters=[{"Name": "tag:suite", "Values": [value]}])["SecurityGroups"]
     assert [g["GroupId"] for g in found] == [group]
+    tags = ec2.describe_tags(Filters=[{"Name": "resource-id", "Values": [group]}])["Tags"]
+    assert tags == [{"ResourceType": "security-group", "ResourceId": group, "Key": "suite", "Value": value}]
 
 
 def test_deleted_group_is_not_found(ec2: Any) -> None:

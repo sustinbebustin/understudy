@@ -64,6 +64,7 @@ func New(d kernel.ServiceDeps, o Options) *Service {
 
 	b.CreateTags(s.createTags, partial(noteTags))
 	b.DeleteTags(s.deleteTags, partial(noteTags))
+	b.DescribeTags(s.describeTags, stored("the tags of security groups, their rules, and the VPCs and subnets declared in ec2.vpcs"))
 	s.declareAccess(d.Binder)
 	return s
 }
@@ -95,7 +96,7 @@ func (*Service) Switches() []fidelity.Entry {
 		}.Entry(),
 		fidelity.Switch[string]{
 			Name: "ec2.paging.max-results-range", Value: "InvalidParameterValue outside 5 to 1000", Label: evidence.Inferred, Ref: note + "#6-filters-and-paging", Record: "EC2-04",
-			Ops:     []string{"ec2.DescribeSecurityGroupRules", "ec2.DescribeSecurityGroups", "ec2.DescribeSubnets", "ec2.DescribeVpcs"},
+			Ops:     []string{"ec2.DescribeSecurityGroupRules", "ec2.DescribeSecurityGroups", "ec2.DescribeSubnets", "ec2.DescribeTags", "ec2.DescribeVpcs"},
 			Settles: fidelity.NoScenario{Reason: "unrecorded: the model states the range, not what a value outside it answers"},
 		}.Entry(),
 	}

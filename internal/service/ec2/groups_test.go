@@ -272,6 +272,53 @@ func TestTags(t *testing.T) {
 	})
 }
 
+// DescribeTags lists one item per tag of every resource that has any, as
+// the AWS provider asks for a group after it sets a tag to an empty value
+// (ec2.md 2, 4.4).
+func TestDescribeTags(t *testing.T) {
+	run(t, prod, func(h *harness) {
+		id := h.create("app", "")
+		rule := *h.rules(id)[0].SecurityGroupRuleId
+		must(h, ec2api.OpCreateTags, &ec2api.CreateTagsInput{Resources: []string{id, rule}, Tags: []ec2api.Tag{
+			{Key: new("Name"), Value: new("app")}, {Key: new("note"), Value: new("")},
+		}})
+		for _, c := range []struct {
+			name    string
+			filters []ec2api.Filter
+			want    []string
+		}{
+			{"one resource", []ec2api.Filter{filter("resource-id", id)}, []string{"security-group " + id + " Name=app", "security-group " + id + " note="}},
+			{"one tag of a resource", []ec2api.Filter{filter("resource-id", rule), filter("key", "note")}, []string{"security-group-rule " + rule + " note="}},
+			{"a resource type", []ec2api.Filter{filter("resource-type", "vpc", "subnet"), filter("key", "Name")}, []string{"subnet " + privateA + " Name=a", "vpc " + prodVPC + " Name=prod"}},
+			{"a value", []ec2api.Filter{filter("value", "priv*")}, []string{"subnet " + privateA + " Tier=private", "subnet " + privateB + " Tier=private"}},
+			{"a key and value", []ec2api.Filter{filter("tag:Name", "prod")}, []string{"vpc " + prodVPC + " Name=prod"}},
+			{"a resource that does not exist", []ec2api.Filter{filter("resource-id", "sg-1a2b3c4d")}, nil},
+		} {
+			tags := must(h, ec2api.OpDescribeTags, &ec2api.DescribeTagsInput{Filters: c.filters}).Tags
+			got := make([]string, 0, len(tags))
+			for _, d := range tags {
+				if d.Value == nil {
+					h.Errorf("%s: the tag %s has no value, want an empty one", c.name, val(d.Key))
+				}
+				got = append(got, fmt.Sprintf("%s %s %s=%s", val(d.ResourceType), val(d.ResourceId), val(d.Key), val(d.Value)))
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, c.want) {
+				h.Errorf("%s = %q, want %q", c.name, got, c.want)
+			}
+		}
+
+		// The scope holds 8 tags: 4 above and 4 declared.
+		first := must(h, ec2api.OpDescribeTags, &ec2api.DescribeTagsInput{MaxResults: new(int32(5))})
+		rest := must(h, ec2api.OpDescribeTags, &ec2api.DescribeTagsInput{MaxResults: new(int32(5)), NextToken: first.NextToken})
+		if len(first.Tags) != 5 || len(rest.Tags) != 3 || rest.NextToken != nil {
+			h.Errorf("pages of 5 = %d and %d tags, token %v, want 5, 3 and none", len(first.Tags), len(rest.Tags), rest.NextToken)
+		}
+		wantRefused(h, ec2api.OpDescribeTags, &ec2api.DescribeTagsInput{Filters: []ec2api.Filter{filter("vpc-id", prodVPC)}}, "InvalidParameterValue")
+		wantRefused(h, ec2api.OpDescribeTags, &ec2api.DescribeTagsInput{DryRun: new(true)}, "DryRunOperation")
+	})
+}
+
 // DryRun changes nothing and answers DryRunOperation.
 func TestDryRun(t *testing.T) {
 	run(t, nil, func(h *harness) {

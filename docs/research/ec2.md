@@ -29,7 +29,7 @@ Each row is tf-observed unless it says otherwise.
 | `data "aws_security_group"` | `DescribeSecurityGroups` with `group-name` and `vpc-id` |
 | `data "aws_availability_zones"` | `DescribeAvailabilityZones` with `state` |
 | `aws_security_group` create | `CreateSecurityGroup` with tags, `DescribeSecurityGroups`, `RevokeSecurityGroupEgress` of the IPv4 default rule, then of the IPv6 one, then `AuthorizeSecurityGroupIngress` and `AuthorizeSecurityGroupEgress` for inline rules |
-| `aws_security_group` update | `RevokeSecurityGroupEgress` or `RevokeSecurityGroupIngress` of the rules that went, by permission, and the matching authorize of the new ones; `CreateTags`, and `DeleteTags` for a tag that went (the latter inferred from the pair) |
+| `aws_security_group` update | `RevokeSecurityGroupEgress` or `RevokeSecurityGroupIngress` of the rules that went, by permission, and the matching authorize of the new ones; `DeleteTags` for a tag that went and `CreateTags`, then `DescribeTags` with `resource-id` when a tag's new value is empty |
 | `aws_security_group` delete | `DescribeNetworkInterfaces` with `group-id`, `DeleteSecurityGroup`, `DescribeSecurityGroups` until `InvalidGroup.NotFound` |
 | `aws_vpc_security_group_*_rule` create | `AuthorizeSecurityGroupIngress` or `Egress` with one permission and a `security-group-rule` tag specification |
 | read | `DescribeSecurityGroupRules` by `SecurityGroupRuleId.1` |
@@ -44,7 +44,7 @@ What follows from it:
 4. **Deleting a group ends on `InvalidGroup.NotFound`** and retries `DependencyViolation` (tf-triage).
 5. **`referenced_security_group_id` drifts when the provider does not know its account.** `ReferencedGroupInfo` carries the `UserId` of the group's owner, the caller's own account included (cli: `describe-security-group-rules`, `authorize-security-group-ingress`). The provider writes `<account>/<group>` unless that is its own account, which it does not know under `skip_credentials_validation` and `skip_requesting_account_id`. Every plan then shows a change. That is the provider's doing and would be so against AWS; a provider block without the two settings plans empty.
 
-understudy binds the sixteen operations of the table other than `DescribeRouteTables`; `codegen/services/ec2.json` lists them. One of the sixteen, `DescribeAvailabilityZones`, is outside the list the brief of issue #49 asks for: only `data "aws_availability_zones"` calls it, and nothing in scope does. It is bound because the issue itself suggested it, configurations that look up subnets often pick them by the zones it lists, and it needs no state: it answers the zones the default subnets are in (3.2).
+understudy binds the seventeen operations of the table other than `DescribeRouteTables`; `codegen/services/ec2.json` lists them. One of the seventeen, `DescribeAvailabilityZones`, is outside the list the brief of issue #49 asks for: only `data "aws_availability_zones"` calls it, and nothing in scope does. It is bound because the issue itself suggested it, configurations that look up subnets often pick them by the zones it lists, and it needs no state: it answers the zones the default subnets are in (3.2).
 
 ## 3. Objects that exist without being created
 
@@ -101,6 +101,7 @@ An id is a prefix, `-`, and lower-case hexadecimal digits: `vpc-1a2b3c4d` and `s
 - `CreateSecurityGroup` and the two authorize calls may also need `ec2:CreateTags` (`third_party/aws-service-reference/actions.json` lists it among the actions that authorize them). That they need it only when they tag what they create is inferred.
 - understudy authorizes `CreateSecurityGroup` on `security-group/*` and the VPC, and the tags of new rules on `security-group-rule/*`, since neither has an id yet. The resource types are inferred: no source here lists them. A policy understudy renders names both types with `*`, so it holds for a run that mints other ids.
 - Tags of a VPC or subnet come from the configuration, so changing them answers 501.
+- `DescribeTags` lists one item per tag, with the resource's id and type (model; cli, `describe-tags`). An id in its filter that nothing has gives an empty list (inferred: a filter selects, it does not name).
 
 ## 5. Error codes
 
@@ -124,7 +125,7 @@ Texts follow moto's where it has one and are understudy's otherwise. A permissio
 - The filters of each listing are those its request documents (model). Subnets take `availabilityZone`, `availabilityZoneId`, `cidr`, `cidrBlock` and `defaultForAz` beside the hyphenated names (model); VPCs take `isDefault` (section 2).
 - Filters on rules may each be met by a different rule of the group (model, `DescribeSecurityGroupsRequest`).
 - An unknown filter is `InvalidParameterValue`, `The filter '<name>' is invalid` (inferred). A documented filter over something understudy does not hold (`dhcp-options-id`, `group-long-name`) answers 501, since an empty list would be a wrong answer.
-- `MaxResults` is 5 to 1000 for `DescribeVpcs`, `DescribeSubnets`, `DescribeSecurityGroups` and `DescribeSecurityGroupRules` (model). How AWS answers a value out of range is UNVERIFIED (EC2-04); understudy refuses it with `InvalidParameterValue`, as it does every constraint of the model. Without `MaxResults` "all items are returned" (model, the two security group listings); understudy does the same for the other two (inferred).
+- `MaxResults` is 5 to 1000 for `DescribeVpcs`, `DescribeSubnets`, `DescribeSecurityGroups` and `DescribeSecurityGroupRules` (model). `DescribeTags` has the same range in its documentation only ("This value can be between 5 and 1000", model), so `codegen/overlays/ec2.json` adds it. How AWS answers a value out of range is UNVERIFIED (EC2-04); understudy refuses it with `InvalidParameterValue`, as it does every constraint of the model. Without `MaxResults` "all items are returned" (model, the two security group listings); understudy does the same for the others (inferred).
 
 ## 7. Lambda's VpcId
 
@@ -139,7 +140,7 @@ A function's `vpc_config` re-plans empty with either answer (tf-observed).
 | EC2-01 | What `CreateSecurityGroup` answers for the name `default`, and for another casing (4.1) | `InvalidParameterValue`; for `Default`, `InvalidGroup.Duplicate` (switch `ec2.group.reserved-name`) | `create-security-group` with `default`, then `Default`, in the default VPC and in another. The code to check first is `InvalidGroup.Reserved`, remembered from EC2's published error list; no source here holds it, so understudy does not send it |
 | EC2-02 | Whether revoking `-1` ignores the ports sent with it (4.2) | yes (switch `ec2.revoke.all-protocols-ports`) | authorize `-1` to a block, then revoke it with ports 80 to 80, in the default VPC and in another |
 | EC2-03 | What a rule that names a group of an unpeered VPC of the account answers (4.2) | `InvalidGroup.NotFound` (switch `ec2.rule.other-vpc-group`) | `authorize-security-group-ingress` and `modify-security-group-rules` naming such a group |
-| EC2-04 | What `MaxResults` outside 5 to 1000 answers (6) | `InvalidParameterValue` (switch `ec2.paging.max-results-range`) | each of the four listings with 4 and with 1001 |
+| EC2-04 | What `MaxResults` outside 5 to 1000 answers (6) | `InvalidParameterValue` (switch `ec2.paging.max-results-range`) | each of the five listings with 4 and with 1001 |
 | EC2-05 | The status and text of every error in section 5 | 400 and moto's text, or understudy's | one call per code |
 | EC2-06 | Whether AWS lists all other attributes of a default group and of a new group as 3.2 and 4.1 have them | as written there | `describe-security-groups` and `describe-security-group-rules` on both |
 | EC2-07 | What `DescribeNetworkInterfaces` answers to an unknown filter | an empty list: filters are not read, since no interface exists | the call with a made-up filter name |

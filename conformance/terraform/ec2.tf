@@ -149,9 +149,15 @@ resource "aws_security_group" "inline" {
     cidr_blocks = local.updated ? ["10.0.0.0/8"] : ["0.0.0.0/0"]
   }
 
-  tags = {
-    stage = local.updated ? "updated" : "created"
-  }
+  # The update drops one tag (DeleteTags) and empties another, after which the
+  # provider reads the group's tags with DescribeTags (ec2.md 2).
+  tags = merge(
+    {
+      stage = local.updated ? "updated" : "created"
+      note  = local.updated ? "" : "created"
+    },
+    local.updated ? {} : { dropped = "yes" },
+  )
 }
 
 resource "aws_security_group" "app" {

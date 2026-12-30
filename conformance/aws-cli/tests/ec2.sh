@@ -96,6 +96,8 @@ test_ec2_tags_filter_groups() {
   aws_ok ec2 create-tags --resources "$SG_ID" --tags "Key=suite,Value=$value"
   aws_ok ec2 describe-security-groups --filters "Name=tag:suite,Values=$value"
   assert_jq '[.SecurityGroups[].GroupId] | join(" ")' "$SG_ID"
+  aws_ok ec2 describe-tags --filters "Name=resource-id,Values=$SG_ID"
+  assert_jq '[.Tags[] | "\(.ResourceType) \(.ResourceId) \(.Key)=\(.Value)"] | join(" ")' "security-group $SG_ID suite=$value"
   aws_ok ec2 delete-tags --resources "$SG_ID" --tags Key=suite
   aws_ok ec2 describe-security-groups --filters "Name=tag:suite,Values=$value"
   assert_jq '.SecurityGroups | length' 0

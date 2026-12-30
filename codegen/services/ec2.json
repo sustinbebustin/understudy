@@ -15,6 +15,7 @@
     "DescribeSecurityGroupRules",
     "DescribeSecurityGroups",
     "DescribeSubnets",
+    "DescribeTags",
     "DescribeVpcAttribute",
     "DescribeVpcs",
     "ModifySecurityGroupRules",

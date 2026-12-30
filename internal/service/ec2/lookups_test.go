@@ -230,6 +230,7 @@ func TestMaxResultsOutOfRange(t *testing.T) {
 			wantRefused(h, ec2api.OpDescribeSubnets, &ec2api.DescribeSubnetsInput{MaxResults: &n}, "InvalidParameterValue")
 			wantRefused(h, ec2api.OpDescribeSecurityGroups, &ec2api.DescribeSecurityGroupsInput{MaxResults: &n}, "InvalidParameterValue")
 			wantRefused(h, ec2api.OpDescribeSecurityGroupRules, &ec2api.DescribeSecurityGroupRulesInput{MaxResults: &n}, "InvalidParameterValue")
+			wantRefused(h, ec2api.OpDescribeTags, &ec2api.DescribeTagsInput{MaxResults: &n}, "InvalidParameterValue")
 		}
 	})
 }

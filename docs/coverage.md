@@ -132,7 +132,7 @@ Evidence is the weakest claim attributed to the operation, and how many of its c
 | cloudwatch | 55 | 4 | 0 | 11 | 40 | 0 | 0 |
 | dynamodb | 58 | 5 | 2 | 20 | 31 | 0 | 0 |
 | dynamodbstreams | 4 | 1 | 0 | 3 | 0 | 0 | 0 |
-| ec2 | 807 | 0 | 9 | 7 | 791 | 0 | 0 |
+| ec2 | 807 | 0 | 10 | 7 | 790 | 0 | 0 |
 | eventbridge | 57 | 6 | 1 | 15 | 35 | 1 | 0 |
 | iam | 180 | 10 | 1 | 53 | 116 | 1 | 0 |
 | kinesis | 45 | 0 | 2 | 19 | 24 | 0 | 0 |
@@ -541,6 +541,7 @@ Raw operations:
 | DescribeSecurityGroupRules | stored-only | inferred, 3 of 3 claims | a rule allows or blocks nothing |
 | DescribeSecurityGroups | stored-only | inferred, 3 of 3 claims | a security group filters no traffic |
 | DescribeSubnets | stored-only | inferred, 4 of 4 claims | answers for the subnets of the default VPC and of the VPCs declared in ec2.vpcs; no call creates one and no network exists; AvailableIpAddressCount never falls |
+| DescribeTags | stored-only | inferred, 3 of 4 claims | the tags of security groups, their rules, and the VPCs and subnets declared in ec2.vpcs |
 | DescribeVpcAttribute | stored-only | inferred, 2 of 2 claims | the values AWS creates a VPC with; ModifyVpcAttribute answers 501 |
 | ModifySecurityGroupRules | stored-only | inferred, 3 of 3 claims | a rule allows or blocks nothing; a peer group of another VPC of the account answers InvalidGroup.NotFound, unrecorded (switch ec2.rule.other-vpc-group) |
 | RevokeSecurityGroupEgress | stored-only | inferred, 3 of 3 claims | a rule allows or blocks nothing |
@@ -970,7 +971,6 @@ Raw operations:
 | DescribeSpotPriceHistory | unbound | unassessed |  |
 | DescribeStaleSecurityGroups | unbound | unassessed |  |
 | DescribeStoreImageTasks | unbound | unassessed |  |
-| DescribeTags | unbound | unassessed |  |
 | DescribeTrafficMirrorFilterRules | unbound | unassessed |  |
 | DescribeTrafficMirrorFilters | unbound | unassessed |  |
 | DescribeTrafficMirrorSessions | unbound | unassessed |  |
@@ -2876,7 +2876,7 @@ Named behavior choice points, labelled by what backs their values, with the rese
 
 Corrections to the vendored models in `codegen/overlays`, one row per evidence item. The count and order, strongest evidence first, follow the label the overlay states; the Label column shows the recording's verdict where a replayed step settles or contradicts the item.
 
-464 evidence items: 131 aws-recorded, 109 third-party-recorded, 58 aws-doc, 5 sdk-source, 161 inferred.
+465 evidence items: 131 aws-recorded, 109 third-party-recorded, 59 aws-doc, 5 sdk-source, 161 inferred.
 
 | Label | Overlay | Shape | Covers | Source |
 |---|---|---|---|---|
@@ -3144,6 +3144,7 @@ Corrections to the vendored models in `codegen/overlays`, one row per evidence i
 | aws-doc | common.json | `dev.understudy.defaults#QueryFamily` |  | https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/CommonErrors.html |
 | aws-doc | dynamodb.json | `com.amazon.coral.service#AccessDeniedException` | dev.understudy#statusOverride | https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Programming.Errors.html: AccessDeniedException is listed under HTTP status code 400 (docs/research/iam-enforcement-surfaces.md#32-per-service-identity) |
 | aws-doc | dynamodb.json | `com.amazonaws.dynamodb#DynamoDB_20120810` | dev.understudy#throttleError | https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Programming.Errors.html |
+| aws-doc | ec2.json | `com.amazonaws.ec2#DescribeTagsRequest$MaxResults` |  | docs/research/ec2.md#6-filters-and-paging: the member's documentation in the model gives the range that the other listings' MaxResults carry as a trait |
 | aws-doc | iam.json | `com.amazonaws.iam#AWSIdentityManagementV20100508` | dev.understudy#throttleError | https://docs.aws.amazon.com/IAM/latest/APIReference/CommonErrors.html |
 | aws-doc | iam.json | `com.amazonaws.iam#pathType` |  | third_party/api-models-aws/models/iam/service/2010-05-08/iam-2010-05-08.json: every Path member's documentation reads pathType as 'a forward slash (/) by itself or a string that must begin and end with forward slashes', the whole value against either branch of the model's top-level alternation, so '/svc' and 'x/a/' fail it |
 | aws-doc | kinesis.json | `com.amazonaws.kinesis#GetRecordsInput$Limit` | dev.understudy#validationError | https://docs.aws.amazon.com/kinesis/latest/APIReference/API_GetRecords.html: Limit "If you specify a value that is greater than 10,000, GetRecords throws InvalidArgumentException" (kinesis.md 5.5); the Coral text is understudy's, UNVERIFIED until recording KIN-07 |

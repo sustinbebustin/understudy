@@ -86,6 +86,75 @@ func tagList(tags map[string]string) []ec2api.Tag {
 	return out
 }
 
+// heldTag is one tag of one resource, an item of DescribeTags.
+type heldTag struct {
+	kind       ec2api.ResourceType
+	id         string
+	key, value string
+}
+
+func heldTags(kind ec2api.ResourceType, id string, tags map[string]string) []heldTag {
+	out := make([]heldTag, 0, len(tags))
+	for k, v := range tags {
+		out = append(out, heldTag{kind: kind, id: id, key: k, value: v})
+	}
+	return out
+}
+
+// tagsHeld returns every tag in scope: those of its VPCs and subnets, which
+// the configuration gives them, and those of its groups and their rules.
+func (s *Service) tagsHeld(scope aws.Scope) []heldTag {
+	var out []heldTag
+	vpcs := s.vpcs(scope)
+	for i := range vpcs {
+		out = append(out, heldTags(ec2api.ResourceTypeVpc, vpcs[i].ID, vpcs[i].Tags)...)
+		for _, sub := range vpcs[i].Subnets {
+			out = append(out, heldTags(ec2api.ResourceTypeSubnet, sub.ID, sub.Tags)...)
+		}
+	}
+	return append(out, readGroups(s, scope, func(v view) []heldTag {
+		var of []heldTag
+		for _, g := range v.groups() {
+			of = append(of, heldTags(ec2api.ResourceTypeSecurityGroup, g.ID, g.Tags)...)
+			for i := range g.Rules {
+				of = append(of, heldTags(ec2api.ResourceTypeSecurityGroupRule, g.Rules[i].ID, g.Rules[i].Tags)...)
+			}
+		}
+		return of
+	})...)
+}
+
+func tagFilters() attributes[heldTag] {
+	return attributes[heldTag]{
+		"key":           one(func(t heldTag) string { return t.key }),
+		"resource-id":   one(func(t heldTag) string { return t.id }),
+		"resource-type": one(func(t heldTag) string { return string(t.kind) }),
+		"value":         one(func(t heldTag) string { return t.value }),
+	}
+}
+
+func (s *Service) describeTags(_ context.Context, c *kernel.Call, in *ec2api.DescribeTagsInput) (*ec2api.DescribeTagsOutput, *awserr.Error) {
+	if err := dryRun(in.DryRun); err != nil {
+		return nil, err
+	}
+	tags, err := matching("DescribeTags", s.tagsHeld(c.Scope()), in.Filters, tagFilters(), func(t heldTag) map[string]string {
+		return map[string]string{t.key: t.value}
+	})
+	if err != nil {
+		return nil, err
+	}
+	// An id has no slash, so the page key is unique whatever the tag key.
+	p, err := page("DescribeTags", tags, func(t heldTag) string { return t.id + "/" + t.key }, in.MaxResults, in.NextToken)
+	if err != nil {
+		return nil, err
+	}
+	out := &ec2api.DescribeTagsOutput{Tags: make([]ec2api.TagDescription, 0, len(p.Items)), NextToken: p.Next}
+	for _, t := range p.Items {
+		out.Tags = append(out.Tags, ec2api.TagDescription{ResourceType: new(t.kind), ResourceId: new(t.id), Key: new(t.key), Value: new(t.value)})
+	}
+	return out, nil
+}
+
 func (s *Service) createTags(_ context.Context, c *kernel.Call, in *ec2api.CreateTagsInput) (*ec2api.CreateTagsOutput, *awserr.Error) {
 	err := s.retag(c, in.Resources, in.DryRun, func(held map[string]string) (map[string]string, *awserr.Error) {
 		return withTags(held, in.Tags)

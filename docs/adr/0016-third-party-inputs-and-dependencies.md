@@ -119,6 +119,6 @@ On 2026-10-26 the maintainer approved the dependencies testcontainers.md 8.10 na
 
 ## Amendment 2026-12-30: the EC2 model
 
-One more file is vendored verbatim from the same `api-models-aws` commit, `1cfdfb4bb9ea858e65623e66d73af04bec353201`: `models/ec2/service/2016-11-15/ec2-2016-11-15.json`, 6,733,928 bytes, 807 operations, sha256 `9646b72b8bcea10b42cf5a53534ce96539df5248519c64f945b2ead19c086641`, git blob `df6fd2193de90385897f446732f49fd7ecf9ea2b`. The other models are unchanged. It speaks `ec2Query` (ADR 0021) and generates with `boundOperations` (ADR 0001, amendment of 2026-11-02): understudy binds 16 of the 807.
+One more file is vendored verbatim from the same `api-models-aws` commit, `1cfdfb4bb9ea858e65623e66d73af04bec353201`: `models/ec2/service/2016-11-15/ec2-2016-11-15.json`, 6,733,928 bytes, 807 operations, sha256 `9646b72b8bcea10b42cf5a53534ce96539df5248519c64f945b2ead19c086641`, git blob `df6fd2193de90385897f446732f49fd7ecf9ea2b`. The other models are unchanged. It speaks `ec2Query` (ADR 0021) and generates with `boundOperations` (ADR 0001, amendment of 2026-11-02): understudy binds 17 of the 807.
 
 The AWS Service Reference is not versioned, so adding the `ec2` prefix to `actions.json` read every prefix again. The committed table therefore also carries what AWS changed since 2026-10-26: secondary IAM actions on operations of eleven services already generated. A maintainer allowed the two networked modes to be run for this change; everything after them is offline as before.

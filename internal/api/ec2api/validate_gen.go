@@ -8579,7 +8579,20 @@ func (v *DescribeSubnetsInput) validate(path awserr.Path, out *[]awserr.Violatio
 // Validate reports the constraint violations of v in AWS's order; nil
 // means v satisfies every generated constraint.
 func (v *DescribeTagsInput) Validate() []awserr.Violation {
-	return nil
+	var out []awserr.Violation
+	v.validate(nil, &out)
+	return out
+}
+
+func (v *DescribeTagsInput) validate(path awserr.Path, out *[]awserr.Violation) {
+	if v.MaxResults != nil {
+		if int64(*v.MaxResults) < 5 {
+			*out = append(*out, awserr.Violation{Path: at(path, "maxResults"), Value: awserr.RenderedText{Text: strconv.FormatInt(int64(*v.MaxResults), 10)}, Constraint: awserr.RangeMin{Min: "5"}})
+		}
+		if int64(*v.MaxResults) > 1000 {
+			*out = append(*out, awserr.Violation{Path: at(path, "maxResults"), Value: awserr.RenderedText{Text: strconv.FormatInt(int64(*v.MaxResults), 10)}, Constraint: awserr.RangeMax{Max: "1000"}})
+		}
+	}
 }
 
 // Validate reports the constraint violations of v in AWS's order; nil

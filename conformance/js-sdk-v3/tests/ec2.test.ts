@@ -16,6 +16,7 @@ import {
   DescribeSecurityGroupRulesCommand,
   DescribeSecurityGroupsCommand,
   DescribeSubnetsCommand,
+  DescribeTagsCommand,
   DescribeVpcAttributeCommand,
   DescribeVpcsCommand,
   EC2Client,
@@ -162,6 +163,8 @@ describe("EC2 security groups", () => {
     };
     await ec2.send(new CreateTagsCommand({ Resources: [id], Tags: [{ Key: "suite", Value: value }] }));
     expect(await tagged()).toEqual([id]);
+    const { Tags } = await ec2.send(new DescribeTagsCommand({ Filters: [{ Name: "resource-id", Values: [id] }] }));
+    expect(Tags).toEqual([{ ResourceType: "security-group", ResourceId: id, Key: "suite", Value: value }]);
     await ec2.send(new DeleteTagsCommand({ Resources: [id], Tags: [{ Key: "suite" }] }));
     expect(await tagged()).toEqual([]);
   });

@@ -10292,7 +10292,7 @@ var memberDescribeSubnetsOutput_NextToken = smithy.Member{Name: "NextToken", Ind
 
 var memberDescribeSubnetsOutput_Subnets = smithy.Member{Name: "Subnets", Index: 1, Target: &schemaSubnetList, XMLName: "subnetSet", EC2QueryName: "SubnetSet"}
 
-var schemaDescribeTagsInput = smithy.Schema{ID: "com.amazonaws.ec2#DescribeTagsRequest", Type: smithy.TypeStructure}
+var schemaDescribeTagsInput = smithy.Schema{ID: "com.amazonaws.ec2#DescribeTagsRequest", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberDescribeTagsInput_DryRun, &memberDescribeTagsInput_Filters, &memberDescribeTagsInput_MaxResults, &memberDescribeTagsInput_NextToken}}
 
 var memberDescribeTagsInput_DryRun = smithy.Member{Name: "DryRun", Index: 0, Target: &schemaBoolean, XMLName: "dryRun", EC2QueryName: "DryRun"}
 
@@ -10302,7 +10302,7 @@ var memberDescribeTagsInput_MaxResults = smithy.Member{Name: "MaxResults", Index
 
 var memberDescribeTagsInput_NextToken = smithy.Member{Name: "NextToken", Index: 3, Target: &schemaString, XMLName: "nextToken", EC2QueryName: "NextToken"}
 
-var schemaDescribeTagsOutput = smithy.Schema{ID: "com.amazonaws.ec2#DescribeTagsResult", Type: smithy.TypeStructure}
+var schemaDescribeTagsOutput = smithy.Schema{ID: "com.amazonaws.ec2#DescribeTagsResult", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberDescribeTagsOutput_NextToken, &memberDescribeTagsOutput_Tags}}
 
 var memberDescribeTagsOutput_NextToken = smithy.Member{Name: "NextToken", Index: 0, Target: &schemaString, XMLName: "nextToken", EC2QueryName: "NextToken"}
 
@@ -27258,7 +27258,7 @@ var memberTag_Key = smithy.Member{Name: "Key", Index: 0, Target: &schemaString, 
 
 var memberTag_Value = smithy.Member{Name: "Value", Index: 1, Target: &schemaString, XMLName: "value", EC2QueryName: "Value"}
 
-var schemaTagDescription = smithy.Schema{ID: "com.amazonaws.ec2#TagDescription", Type: smithy.TypeStructure}
+var schemaTagDescription = smithy.Schema{ID: "com.amazonaws.ec2#TagDescription", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberTagDescription_Key, &memberTagDescription_ResourceId, &memberTagDescription_ResourceType, &memberTagDescription_Value}}
 
 var memberTagDescription_Key = smithy.Member{Name: "Key", Index: 0, Target: &schemaString, XMLName: "key", EC2QueryName: "Key"}
 
@@ -27268,7 +27268,7 @@ var memberTagDescription_ResourceType = smithy.Member{Name: "ResourceType", Inde
 
 var memberTagDescription_Value = smithy.Member{Name: "Value", Index: 3, Target: &schemaString, XMLName: "value", EC2QueryName: "Value"}
 
-var schemaTagDescriptionList = smithy.Schema{ID: "com.amazonaws.ec2#TagDescriptionList", Type: smithy.TypeList}
+var schemaTagDescriptionList = smithy.Schema{ID: "com.amazonaws.ec2#TagDescriptionList", Type: smithy.TypeList, Members: []*smithy.Member{&memberTagDescriptionList_member}}
 
 var memberTagDescriptionList_member = smithy.Member{Name: "member", Index: 0, Target: &schemaTagDescription, XMLName: "item"}
 
