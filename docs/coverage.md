@@ -124,6 +124,7 @@ Evidence is the weakest claim attributed to the operation, and how many of its c
 | cloudwatch | 55 | 4 | 0 | 11 | 40 | 0 | 0 |
 | dynamodb | 58 | 5 | 2 | 20 | 31 | 0 | 0 |
 | dynamodbstreams | 4 | 1 | 0 | 3 | 0 | 0 | 0 |
+| ecr | 58 | 2 | 8 | 5 | 43 | 0 | 0 |
 | eventbridge | 57 | 6 | 1 | 15 | 35 | 1 | 0 |
 | iam | 180 | 10 | 1 | 53 | 116 | 1 | 0 |
 | kinesis | 45 | 0 | 2 | 19 | 24 | 0 | 0 |
@@ -521,6 +522,69 @@ Raw operations:
 | DescribeStream | partial | inferred, 1 of 4 claims | aws-differs: understudy: a stream has one shard, which never splits or rolls over; AWS opened a new on-demand table's stream with 4 shards, replaced each with a child every 3.5 to 4.5 hours and removed a closed shard 24.5 to 26.3 hours after it closed; StreamStatus is ENABLED or DISABLED at once, where AWS reports ENABLING with no shards for about 7 seconds and DISABLING for about 8 (dynamodb-streams.md 5.2, 5.6) |
 | GetRecords | partial | inferred, 1 of 4 claims | aws-differs: understudy: more than two concurrent readers of a shard are never throttled; inject LimitExceededException with a fault rule; ApproximateCreationDateTime is written as a plain epoch-seconds number, where AWS writes the exponent form (1.793723928E9); ExpiredIteratorException carries the __type namespace com.amazonaws.dynamodb.v20120810, where AWS's is com.amazonaws.dynamodb.streams.v20120810; a record is trimmed from the stream's one shard 24 hours after it arrives, and GetShardIterator or GetRecords at it answers TrimmedDataAccessException with the model's text, where AWS was never seen to trim a record from a shard: it kept records for more than 29 hours and then removed their closed shard whole, so GetShardIterator at the record answered ResourceNotFoundException "Requested resource not found: Shard does not exist" (dynamodb-streams.md 3.3, 5.5, 7.3) |
 | GetShardIterator | partial | third-party-recorded, 2 of 2 claims | aws-differs: understudy: a record is trimmed from the stream's one shard 24 hours after it arrives, and GetShardIterator or GetRecords at it answers TrimmedDataAccessException with the model's text, where AWS was never seen to trim a record from a shard: it kept records for more than 29 hours and then removed their closed shard whole, so GetShardIterator at the record answered ResourceNotFoundException "Requested resource not found: Shard does not exist"; AT_TIMESTAMP is refused: the pinned model (api-models-aws 1cfdfb4) predates it, so the enum text lists the four other types where AWS's lists five (dynamodb-streams.md 3.5, 5.5, 6.5) |
+
+### ecr
+
+| Operation | Status | Evidence | Note |
+|---|---|---|---|
+| DeleteRepository | full | inferred, 1 of 1 claim |  |
+| UntagResource | full | inferred, 1 of 1 claim |  |
+| DeleteLifecyclePolicy | stored-only | inferred, 2 of 2 claims | no rule ever runs, since a repository never holds an image, so lastEvaluatedAt is never answered |
+| DeleteRepositoryPolicy | stored-only | inferred, 2 of 2 claims | the policy is never evaluated, under any iam.enforce mode: it neither grants nor denies access to the repository, so under enforce a call to another account's registry is denied even where the policy allows it |
+| GetLifecyclePolicy | stored-only | inferred, 2 of 2 claims | no rule ever runs, since a repository never holds an image, so lastEvaluatedAt is never answered |
+| GetRepositoryPolicy | stored-only | inferred, 2 of 2 claims | the policy is never evaluated, under any iam.enforce mode: it neither grants nor denies access to the repository, so under enforce a call to another account's registry is denied even where the policy allows it |
+| PutImageScanningConfiguration | stored-only | inferred, 1 of 1 claim | nothing can be pushed, so no image is ever scanned |
+| PutImageTagMutability | stored-only | inferred, 1 of 1 claim | nothing can be pushed, so no tag is ever protected; unrecorded, understudy's choice: exclusion filters are accepted with any setting, and an _WITH_EXCLUSION setting without filters |
+| PutLifecyclePolicy | stored-only | inferred, 2 of 2 claims | no rule ever runs, since a repository never holds an image; the text must be a JSON object with a list of rules, but the rules are not checked, so AWS refuses some that understudy accepts |
+| SetRepositoryPolicy | stored-only | inferred, 2 of 2 claims | the policy is never evaluated, under any iam.enforce mode: it neither grants nor denies access to the repository, so under enforce a call to another account's registry is denied even where the policy allows it; force has no effect: a policy that would lock the caller out is accepted without it, where AWS refuses it |
+| CreateRepository | partial | inferred, 2 of 2 claims | the encryption configuration is stored and echoed: no KMS key is looked up, so one that does not exist is accepted, a KMS configuration sent without a key reads back without one, and nothing is encrypted; the scanning and tag mutability settings are stored only, since nothing can be pushed |
+| DescribeImages | partial | inferred, 1 of 1 claim | always answers an empty list for a repository that exists: understudy has no registry, so nothing is ever pushed. It does not reflect the images Lambda can run, which are in the local Docker image store, and a call that names images in imageIds gets the empty list too, where AWS answers ImageNotFoundException |
+| DescribeRepositories | partial | inferred, 3 of 3 claims | repositories are listed in name order, where AWS's order is unrecorded; under iam.enforce, a listing without repositoryNames is authorized on Resource *, so a policy that allows it on repository ARNs alone does not allow it (unrecorded) |
+| ListTagsForResource | partial | inferred, 1 of 1 claim | tags are listed in the order they were first set, where AWS's order is unrecorded |
+| TagResource | partial | inferred, 1 of 1 claim | unrecorded, understudy's choice: a tag key beginning aws: is accepted |
+| BatchCheckLayerAvailability | unbound | unassessed |  |
+| BatchDeleteImage | unbound | unassessed |  |
+| BatchGetImage | unbound | unassessed |  |
+| BatchGetRepositoryScanningConfiguration | unbound | unassessed |  |
+| CompleteLayerUpload | unbound | unassessed |  |
+| CreatePullThroughCacheRule | unbound | unassessed |  |
+| CreateRepositoryCreationTemplate | unbound | unassessed |  |
+| DeletePullThroughCacheRule | unbound | unassessed |  |
+| DeleteRegistryPolicy | unbound | unassessed |  |
+| DeleteRepositoryCreationTemplate | unbound | unassessed |  |
+| DeleteSigningConfiguration | unbound | unassessed |  |
+| DeregisterPullTimeUpdateExclusion | unbound | unassessed |  |
+| DescribeImageReplicationStatus | unbound | unassessed |  |
+| DescribeImageScanFindings | unbound | unassessed |  |
+| DescribeImageSigningStatus | unbound | unassessed |  |
+| DescribePullThroughCacheRules | unbound | unassessed |  |
+| DescribeRegistry | unbound | unassessed |  |
+| DescribeRepositoryCreationTemplates | unbound | unassessed |  |
+| GetAccountSetting | unbound | unassessed |  |
+| GetAuthorizationToken | unbound | unassessed |  |
+| GetDownloadUrlForLayer | unbound | unassessed |  |
+| GetLifecyclePolicyPreview | unbound | unassessed |  |
+| GetRegistryPolicy | unbound | unassessed |  |
+| GetRegistryScanningConfiguration | unbound | unassessed |  |
+| GetSigningConfiguration | unbound | unassessed |  |
+| InitiateLayerUpload | unbound | unassessed |  |
+| ListImageReferrers | unbound | unassessed |  |
+| ListImages | unbound | unassessed |  |
+| ListPullTimeUpdateExclusions | unbound | unassessed |  |
+| PutAccountSetting | unbound | unassessed |  |
+| PutImage | unbound | unassessed |  |
+| PutRegistryPolicy | unbound | unassessed |  |
+| PutRegistryScanningConfiguration | unbound | unassessed |  |
+| PutReplicationConfiguration | unbound | unassessed |  |
+| PutSigningConfiguration | unbound | unassessed |  |
+| RegisterPullTimeUpdateExclusion | unbound | unassessed |  |
+| StartImageScan | unbound | unassessed |  |
+| StartLifecyclePolicyPreview | unbound | unassessed |  |
+| UpdateImageStorageClass | unbound | unassessed |  |
+| UpdatePullThroughCacheRule | unbound | unassessed |  |
+| UpdateRepositoryCreationTemplate | unbound | unassessed |  |
+| UploadLayerPart | unbound | unassessed |  |
+| ValidatePullThroughCacheRule | unbound | unassessed |  |
 
 ### eventbridge
 
@@ -1803,7 +1867,7 @@ Internal operations:
 
 Named behavior choice points, labelled by what backs their values, with the research they rest on and the parity scenario step that settles them, or why none does. A recorded deviation, where AWS was recorded doing otherwise, keeps the label of understudy's own choice and a reason that opens "AWS contradicts it". The count and order follow the label the code states; the Label column shows the recording's verdict where a replayed step settles or contradicts the switch.
 
-238 switches: 150 aws-recorded, 1 third-party-recorded, 16 aws-doc, 71 inferred.
+242 switches: 150 aws-recorded, 1 third-party-recorded, 16 aws-doc, 75 inferred.
 
 | Switch | Value | Label | Reference | Settled by |
 |---|---|---|---|---|
@@ -1986,6 +2050,10 @@ Named behavior choice points, labelled by what backs their values, with the rese
 | `cloudwatch.get-metric-statistics.order` | `timestamp-ascending,then-unit` | inferred | docs/research/cloudwatch-alarms.md#92-response | none: AWS documents no order ("Data points are not returned in chronological order"), so no recording can pin one |
 | `cloudwatch.put-metric-data.timestamp-window` | `wall-or-emulator` | inferred | docs/research/secrets-logs-events-alarms.md#52-putmetricdata | none: AWS has one clock: which of understudy's two the windows read is understudy's choice, which no recording settles |
 | `dynamodb.streams.sequence-number` | `decimal-21` | inferred | docs/research/dynamodb-streams.md#43-sequence-numbers | none: recorded in dynamodb/DDBS-09: AWS numbers records with 23 digits above a 21-digit StartingSequenceNumber, which neither value does |
+| `ecr.denial.status` | `400 com.amazon.coral.service#AccessDeniedException` | inferred | docs/research/ecr.md#9-iam | none: real AWS has not been recorded for ECR (ecr.md 12) |
+| `ecr.describe-repositories.order` | `name-ascending` | inferred | docs/research/ecr.md#33-listing | none: real AWS has not been recorded for ECR (ecr.md 12) |
+| `ecr.error.not-found-text` | `names-repository-and-registry` | inferred | docs/research/ecr.md#23-errors | none: real AWS has not been recorded for ECR (ecr.md 12) |
+| `ecr.policy-text.echo` | `verbatim` | inferred | docs/research/ecr.md#6-repository-policy | none: real AWS has not been recorded for ECR (ecr.md 12) |
 | `events.input-path.unmatched` | `not-delivered` | inferred | docs/research/secrets-logs-events-alarms.md#45-targets | none: unrecorded: no recording delivers to a target whose InputPath selects nothing |
 | `events.pattern.bare-number` | `numeric-or-text` | inferred | docs/research/matching-engines.md#10 | none: events/R14's H8 steps do not decide it: both values answer false for a string |
 | `events.pattern.exists-true-empty-value` | `any-value` | inferred | docs/research/matching-engines.md#10 | none: unrecorded for EventBridge: matching-engines.md H2 was recorded for SNS and Lambda only |
@@ -2050,7 +2118,7 @@ Named behavior choice points, labelled by what backs their values, with the rese
 
 Corrections to the vendored models in `codegen/overlays`, one row per evidence item. The count and order, strongest evidence first, follow the label the overlay states; the Label column shows the recording's verdict where a replayed step settles or contradicts the item.
 
-441 evidence items: 131 aws-recorded, 109 third-party-recorded, 58 aws-doc, 5 sdk-source, 138 inferred.
+445 evidence items: 131 aws-recorded, 109 third-party-recorded, 58 aws-doc, 5 sdk-source, 142 inferred.
 
 | Label | Overlay | Shape | Covers | Source |
 |---|---|---|---|---|
@@ -2363,6 +2431,10 @@ Corrections to the vendored models in `codegen/overlays`, one row per evidence i
 | inferred | common.json | `com.amazon.coral.service#RequestEntityTooLargeException` | aws.protocols#awsQueryError | docs/research/error-matrix.md 3: the Query template lists no such code; the Query code drops the Exception suffix, as the Query codes of the auth family do |
 | inferred | common.json | `dev.understudy#NotImplemented` |  | docs/adr/0003-operation-binding-and-coverage.md: understudy's own code for a modeled operation no handler is bound to; 501 is outside every SDK's retry set |
 | inferred | dynamodbstreams.json | `com.amazonaws.dynamodbstreams#DynamoDBStreams_20120810` | dev.understudy#throttleError | docs/research/dynamodb-streams.md#33-error-shapes: the DynamoDB API Reference CommonErrors page lists ThrottlingException, HTTP 400, with no namespace; the Streams endpoint's one recorded generic error carries com.amazon.coral.service# (3.2), but the __type a Streams error carries is UNVERIFIED until recording DDBS-01, and 11.2 names LimitExceededException for the per-shard reader limit |
+| inferred | ecr.json | `com.amazon.coral.service#AccessDeniedException` |  | docs/research/ecr.md#9-iam: 400 and key Message as recorded for the other awsJson services without a denial shape of their own (docs/research/iam-enforcement-surfaces.md#123-error-identities-to-emit); UNVERIFIED (ECR-10) |
+| inferred | ecr.json | `com.amazonaws.ecr#AmazonEC2ContainerRegistry_V20150921` | dev.understudy#throttleError | docs/research/ecr.md#9-iam: the model declares no throttling shape, so the generic Coral identity the other awsJson services answer with; UNVERIFIED (ECR-10 records the denial, no case records a throttle) |
+| inferred | ecr.json | `com.amazonaws.ecr#AmazonEC2ContainerRegistry_V20150921` | dev.understudy#denialError | docs/research/ecr.md#9-iam: the model declares no access-denied shape, so the generic Coral identity at 400 with key Message, as recorded for DynamoDB and Step Functions (docs/research/iam-enforcement-surfaces.md#123-error-identities-to-emit; switch ecr.denial.status); UNVERIFIED (ECR-10) |
+| inferred | ecr.json | `com.amazonaws.ecr#AmazonEC2ContainerRegistry_V20150921` | dev.understudy#validationError | docs/research/ecr.md#24-constraint-violations: every bound operation declares InvalidParameterException and only four declare ValidationException; the text is the grammar other AWS services share (docs/research/error-matrix.md#4-the-aws-validation-message-grammar-coral); UNVERIFIED (ECR-02) |
 | inferred | eventbridge.json | `com.amazonaws.eventbridge#AWSEvents` | dev.understudy#throttleError | docs/research/error-matrix.md#512-eventbridge-json-11 |
 | inferred | eventbridge.json | `com.amazonaws.eventbridge#CreateEventBus` |  | docs/research/eventbridge-buses.md#103-validation-and-error-texts: the texts refusing the name default, a name with /, and the 101st bus are unrecorded (EBB-02) |
 | inferred | eventbridge.json | `com.amazonaws.eventbridge#PathParameter` |  | docs/research/smithy-models.md#62-regex-dialect-33-of-319-patterns-fail-in-go: ^(?!\s*$).+$ is one or more non-line-terminator characters that are not all ECMA whitespace |

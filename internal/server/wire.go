@@ -22,6 +22,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/api/cloudwatchapi"
 	"github.com/sustinbebustin/understudy/internal/api/dynamodbapi"
 	"github.com/sustinbebustin/understudy/internal/api/dynamodbstreamsapi"
+	"github.com/sustinbebustin/understudy/internal/api/ecrapi"
 	"github.com/sustinbebustin/understudy/internal/api/eventbridgeapi"
 	"github.com/sustinbebustin/understudy/internal/api/iamapi"
 	"github.com/sustinbebustin/understudy/internal/api/kinesisapi"
@@ -66,6 +67,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/service/cloudwatch"
 	"github.com/sustinbebustin/understudy/internal/service/dynamodb"
 	"github.com/sustinbebustin/understudy/internal/service/dynamodb/ddblocal"
+	"github.com/sustinbebustin/understudy/internal/service/ecr"
 	"github.com/sustinbebustin/understudy/internal/service/events"
 	"github.com/sustinbebustin/understudy/internal/service/iam"
 	"github.com/sustinbebustin/understudy/internal/service/kinesis"
@@ -916,6 +918,9 @@ func wiredServices() []wiredService {
 		{apigatewayapi.Service(), func(d kernel.ServiceDeps, c *construction) serveradmin.Service {
 			c.apigateway = apigateway.New(d, apigateway.Options{FunctionPolicies: c.lambda, Regions: c.regions, Enforce: c.apigatewayEnforce})
 			return c.apigateway
+		}},
+		{ecrapi.Service(), func(d kernel.ServiceDeps, _ *construction) serveradmin.Service {
+			return ecr.New(d, ecr.Options{})
 		}},
 		{logsapi.Service(), func(d kernel.ServiceDeps, _ *construction) serveradmin.Service {
 			return logs.New(d, logs.Options{})

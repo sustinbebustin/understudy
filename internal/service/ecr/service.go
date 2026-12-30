@@ -73,7 +73,8 @@ const (
 		"It does not reflect the images Lambda can run, which are in the local Docker image store, " +
 		"and a call that names images in imageIds gets the empty list too, where AWS answers ImageNotFoundException"
 
-	noteRepositoryPolicy    = "the policy is never evaluated, under any iam.enforce mode: it neither grants nor denies access to the repository"
+	noteRepositoryPolicy = "the policy is never evaluated, under any iam.enforce mode: it neither grants nor denies access to the repository, " +
+		"so under enforce a call to another account's registry is denied even where the policy allows it"
 	noteSetRepositoryPolicy = noteRepositoryPolicy + "; force has no effect: a policy that would lock the caller out is accepted without it, where AWS refuses it"
 	noteLifecyclePolicy     = "no rule ever runs, since a repository never holds an image, so lastEvaluatedAt is never answered"
 	notePutLifecyclePolicy  = "no rule ever runs, since a repository never holds an image; " +
