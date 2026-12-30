@@ -155,7 +155,7 @@ understudy journal --service iam
 # 45     2026-12-30T00:29:32.322326840Z  api-call       000000000000/us-east-1 iam.CreateUser ok
 ```
 
-IAM is global, so a client of any other region sees the same user. Under `--sigv4 verify` the signature is checked against the scope the client sent. No other service accepts the name: `aws sqs list-queues --region aws-global` is refused like any unknown region, with a message naming the `regions` array of [the configuration file](../configuration.md#accounts-and-regions). S3 clients are not affected, since they sign `us-east-1` for `aws-global` at any endpoint.
+IAM is global, so a client of any other region sees the same user. Under `--sigv4 verify` the signature is checked against the scope the client sent. A request that signs the name for any other service is not accepted: `aws sqs list-queues --region aws-global` is refused like any unknown region, with a message naming the `regions` array of [the configuration file](../configuration.md#accounts-and-regions). S3 clients are not affected, since they sign `us-east-1` for `aws-global` at any endpoint. `understudy env --region aws-global` prints the variables with a note that says which requests are served.
 
 understudy accepts the scope for IAM and STS on its own judgement: what AWS answers a request that really carries it is not recorded, since no SDK sends one there ([differences](differences.md#signatures)).
 

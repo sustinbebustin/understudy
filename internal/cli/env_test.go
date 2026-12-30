@@ -159,7 +159,10 @@ func TestEnvFormats(t *testing.T) {
 
 // env refuses a --region no region could be, and notes one that is no AWS
 // region, which serve accepts only when its configuration file's regions
-// list names it.
+// list names it. The note for aws-global makes one exception: serve takes a
+// scope that names it from IAM and STS clients with no configuration, as a
+// leniency of its own (sigv4-checksums-endpoints.md 1.4), and from clients
+// of the other services only by the regions list.
 func TestEnvRegion(t *testing.T) {
 	bad := runCLI(t.Context(), closedEndpoint(t), nil, "env", "--region", "Mars_1")
 	if bad.code != admin.ExitUsage || !strings.Contains(bad.stderr, "malformed") {
@@ -169,6 +172,12 @@ func TestEnvRegion(t *testing.T) {
 	mars := runCLI(t.Context(), closedEndpoint(t), nil, "env", "--region", "mars")
 	if mars.code != admin.ExitOK || !strings.Contains(mars.stdout, "# region \"mars\" is not an AWS region name") || !strings.Contains(mars.stdout, note) {
 		t.Errorf("env --region mars = %d:\n%s%s", mars.code, mars.stdout, mars.stderr)
+	}
+	global := runCLI(t.Context(), closedEndpoint(t), nil, "env", "--region", "aws-global")
+	const served = `# region "aws-global" is not an AWS region name; understudy serves the requests IAM and STS clients sign for it in us-east-1, ` +
+		`and those of any other service only when serve's configuration file lists it, as in {"regions": ["aws-global"]}`
+	if global.code != admin.ExitOK || !strings.Contains(global.stdout, served+"\n") || strings.Contains(global.stdout, "accepts it only when") {
+		t.Errorf("env --region aws-global = %d:\n%s%s\nwant the note %s", global.code, global.stdout, global.stderr, served)
 	}
 	known := runCLI(t.Context(), closedEndpoint(t), nil, "env", "--region", "eu-west-1")
 	if strings.Contains(known.stdout, `"regions"`) {

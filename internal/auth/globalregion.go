@@ -8,14 +8,10 @@ import (
 	"github.com/sustinbebustin/understudy/internal/fidelity"
 )
 
-// globalRegion is aws-global, the pseudo-region of the aws partition's
-// global endpoints. It is no region of the table (aws.Regions).
-const globalRegion = "aws-global"
-
 // signsGlobalRegion reports whether service is a signing name whose
-// credential scope may name aws-global: the two global services whose SDK
-// clients are built with the pseudo-region (sigv4-checksums-endpoints.md
-// 1.4).
+// credential scope may name aws-global (aws.GlobalRegion): the two global
+// services whose SDK clients are built with the pseudo-region
+// (sigv4-checksums-endpoints.md 1.4).
 func signsGlobalRegion(service string) bool {
 	return service == "iam" || service == "sts"
 }
@@ -34,12 +30,15 @@ func signsGlobalRegion(service string) bool {
 // and its region as given against an endpoint override
 // (sigv4-checksums-endpoints.md 1.4), so no SDK sends this scope to AWS,
 // and what IAM and STS answer it is unrecorded (recording queue AUTH-09).
-// S3 was recorded refusing it (s3.md 3.2), so S3 and every other signing
-// name stay refused. Each of the two services reports the choice as a
-// fidelity switch (GlobalRegionSwitch).
+// S3 was recorded refusing it (s3.md 3.2), so S3's and every other signing
+// name stay refused. The signing name decides, not the service the request
+// reaches: a presigned REST request is S3's whatever its scope names
+// (ARCHITECTURE.md 4.1 rule 8), and one scoped to iam and aws-global is
+// served there as one scoped to iam and us-east-1 is. Each of the two
+// services reports the choice as a fidelity switch (GlobalRegionSwitch).
 func resolveScopeRegion(name, service string, regions aws.Regions) (region aws.Region, signedAs string, err error) {
 	region, err = regions.Parse(name)
-	if err != nil && name == globalRegion && signsGlobalRegion(service) {
+	if err != nil && name == aws.GlobalRegion && signsGlobalRegion(service) {
 		return aws.DefaultRegion(), name, nil
 	}
 	return region, "", err
@@ -60,11 +59,12 @@ func GlobalRegionSwitch(service string, ops []string) fidelity.Entry {
 		Record: "AUTH-09",
 		Ops:    slices.Clone(ops),
 		Settles: fidelity.NoScenario{
-			Reason: "unrecorded: what AWS answers a request whose credential scope names the region " + globalRegion +
+			Reason: "unrecorded: what AWS answers a request whose credential scope names the region " + aws.GlobalRegion +
 				" and the service " + service + " (AUTH-09); no SDK sends one to AWS, where a client built with the pseudo-region signs " + served +
 				" by the service's endpoint rules, and against an endpoint override it signs its region as given. understudy serves the request in " +
 				served + " as a leniency of its own, verifying the signature against the scope as sent, whatever AWS answers; " +
-				"S3, which AWS was recorded refusing with this scope (s3.md 3.2), and every other service still refuse it",
+				"a request whose scope names the region and any other service is still refused, " +
+				"one signed for S3 as AWS was recorded refusing it (s3.md 3.2)",
 		},
 	}.Entry()
 }

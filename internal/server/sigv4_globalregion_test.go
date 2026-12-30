@@ -179,6 +179,38 @@ func TestGlobalRegionScopeIsRefusedForOtherServices(t *testing.T) {
 	}
 }
 
+// TestGlobalRegionScopeFollowsTheSigningName: the leniency reads the scope's
+// signing name, not the service the request reaches. A presigned REST
+// request is S3's whatever its scope names (ARCHITECTURE.md 4.1 rule 8),
+// so one whose scope names iam and aws-global gets the answer S3 gives the
+// same request scoped to iam and us-east-1, and not S3's refusal of the
+// region. No SDK presigns an S3 request with either scope; the test states
+// how far the leniency reaches, not what AWS answers.
+func TestGlobalRegionScopeFollowsTheSigningName(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode server.SigV4Mode
+	}{{"parse", server.SigV4ParseOnly}, {"verify", server.SigV4Verify}} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, endpoint, _ := sigv4Server(t, server.Config{SigV4: tc.mode})
+			presigned := func(s auth.Signer) reply {
+				req := newRequest(t, http.MethodGet, endpoint+"/no-such-bucket/key", "")
+				auth.Presign(req, s, time.Minute, time.Now())
+				return fetch(t, req.URL.String(), nil)
+			}
+			regional, global := presigned(dummy.scoped("iam")), presigned(globalScoped(t, dummy, "iam"))
+			if global.status != regional.status || xmlElement(t, global.body, "Code") != xmlElement(t, regional.body, "Code") {
+				t.Errorf("a presigned S3 GET scoped to iam and aws-global = %d %s; want the answer to the us-east-1 scope, %d %s",
+					global.status, global.body, regional.status, regional.body)
+			}
+			if strings.Contains(global.body, "aws-global") {
+				t.Errorf("a presigned S3 GET scoped to iam and aws-global is refused for its region: %s", global.body)
+			}
+			wantAnswer(t, "a presigned S3 GET scoped to s3 and aws-global", presigned(globalScoped(t, dummy, "s3")), 400, "<Code>AuthorizationQueryParametersError</Code>")
+		})
+	}
+}
+
 // TestConfiguredGlobalRegionNameIsStillARegion: a configuration that lists
 // aws-global among its regions keeps it a region of its own for every
 // service, as before the leniency: the journal shows the name as signed.

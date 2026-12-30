@@ -13,6 +13,13 @@ type Region struct{ name string }
 // asserts none (ARCHITECTURE.md section 7).
 func DefaultRegion() Region { return Region{name: "us-east-1"} }
 
+// GlobalRegion is aws-global, the pseudo-region of the aws partition's
+// global endpoints. It is no region: no Regions table holds it unless a
+// configuration lists it among its extras. A credential scope that names it
+// is served in the default region when signed for IAM or STS, as a leniency
+// of understudy's own (sigv4-checksums-endpoints.md 1.4).
+const GlobalRegion = "aws-global"
+
 // String returns the region name.
 func (r Region) String() string { return r.name }
 

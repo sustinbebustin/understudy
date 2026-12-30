@@ -91,13 +91,19 @@ func (r *runner) envCommand(ctx context.Context, f envFlags) error {
 	}
 	// A name that is no AWS region is still valid once the regions list of
 	// serve's configuration file names it, which env cannot see; it is
-	// noted, not refused.
+	// noted, not refused. aws-global needs no list for IAM and STS clients,
+	// whose scope naming it serve takes as a leniency of its own
+	// (sigv4-checksums-endpoints.md 1.4).
 	var regionNote string
 	if _, err := aws.KnownRegions().Parse(f.region); err != nil {
 		if bad, ok := errors.AsType[*aws.RegionError](err); ok && bad.Malformed {
 			return &usageError{msg: "--region: " + err.Error()}
 		}
-		regionNote = fmt.Sprintf(`region %q is not an AWS region name; understudy accepts it only when serve's configuration file lists it, as in {"regions": [%q]}`, f.region, f.region)
+		accepted := "accepts it only when"
+		if f.region == aws.GlobalRegion {
+			accepted = "serves the requests IAM and STS clients sign for it in " + aws.DefaultRegion().String() + ", and those of any other service only when"
+		}
+		regionNote = fmt.Sprintf(`region %q is not an AWS region name; understudy %s serve's configuration file lists it, as in {"regions": [%q]}`, f.region, accepted, f.region)
 	}
 	// The access key id selects the account (ADR 0012): a 12-digit key id
 	// is that account, anything else the server's default account.
