@@ -334,7 +334,8 @@ func (s *Service) enabledStream(scope aws.Scope, table string) (feedTarget, bool
 // longer in the state, and once Local's stream was replaced, as by a
 // snapshot load or a reset: the stream then in the state can have t's label,
 // which a load restores and a table created again on a frozen clock mints
-// anew, but never t's Local label.
+// anew, but not t's Local label, which is the wall time at which Local made
+// its stream and the only thing that tells Local's own stream ARNs apart.
 func (st *State) fedLog(table string, t feedTarget) (*streamLog, bool) {
 	l, ok := st.latestStream(table)
 	if !ok || !l.Enabled || l.Label.Compare(t.label) != 0 || l.log.feed.label != t.feed.label {
@@ -370,9 +371,10 @@ func (s *Service) drain(ctx context.Context, c *kernel.Call, scope aws.Scope, ta
 	if t.feed.failed != nil {
 		stamp = *t.feed.failed
 	}
+	replaced := false
 	p, err := s.pull(ctx, c.Admitted(), scope, t.localARN, t.feed)
 	if err == nil {
-		err = s.appendPulled(c, scope, table, t, p, stamp)
+		replaced, err = s.appendPulled(c, scope, table, t, p, stamp)
 	}
 	if err != nil {
 		if !s.oweDrain(ctx, c, scope, table, t, stamp) {
@@ -382,7 +384,7 @@ func (s *Service) drain(ctx context.Context, c *kernel.Call, scope aws.Scope, ta
 			slog.String("stream", t.arn.String()), slog.String("error", unanswered(ctx, err).Error()))
 		return false
 	}
-	if t.feed.failed != nil {
+	if t.feed.failed != nil && !replaced {
 		c.Record(ctx, scope, journal.StateChange{Resource: t.arn, From: "DrainFailed", To: "Draining"})
 		if trimmedOwed(t.feed, p, s.localWall()) {
 			s.kernel.Log().LogAttrs(ctx, slog.LevelWarn, "DynamoDB Local trimmed its stream while a drain of it had been failing for 24 hours; any record Local made that long ago that understudy had not copied is gone and missing from the stream, and later records are unaffected",
@@ -415,9 +417,10 @@ func (s *Service) oweDrain(ctx context.Context, c *kernel.Call, scope aws.Scope,
 // (State.expire). A stream no longer enabled, or fed by another stream of
 // Local's than the one p was read from, as after a snapshot load or a reset,
 // takes nothing (fedLog): a load maps its restored stream to the tip of the
-// table's new Local stream, whose shard is not p's.
-func (s *Service) appendPulled(c *kernel.Call, scope aws.Scope, table string, t feedTarget, p pulled, stamp writeStamp) error {
-	_, werr := kernel.Write(c, s.cells, scope, func(state *State, now clock.Instant, tx *kernel.Tx) (struct{}, *awserr.Error) {
+// table's new Local stream, whose shard is not p's. It reports whether t was
+// so replaced.
+func (s *Service) appendPulled(c *kernel.Call, scope aws.Scope, table string, t feedTarget, p pulled, stamp writeStamp) (replaced bool, err error) {
+	replaced, werr := kernel.Write(c, s.cells, scope, func(state *State, now clock.Instant, tx *kernel.Tx) (bool, *awserr.Error) {
 		expired := state.expire(now)
 		log, ok := state.fedLog(table, t)
 		if !ok || len(p.records) == 0 {
@@ -427,7 +430,7 @@ func (s *Service) appendPulled(c *kernel.Call, scope aws.Scope, table string, t 
 			if !expired {
 				tx.Unchanged()
 			}
-			return struct{}{}, nil
+			return !ok, nil
 		}
 		// An enabled stream's shard is open (disableStream and
 		// tableDeleted close it as they disable it), so Append cannot
@@ -438,18 +441,18 @@ func (s *Service) appendPulled(c *kernel.Call, scope aws.Scope, table string, t 
 			v.EventID = s.kernel.IDs().StreamEventID()
 			v.TTL = stamp.ttl
 			if _, err := log.shard.Append(stamp.at, v); err != nil {
-				return struct{}{}, awserr.Internalf(err)
+				return false, awserr.Internalf(err)
 			}
 			log.feed.last = r.seq
 		}
 		log.feed.failed = nil
 		tx.Wake(shardlog.WaitKey(t.arn))
-		return struct{}{}, nil
+		return false, nil
 	})
 	if werr != nil {
-		return werr.AsError()
+		return false, werr.AsError()
 	}
-	return nil
+	return replaced, nil
 }
 
 // failDrain keeps stamp as the pending failed drain of t, table's enabled
@@ -494,7 +497,11 @@ const drainPage = 1000
 // stamped at (pullEach). A remembered shard that Local answers does not
 // exist is forgotten and asked for again: a --persist directory written by
 // 0.2.1 can name the shard of a stream that a snapshot load replaced, and
-// nothing else corrects it.
+// only another load corrects it otherwise. Such a directory can also hold
+// the replaced stream's last record number, when 0.2.1 copied a record from
+// it after the load. Local refuses that position as invalid, every drain
+// fails, and only another load mends it: a read from TRIM_HORIZON would
+// pass on the first load's own writes.
 func (s *Service) pull(ctx context.Context, at clock.Instant, scope aws.Scope, localARN string, feed localFeed) (pulled, error) {
 	var records []pulledRecord
 	shard, trimmed, err := s.pullEach(ctx, at, scope, localARN, feed, func(r *localPageRecord) error {

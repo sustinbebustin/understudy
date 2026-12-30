@@ -279,6 +279,33 @@ func TestLoadIgnoresADrainOfTheReplacedStream(t *testing.T) {
 	}
 }
 
+// A load drops a pending failed drain with the stream it was of. A retry of
+// it that read the replaced Local stream and ends after the load recovers
+// nothing: it journals no return to Draining for the restored stream, whose
+// ARN is the same, and logs no loss of its records, though the drain had
+// been failing for longer than Local keeps them (dynamodb-streams.md 8.4).
+func TestLoadIgnoresARetryOfTheReplacedStreamsDrain(t *testing.T) {
+	var logs bytes.Buffer
+	runStreams(t, dynamodb.Options{}, func(h *streamsHarness) {
+		arn, _ := latest(h.createStreamTable("Orders", "KEYS_ONLY"))
+		archive := saveService(h.T, h.svc)
+		h.ls.setFail(true)
+		h.put("Orders", "replaced")
+		h.ls.setFail(false)
+		h.ls.age()
+		release := h.holdDrain("next", nil)
+		archive.load(h.T, h.Kernel, h.svc)
+		release()
+		if got, want := h.stateChanges(arn), []string{"Draining->DrainFailed"}; !slices.Equal(got, want) {
+			h.Errorf("journaled changes %v, want only the replaced stream's failure %v", got, want)
+		}
+		h.wantLossWarnings(&logs, arn, 0)
+		if got, want := h.streamIDs(arn), []string{"next"}; !slices.Equal(got, want) {
+			h.Errorf("the stream holds %v, want %v", got, want)
+		}
+	}, warnings(&logs))
+}
+
 // A table created again after a reset can get its namesake's stream label,
 // which follows the emulator clock (dynamodb-streams.md 11.1 item 6). A
 // drain that read the deleted table's Local stream leaves the new table's
