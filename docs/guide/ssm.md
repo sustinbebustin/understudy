@@ -197,7 +197,7 @@ Each of these answers `NotImplemented` naming the feature, and changes nothing:
 - AWS public parameters, any name or path under `/aws/service/`, such as the latest Amazon Linux AMI id.
 - Secrets Manager references, names under `/aws/reference/secretsmanager/`. Read the secret from Secrets Manager instead.
 - Parameter policies (`--policies`: expiration and notification).
-- `--data-type aws:ec2:image`, since understudy has no EC2 to check the AMI.
+- `--data-type aws:ec2:image`, since understudy holds no AMI to check.
 - An Advanced-tier SecureString, including an `Intelligent-Tiering` one that resolves to Advanced. Advanced String and StringList parameters work.
 - An `--allowed-pattern` Go's RE2 cannot compile, such as one with a lookahead.
 - `describe-parameters`' deprecated `Filters` member; use `--parameter-filters`.

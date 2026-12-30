@@ -42,3 +42,9 @@ Generate `Serialize(smithy.Serializer)` and `Deserialize(smithy.Deserializer) er
 - Per-shape `slices.*CmpFunc` instantiations: 651 instantiations, 0.97 MiB (pattern `slices\.[A-Za-z]*CmpFunc\[`). Total-order comparators over distinct element types each stamp out their own sort and search bodies. Sharing one comparator shape per ordering (sort a slice of keys, not of structs) removes most of them.
 - `jsonx` `Variant` and `Union`: 1,116 generic instantiations, 0.43 MiB (pattern `jsonx\.\(?\*?(Variant|Union)\[`); 0.51 MiB counting their non-generic helpers. The earlier estimate of 0.13 MiB was low.
 - Binding all of a large service: removing `boundOperations` from `codegen/services/ssm.json` (13 bound operations of the service's full set), regenerating `ssmapi` and rebuilding grew the stripped binary from 44.48 to 44.98 MiB, +0.50 MiB. That is the cost of unpruned schema members for one large service; binding another service's operations costs the same order, in handler code on top.
+
+## Amendment 2026-12-30: a seventh protocol, and EC2's share of the budget
+
+- understudy serves seven wire protocols: the six of the context and `ec2Query`, for EC2. It is a dialect of the Query codec, not a codec of its own ([ADR 0021](0021-ec2query-protocol.md)).
+- EC2's model has 807 operations, more than any two other services together, of which 16 are bound. `codegen/services/ec2.json` lists them under `boundOperations`, so the amendment of 2026-11-02 applies: the other 791 cost a descriptor and two memberless schemas each.
+- Measured as in the amendment of 2026-11-11, the binary went from 46.2 to 47.7 MiB: 0.7 MiB for the pruned descriptors, 0.7 MiB for the service and the serde it makes reachable. The budget stays 48 MiB, so about 0.3 MiB is left, and the next service needs one of that amendment's levers first. EC2's listings already sort slices of pointers, which share one copy of the sort code.
