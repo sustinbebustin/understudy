@@ -1,11 +1,12 @@
 # S3: a bucket with a public access block, BucketOwnerEnforced ownership,
 # SSE-KMS default encryption with a bucket key, versioning, a lifecycle
-# configuration, a bucket policy and an event notification to SQS; and a
-# bucket with Object Lock, a GOVERNANCE default retention and an object with
-# GOVERNANCE retention and its legal hold OFF (s3-ssec-object-lock.md 11.6).
+# configuration, a bucket policy and an event notification to SQS; a bucket
+# with Object Lock, a GOVERNANCE default retention and an object with
+# GOVERNANCE retention and its legal hold OFF (s3-ssec-object-lock.md 11.6);
+# and a copy of an object whose key holds a space and a '+'.
 # The update step changes tags, lifecycle rules, the policy, the notification
-# filter, the default retention's days and the object's retain-until date,
-# moved later so no bypass is needed.
+# filter, the default retention's days, the object's retain-until date, moved
+# later so no bypass is needed, and the copy's content type.
 #
 # Object Lock uses GOVERNANCE only: destroy deletes with the bypass, which
 # COMPLIANCE would refuse. No object holds a legal hold and a retention at
@@ -207,6 +208,28 @@ resource "aws_s3_object" "locked" {
   force_destroy                 = true
 
   depends_on = [aws_s3_bucket_object_lock_configuration.locked]
+}
+
+# Copies from a key holding a space and a '+'. The provider sends the source
+# as url.QueryEscape writes it, "<bucket>%2Fin%2Fannual+report%2Bnotes.txt",
+# and S3 reads that '+' as the space (tf-remaining.md 8).
+resource "aws_s3_bucket" "copies" {
+  bucket        = "${var.name_prefix}-copies-${var.run_id}"
+  force_destroy = true
+}
+
+resource "aws_s3_object" "copy_source" {
+  bucket  = aws_s3_bucket.copies.id
+  key     = "in/annual report+notes.txt"
+  content = "copied"
+}
+
+resource "aws_s3_object_copy" "copied" {
+  bucket             = aws_s3_bucket.copies.id
+  key                = "out/annual report+notes.txt"
+  source             = "${aws_s3_object.copy_source.bucket}/${aws_s3_object.copy_source.key}"
+  metadata_directive = "REPLACE"
+  content_type       = local.updated ? "text/markdown" : "text/plain"
 }
 
 output "s3_bucket" {

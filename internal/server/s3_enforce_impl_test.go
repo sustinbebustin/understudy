@@ -3,6 +3,7 @@ package server_test
 import (
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -141,6 +142,47 @@ func TestEnforcePutObjectSuppliesTheSSEConditionKeys(t *testing.T) {
 
 	if got := enforcementAdvisories(t, c, "condition-key-unsupplied"); len(got) != 0 {
 		t.Errorf("condition-key-unsupplied advisories = %q, want none", got)
+	}
+}
+
+// A copy is authorized on the object it reads: x-amz-copy-source is
+// form-decoded once for both (wire-rest.md 3.3), so a '+' names the key with
+// a space, whether or not a key with a literal '+' exists beside it, and a
+// policy scoped to that other key does not admit the copy.
+func TestEnforceCopySourceNamesTheDecodedKey(t *testing.T) {
+	_, endpoint, u := enforced(t, server.IAMEnforceEnforce)
+	for _, target := range []string{"/src", "/dst", "/src/a%20b", "/src/a%2Bb"} {
+		if w := s3Call(t, dummy, http.MethodPut, endpoint+target, ""); w.status != http.StatusOK {
+			t.Fatalf("PUT %s = %d %s", target, w.status, w.body)
+		}
+	}
+	upload := s3Upload(t, dummy, endpoint+"/dst/parts?uploads", nil)
+	if upload.status != http.StatusOK {
+		t.Fatalf("CreateMultipartUpload = %d %s", upload.status, upload.body)
+	}
+	targets := map[string]string{
+		"CopyObject":     "/dst/copy",
+		"UploadPartCopy": "/dst/parts?partNumber=1&uploadId=" + url.QueryEscape(xmlElement(t, upload.body, "UploadId")),
+	}
+	readOf := func(key string) string {
+		return `{"Version":"2012-10-17","Statement":[` +
+			`{"Effect":"Allow","Action":"s3:GetObject","Resource":"arn:aws:s3:::src/` + key + `"},` +
+			`{"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::dst/*"}]}`
+	}
+	form := map[string]string{"x-amz-copy-source": "src%2Fa+b"}
+
+	putUserPolicy(t, endpoint, readOf("a b"))
+	for op, target := range targets {
+		if w := s3Put(t, u, endpoint+target, "", form); w.status != http.StatusOK {
+			t.Errorf("%s from src%%2Fa+b, allowed to read \"a b\" = %d %s, want 200", op, w.status, w.body)
+		}
+	}
+	putUserPolicy(t, endpoint, readOf("a+b"))
+	for op, target := range targets {
+		w := s3Put(t, u, endpoint+target, "", form)
+		if e := parseXMLError(t, w); w.status != http.StatusForbidden || e.S3Code != "AccessDenied" || !strings.Contains(e.S3Message, `s3:GetObject on resource: "arn:aws:s3:::src/a b"`) {
+			t.Errorf("%s from src%%2Fa+b, allowed to read \"a+b\" alone = %d %s, want 403 AccessDenied naming src/a b", op, w.status, w.body)
+		}
 	}
 }
 
