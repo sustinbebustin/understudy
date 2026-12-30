@@ -312,17 +312,14 @@ func deployRestHandler(t *testing.T, fnName string) string {
 	return aws.ToString(out.FunctionArn)
 }
 
-// An AWS_PROXY method on /items/{id} reaches a real function through the
-// path fallback, with the permission "${execution_arn}/*/*" for
-// apigateway.amazonaws.com (apigateway-rest.md 5.4); the function sees the
-// REST 1.0 event (5.1), with the X-Amzn-Trace-Id API Gateway adds in
-// headers and multiValueHeaders, and its proxy response is the client's
-// (5.2).
-func TestAPIGatewayRestInvokesLambda(t *testing.T) {
-	t.Parallel()
+// deployRestProxy deploys to stage live a REST API whose GET /items/{id} is
+// an AWS_PROXY method to a new function fnName running restHandler, with
+// the permission "${execution_arn}/*/*" for apigateway.amazonaws.com
+// (apigateway-rest.md 5.4), and returns the API's id.
+func deployRestProxy(t *testing.T, fnName string) string {
+	t.Helper()
 	ctx := t.Context()
 	client := apigateway.NewFromConfig(awsCfg)
-	fnName := name(t, "conf-apigw1")
 	fnARN := deployRestHandler(t, fnName)
 	created := createRestAPI(t, client, &apigateway.CreateRestApiInput{Name: aws.String(name(t, "conf-rest"))})
 	id := aws.ToString(created.Id)
@@ -341,7 +338,16 @@ func TestAPIGatewayRestInvokesLambda(t *testing.T) {
 	ok(t, err, "AddPermission for API Gateway")
 	_, err = client.CreateDeployment(ctx, &apigateway.CreateDeploymentInput{RestApiId: aws.String(id), StageName: aws.String("live")})
 	ok(t, err, "CreateDeployment")
+	return id
+}
 
+// An AWS_PROXY method on /items/{id} reaches a real function through the
+// path fallback; the function sees the REST 1.0 event (apigateway-rest.md
+// 5.1), with the X-Amzn-Trace-Id API Gateway adds in headers and
+// multiValueHeaders, and its proxy response is the client's (5.2).
+func TestAPIGatewayRestInvokesLambda(t *testing.T) {
+	t.Parallel()
+	id := deployRestProxy(t, name(t, "conf-apigw1"))
 	got := callRestAPI(t, http.MethodGet, id, "/live/items/42")
 	if got.status != http.StatusCreated || got.header.Get("X-Conformance") != "yes" || got.header.Get("X-Amzn-Requestid") == "" {
 		t.Fatalf("GET /live/items/42 = %d (x-conformance %q, x-amzn-RequestId %q): %s; want the function's 201",
@@ -354,4 +360,27 @@ func TestAPIGatewayRestInvokesLambda(t *testing.T) {
 		t.Errorf("the function saw %+v, want %+v", seen, want)
 	}
 	wantAddedTrace(t, got.body, "X-Amzn-Trace-Id", true)
+}
+
+// A request whose function Lambda throttles answers 500 {"message":
+// "Internal server error"}, not the 502 of a function that failed
+// (aws-doc services-apigateway-errors, apigateway-rest.md 5.3). Reserved
+// concurrency 0 refuses every invocation; without it the function answers.
+func TestAPIGatewayRestThrottledFunction(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	client := lambda.NewFromConfig(awsCfg)
+	fnName := name(t, "conf-apigw1-throttled")
+	id := deployRestProxy(t, fnName)
+	_, err := client.PutFunctionConcurrency(ctx, &lambda.PutFunctionConcurrencyInput{FunctionName: aws.String(fnName), ReservedConcurrentExecutions: aws.Int32(0)})
+	ok(t, err, "PutFunctionConcurrency 0")
+	got := callRestAPI(t, http.MethodGet, id, "/live/items/42")
+	if got.status != http.StatusInternalServerError || string(got.body) != `{"message": "Internal server error"}` {
+		t.Errorf(`GET /live/items/42 with reserved concurrency 0 = %d %s, want 500 {"message": "Internal server error"}`, got.status, got.body)
+	}
+	_, err = client.DeleteFunctionConcurrency(ctx, &lambda.DeleteFunctionConcurrencyInput{FunctionName: aws.String(fnName)})
+	ok(t, err, "DeleteFunctionConcurrency")
+	if got = callRestAPI(t, http.MethodGet, id, "/live/items/42"); got.status != http.StatusCreated {
+		t.Errorf("GET /live/items/42 without reserved concurrency = %d %s, want the function's 201", got.status, got.body)
+	}
 }
