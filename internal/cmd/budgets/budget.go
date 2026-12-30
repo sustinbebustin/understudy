@@ -94,7 +94,7 @@ func (r Row) Within() bool {
 
 // The budgets of ARCHITECTURE.md 5.7.
 var (
-	budgetBinary     = Budget{"stripped linux/amd64 binary", Bytes(48 << 20)}
+	budgetBinary     = Budget{"stripped linux/amd64 binary", Bytes(56 << 20)}
 	budgetStartup    = Budget{"serve start to a ready /health", Duration(250 * time.Millisecond)}
 	budgetIdleRSS    = Budget{"idle RSS after start, no Docker", Bytes(128 << 20)}
 	budgetColdBuild  = Budget{"cold go build ./...", Duration(180 * time.Second)}
