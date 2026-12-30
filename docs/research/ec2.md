@@ -4,45 +4,49 @@ Scope: the part of Amazon EC2 that Terraform calls on the way to a Lambda functi
 
 ## 1. Sources and evidence labels
 
-Nothing here was recorded against AWS, and no AWS documentation page or provider source file was fetched for this note: it was written offline, on 2026-12-30, from the sources below.
+Nothing here was recorded against AWS, and no AWS documentation page was fetched for this note. It was written on 2026-12-30 from the sources below, all on disk but the provider's source, which was fetched from GitHub.
 
 | Label | Meaning |
 |---|---|
 | model | the pinned Smithy model `third_party/api-models-aws/models/ec2/service/2016-11-15/ec2-2016-11-15.json`, its documentation text included |
 | cli | the worked examples AWS ships with the AWS CLI 2.43.7 (`awscli/examples/ec2/*.rst`). AWS-authored output, edited for publication: ids are placeholders and one example shows fields that contradict each other |
 | tf-observed | requests AWS provider 6.68.0 sent under Terraform 1.17.3 to understudy built on 2026-12-30, from the provider's debug log, applying, updating and destroying `conformance/terraform/ec2.tf` |
-| tf-triage | what the triage of issue #49 read in the provider's source at v6.75.0; not reread here |
-| tf-binary | error codes and function names in the strings of the provider 6.75.0 binary. A code there is one the provider matches on or passes through, which says AWS sends it and not when |
+| tf-source | the source of [terraform-provider-aws](https://github.com/hashicorp/terraform-provider-aws), read on 2026-12-30 at tag `v6.68.0`, the version `conformance/terraform` pins, and at `v6.75.0`, the version issue #49 reports. Paths are that repository's; a bare file name is in `internal/service/ec2/`. What is cited is the same at both tags unless the text says otherwise. The source says what the provider sends and tolerates; that AWS behaves to match is an inference from the provider working |
 | moto | moto 5.2.3's source. Another emulator: evidence of a spelling, not of AWS's behavior |
 | inferred | derived here; the reasoning is given |
 | UNVERIFIED | no source fixes the behavior; section 8 lists what understudy does and the case, `EC2-NN`, that would record AWS's answer |
 
 ## 2. What Terraform calls
 
-Each row is tf-observed unless it says otherwise.
+The operations are read from the provider (tf-source, files in the last column). `conformance/terraform/ec2.tf` causes each call but those marked "not run", though not with every filter (tf-observed). The `aws_availability_zones` row is tf-observed only.
 
-| Configuration | Operations |
-|---|---|
-| `data "aws_vpc"` | `DescribeVpcs` by `VpcId.1` or by filter; `DescribeVpcAttribute` for `enableDnsHostnames`, `enableDnsSupport` and `enableNetworkAddressUsageMetrics`; `DescribeRouteTables` with `association.main` `true` and `vpc-id` |
-| `data "aws_subnet"` | `DescribeSubnets` by `SubnetId.1` |
-| `data "aws_subnets"` | `DescribeSubnets` by filter; `tags` become `tag:<key>` filters |
-| `data "aws_security_group"` | `DescribeSecurityGroups` with `group-name` and `vpc-id` |
-| `data "aws_availability_zones"` | `DescribeAvailabilityZones` with `state` |
-| `aws_security_group` create | `CreateSecurityGroup` with tags, `DescribeSecurityGroups`, `RevokeSecurityGroupEgress` of the IPv4 default rule, then of the IPv6 one, then `AuthorizeSecurityGroupIngress` and `AuthorizeSecurityGroupEgress` for inline rules |
-| `aws_security_group` update | `RevokeSecurityGroupEgress` or `RevokeSecurityGroupIngress` of the rules that went, by permission, and the matching authorize of the new ones; `DeleteTags` for a tag that went and `CreateTags`, then `DescribeTags` with `resource-id` when a tag's new value is empty |
-| `aws_security_group` delete | `DescribeNetworkInterfaces` with `group-id`, `DeleteSecurityGroup`, `DescribeSecurityGroups` until `InvalidGroup.NotFound` |
-| `aws_vpc_security_group_*_rule` create | `AuthorizeSecurityGroupIngress` or `Egress` with one permission and a `security-group-rule` tag specification |
-| read | `DescribeSecurityGroupRules` by `SecurityGroupRuleId.1` |
-| update | `ModifySecurityGroupRules`, `CreateTags` |
-| delete | `RevokeSecurityGroupIngress` or `Egress` by `SecurityGroupRuleId.1` |
+| Configuration | Operations | Source |
+|---|---|---|
+| `data "aws_vpc"` | `DescribeVpcs` by `VpcId.1` and the filters `cidr`, `dhcp-options-id`, `isDefault` and `state`; `DescribeVpcAttribute` for `enableDnsHostnames`, `enableDnsSupport` and `enableNetworkAddressUsageMetrics`; `DescribeRouteTables` with `association.main` `true` and `vpc-id` | `vpc_data_source.go`, `find.go` |
+| `data "aws_subnet"` | `DescribeSubnets` by `SubnetId.1` and the filters `availabilityZone`, `availabilityZoneId`, `defaultForAz`, `state`, `vpc-id`, `cidrBlock` and `ipv6-cidr-block-association.ipv6-cidr-block` | `vpc_subnet_data_source.go` |
+| `data "aws_subnets"` | `DescribeSubnets` by filter | `vpc_subnets_data_source.go` |
+| `data "aws_security_group"` | `DescribeSecurityGroups` by `GroupId.1` and the filters `group-name` and `vpc-id` | `vpc_security_group_data_source.go` |
+| `data "aws_availability_zones"` | `DescribeAvailabilityZones` with `state` | |
+| `aws_security_group` create | `CreateSecurityGroup` with tags; `DescribeSecurityGroups` until it finds the group three times in a row; `RevokeSecurityGroupEgress` of the IPv4 default rule, then of the IPv6 one; then the rules of an update | `vpc_security_group.go`, `wait.go` |
+| read | `DescribeSecurityGroups` by `GroupId.1`, whose answer also gives the tags | `vpc_security_group.go`, `find.go` |
+| update | the tag calls below; `DescribeSecurityGroups`; then for ingress, and after it egress, `RevokeSecurityGroupIngress` or `Egress` of the rules that went, by permission, and the matching authorize of the new ones | `vpc_security_group.go` |
+| delete | `DescribeNetworkInterfaces` with `group-id`; `DeleteSecurityGroup`; `DescribeSecurityGroups` until the group is not found. With `revoke_rules_on_delete` (not run), before `DeleteSecurityGroup` also `DescribeSecurityGroups`, `DescribeSecurityGroupRules` with `group-id` and a revoke by `SecurityGroupRuleId.1` per rule | `vpc_security_group.go`, `vpc_network_interface.go` |
+| `aws_vpc_security_group_*_rule` create | `AuthorizeSecurityGroupIngress` or `Egress` with one permission and a `security-group-rule` tag specification | `vpc_security_group_ingress_rule.go`, `vpc_security_group_egress_rule.go` |
+| read | `DescribeSecurityGroupRules` by `SecurityGroupRuleId.1`, whose answer also gives the tags | the same, `find.go` |
+| update | the first two tag calls below; `ModifySecurityGroupRules` when anything but tags changed | the same |
+| delete | `RevokeSecurityGroupIngress` or `Egress` by `SecurityGroupRuleId.1` | the same |
+| tags of either resource, on update | `DeleteTags` with key and value for each tag that went or changed key, then `CreateTags` for the new and changed ones; for `aws_security_group` also `DescribeTags` with `resource-id` (finding 6) | `tags_gen.go`, `internal/provider/sdkv2/tags_interceptor.go`, `internal/provider/framework/tags_interceptor.go` |
+
+Every data source also turns its `tags` into `tag:<key>` filters and passes the filters of its `filter` blocks on by name.
 
 What follows from it:
 
 1. **`data "aws_vpc"` with `default = true` filters on `isDefault`**, not the documented `is-default` (model). Against AWS the data source works, so AWS takes both names (inferred); moto has both too. The camel-case spellings of the subnet filters are documented (section 6).
-2. **A new group must have the default IPv4 egress rule.** The provider revokes `-1` to `0.0.0.0/0`, sent with ports 0 to 0, and fails on any error. It then revokes `-1` to `::/0` and tolerates `InvalidPermission.NotFound` (tf-triage). So a revoke by permission of protocol `-1` matches whatever ports it carries.
-3. **`DescribeRouteTables` may fail.** The provider logs a warning and leaves `main_route_table_id` empty (tf-triage); tf-observed with understudy's 501, on every read of `data "aws_vpc"`. Route tables are out of scope, so understudy does not bind it.
-4. **Deleting a group ends on `InvalidGroup.NotFound`** and retries `DependencyViolation` (tf-triage).
-5. **`referenced_security_group_id` drifts when the provider does not know its account.** `ReferencedGroupInfo` carries the `UserId` of the group's owner, the caller's own account included (cli: `describe-security-group-rules`, `authorize-security-group-ingress`). The provider writes `<account>/<group>` unless that is its own account, which it does not know under `skip_credentials_validation` and `skip_requesting_account_id`. Every plan then shows a change. That is the provider's doing and would be so against AWS; a provider block without the two settings plans empty.
+2. **A new group must have the default IPv4 egress rule.** The provider revokes `-1` to `0.0.0.0/0`, sent with ports 0 to 0, and fails on any error. It then revokes `-1` to `::/0` and tolerates `InvalidPermission.NotFound`, and an `InvalidParameterValue` whose text has `remote-ipv6-range` (tf-source, `vpc_security_group.go`). So a revoke by permission of protocol `-1` matches the default rule with those ports, though the rule reports -1 to -1 (4.2).
+3. **`DescribeRouteTables` may fail.** The provider logs a warning and leaves `main_route_table_id` empty (tf-source, `vpc_data_source.go`), while a failed `DescribeVpcAttribute` is an error; tf-observed with understudy's 501, on every read of `data "aws_vpc"`. Route tables are out of scope, so understudy does not bind it.
+4. **Deleting a group ends on `InvalidGroup.NotFound`** or `InvalidSecurityGroupID.NotFound`, and retries `DependencyViolation` and `InvalidGroup.InUse` (tf-source, `vpc_security_group.go`, `find.go`). Before it, the provider lists the network interfaces that use the group and detaches the ones AWS services left behind; with none listed it calls nothing more. v6.75.0 sends `MaxResults` 1000 with that listing, v6.68.0 none.
+5. **`referenced_security_group_id` drifts when the provider does not know its account.** `ReferencedGroupInfo` carries the `UserId` of the group's owner, the caller's own account included (cli: `describe-security-group-rules`, `authorize-security-group-ingress`). The provider writes `<account>/<group>` unless that is its own account (tf-source, `flattenReferencedSecurityGroup` in `vpc_security_group_ingress_rule.go`), which it does not know under `skip_credentials_validation` and `skip_requesting_account_id`. Every plan then shows a change. That is the provider's doing and would be so against AWS; a provider block without the two settings plans empty.
+6. **`aws_security_group` calls `DescribeTags` after an update whose planned `tags_all` is not wholly known.** A tag with an empty value is enough to cause that, by the provider's own comment (tf-source, `internal/provider/sdkv2/tags_interceptor.go`). An error fails the apply; tf-observed with understudy's 501, before it bound the operation. The rule resources are on the provider's other framework, whose interceptor has no such step on update.
 
 understudy binds the seventeen operations of the table other than `DescribeRouteTables`; `codegen/services/ec2.json` lists them. One of the seventeen, `DescribeAvailabilityZones`, is outside the list the brief of issue #49 asks for: only `data "aws_availability_zones"` calls it, and nothing in scope does. It is bound because the issue itself suggested it, configurations that look up subnets often pick them by the zones it lists, and it needs no state: it answers the zones the default subnets are in (3.2).
 
@@ -74,7 +78,7 @@ An id is a prefix, `-`, and lower-case hexadecimal digits: `vpc-1a2b3c4d` and `s
 
 - A name is up to 255 characters of `a-z`, `A-Z`, `0-9`, space and `._-:/()#,@[]+=&;{}!$*`, does not start with `sg-`, and is unique within the VPC without regard to case. A description has the same length and characters (model, `CreateSecurityGroupRequest`).
 - `VpcId` is "Required for a nondefault VPC" (model): without one the group is in the default VPC.
-- A new group allows all outbound IPv4 traffic with one rule, `-1` to `0.0.0.0/0`, and no inbound traffic (tf-triage: the provider's revoke must succeed). The matching IPv6 rule exists only in a VPC with an IPv6 block (inferred from the provider tolerating its absence); no VPC here has one.
+- A new group allows all outbound IPv4 traffic with one rule, `-1` to `0.0.0.0/0`, and no inbound traffic (tf-source: the provider's revoke must succeed, finding 2). The matching IPv6 rule exists only in a VPC with an IPv6 block (inferred from the provider tolerating its absence); no VPC here has one.
 - `default` cannot be the name of a new group, since every VPC has one (inferred). The error is UNVERIFIED (EC2-01): understudy answers `InvalidParameterValue`, `Cannot use reserved security group name: default`. Another casing, such as `Default`, answers `InvalidGroup.Duplicate`, which follows from names being unique without regard to case; whether AWS treats it as the reserved name instead is part of the same case.
 
 ### 4.2 Rules
@@ -82,16 +86,16 @@ An id is a prefix, `-`, and lower-case hexadecimal digits: `vpc-1a2b3c4d` and `s
 - A permission names a protocol, a port range and any number of peers, and becomes one rule per peer, each with its own `sgr-` id (cli, `authorize-security-group-ingress` example 3).
 - `tcp`, `udp` and `icmp` need a port range; `icmpv6` may leave it out, for all types; any other number, and `-1`, covers all ports "regardless of any port range you specify" (model, `IpPermission`). A stored rule then reports ports -1 to -1 (cli). `all` is another spelling of `-1` (cli, example 8). Numbers 1, 6, 17 and 58 read back as names (inferred from the model's list of names).
 - `DescribeSecurityGroups` groups rules by protocol and ports, and leaves the ports out for `-1` (cli).
-- AWS clears a CIDR block's host bits: `100.68.0.18/18` is stored as `100.68.0.0/18`, and adding either form again is a duplicate (model, `IpRange`). The error is `InvalidPermission.Duplicate` (tf-binary). Two rules that differ only in description are duplicates (inferred).
+- AWS clears a CIDR block's host bits: `100.68.0.18/18` is stored as `100.68.0.0/18`, and adding either form again is a duplicate (model, `IpRange`). The error is `InvalidPermission.Duplicate` (tf-source, `errors.go`, which names the code and not the case). Two rules that differ only in description are duplicates (inferred).
 - A description has up to 255 characters of the same set as a name (model).
 - The group a permission names must be in the same VPC or a peered one (cli: "The source group must be in the same VPC or in a peer VPC"). understudy has no peering: a group it does not hold is `InvalidGroup.NotFound` (inferred), and a permission that names another account or a peering connection answers 501. For a group of another VPC of the account it answers `InvalidGroup.NotFound` too, which is UNVERIFIED (EC2-03).
 - Inbound calls also take a single rule in top-level members, `IpProtocol`, `FromPort`, `ToPort` and `CidrIp` (model). The outbound calls carry the same members as "Not supported. Use IP permissions instead." (model), so understudy refuses them there; the error is inferred.
-- Revoking takes rule ids or permissions, whose values must match exactly but for the description. For a permission the group does not have, the default VPC answers success and lists it in `UnknownIpPermissions`; any other VPC answers `InvalidPermission.NotFound` and revokes nothing (model, `RevokeSecurityGroupIngress`; the egress text states only the first half, and the provider relies on the second, finding 2). Ports sent with protocol `-1` are ignored: finding 2 shows it for a new group's egress rule, and that it holds for every such rule is UNVERIFIED (EC2-02).
+- Revoking takes rule ids or permissions, whose values must match exactly but for the description. For a permission the group does not have, the default VPC answers success and lists it in `UnknownIpPermissions`; any other VPC answers `InvalidPermission.NotFound` and revokes nothing (model, `RevokeSecurityGroupIngress`; the egress text states only the first half, and the provider relies on the second, finding 2). Ports sent with protocol `-1` are ignored: finding 2 shows ports 0 to 0 ignored for a new group's egress rule, and a comment in the provider says AWS "won't store any ports for the rule, but also won't error if the user specifies ports other than '0'" (tf-source, `expandIPPerms` in `vpc_security_group.go`), without saying whether that covers a revoke. That it holds for every such rule and any ports is UNVERIFIED (EC2-02).
 - `ModifySecurityGroupRules` replaces the rule and answers `Return` `true` (cli). A call without a description is taken to clear it (inferred).
 
 ### 4.3 Deleting
 
-- AWS refuses with `DependencyViolation` a group that an instance or network interface uses or that another group's rule references (model, `DeleteSecurityGroup`). understudy models no network interface and never answers it: this is a decision of issue #49, disclosed on the differences page. A rule that referenced the deleted group stays and still names it.
+- AWS refuses with `DependencyViolation` a group that an instance or network interface uses or that another group's rule references (model, `DeleteSecurityGroup`). The provider retries `InvalidGroup.InUse` alike (finding 4), so AWS has sent that code too (inferred). understudy models no network interface and never answers it: this is a decision of issue #49, disclosed on the differences page. A rule that referenced the deleted group stays and still names it.
 - A default group answers `CannotDelete` (inferred; the code is in no offline source).
 - The answer is `Return` `true` and the `GroupId` (cli).
 
@@ -109,7 +113,7 @@ The model declares no error shapes for EC2: every code below is added by `codege
 
 | Code | When | Source |
 |---|---|---|
-| `InvalidGroup.NotFound`, `InvalidPermission.NotFound`, `InvalidPermission.Duplicate`, `InvalidSecurityGroupRuleId.NotFound`, `InvalidVpcID.NotFound`, `InvalidSubnetID.NotFound`, `InvalidNetworkInterfaceID.NotFound` | the id or rule is unknown, or already there | tf-binary; `InvalidPermission.NotFound` also in the model |
+| `InvalidGroup.NotFound`, `InvalidPermission.NotFound`, `InvalidPermission.Duplicate`, `InvalidSecurityGroupRuleId.NotFound`, `InvalidVpcID.NotFound`, `InvalidSubnetID.NotFound`, `InvalidNetworkInterfaceID.NotFound` | the id or rule is unknown, or already there | tf-source, `errors.go`: codes the provider matches on or passes through; `InvalidPermission.NotFound` also in the model |
 | `InvalidGroup.Duplicate`, `InvalidGroupId.Malformed`, `InvalidID`, `InvalidParameterValue`, `InvalidParameterCombination`, `MissingParameter`, `TagLimitExceeded` | as named; `InvalidID` for a tag call on something that is no taggable id | moto |
 | `CannotDelete`, `InvalidNextToken` | a default group; a page token understudy did not issue | inferred |
 | `DryRunOperation` (412) | `DryRun` and the call is allowed | model for the code; the status is inferred from moto |
