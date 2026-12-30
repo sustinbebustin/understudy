@@ -46,7 +46,10 @@ func TestDynamoDBStreamsCoverageNotes(t *testing.T) {
 		"dynamodbstreams.GetRecords": "aws-differs: understudy: more than two concurrent readers of a shard are never throttled; inject LimitExceededException with a fault rule; " +
 			"ApproximateCreationDateTime is written as a plain epoch-seconds number, where AWS writes the exponent form (1.793723928E9); " +
 			"ExpiredIteratorException carries the __type namespace com.amazonaws.dynamodb.v20120810, where AWS's is com.amazonaws.dynamodb.streams.v20120810; " +
-			trim + " (dynamodb-streams.md 3.3, 5.5, 7.3)",
+			trim + "; " +
+			// Local's own 24-hour retention (dynamodb-streams.md 8.4).
+			"a record DynamoDB Local trimmed before understudy copied it, which takes 24 wall-clock hours in which no read of the table's changes from Local succeeds, is never returned, " +
+			"where AWS keeps every record readable for 24 hours (dynamodb-streams.md 3.3, 5.5, 7.3, 8.4)",
 	}
 	// The note covers both kinds of stream: the Kinesis kind in the
 	// first clause, the 501 list naming consumers and AT_TIMESTAMP on a

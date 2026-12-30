@@ -141,6 +141,10 @@ type localFeed struct {
 	// failed is the stamp of the first write whose drain failed while its
 	// records are still in Local; nil when the feed is caught up.
 	failed *writeStamp
+	// failedSince is the wall time at which failed was set, the clock Local
+	// trims its records on (dynamodb-streams.md 8.4); it means nothing
+	// while failed is nil.
+	failedSince time.Time
 }
 
 // localARN is the ARN of Local's stream of the table, as Local minted it:
