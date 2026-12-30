@@ -91,7 +91,7 @@ const (
 	defaultKeyDecrypt = "under iam.enforce, a SecureString on the default key alias/aws/ssm is decrypted as SSM itself, " +
 		"so an explicit identity-policy deny of kms:Decrypt on that key is not applied"
 
-	notePutParameter = reserved + "; parameter policies answer 501; DataType aws:ec2:image answers 501, since understudy has no EC2 to validate an AMI; " +
+	notePutParameter = reserved + "; parameter policies answer 501; DataType aws:ec2:image answers 501, since understudy holds no AMI to check; " +
 		"an Advanced-tier SecureString, including an Intelligent-Tiering one that resolves to Advanced, answers 501; " +
 		"AllowedPattern is compiled as Go RE2, where AWS's dialect is Java's: a pattern RE2 cannot compile, such as a lookahead or a possessive quantifier, " +
 		"answers 501, except an unbalanced bracket or parenthesis, a trailing backslash, a repetition without an argument or a reversed character range, " +

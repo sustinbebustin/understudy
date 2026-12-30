@@ -105,7 +105,7 @@ func TestDoubleBracesAreRefused(t *testing.T) {
 // aws-doc API_PutParameter; the integration type with a SecureString under
 // the provider's webhook path, [T] parameter_test.go:L1225-L1252); any other
 // value is SSM's ValidationException, and aws:ec2:image answers 501 since
-// understudy has no EC2 to validate an AMI.
+// understudy holds no AMI to check.
 func TestDataType(t *testing.T) {
 	run(t, func(h *harness) {
 		must(h, ssmapi.OpPutParameter, &ssmapi.PutParameterInput{Name: "/dt/text", Value: "v", Type: new(ssmapi.ParameterTypeString), DataType: new("text")})
