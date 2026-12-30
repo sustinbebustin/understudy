@@ -153,6 +153,7 @@ These differences hold under every mode, and each is stated in the operation's c
 - S3 Block Public Access and Secrets Manager's `BlockPublicPolicy` are stored and not applied, and KMS's key-policy lockout check is not run. Under `enforce` a public policy or ACL, or a key policy that locks out its caller, is stored where AWS refuses it. Each call AWS would check journals `check-not-run`: `PutBucketPolicy` while `BlockPublicPolicy` is true, `PutBucketAcl` granting `AllUsers` or `AuthenticatedUsers` while `BlockPublicAcls` is true, `PutResourcePolicy` with `BlockPublicPolicy` true, and a key policy sent to `CreateKey` or `PutKeyPolicy` without `BypassPolicyLockoutSafetyCheck`.
 - A principal a policy names is not checked for existence. AWS refuses a trust policy or a queue policy that names a role or user that does not exist; understudy stores it, so policies naming roles never created in understudy keep working (the `iam.policy.principal-existence` switch).
 - A function URL with `AuthType` `AWS_IAM` checks only the signature, never a policy. An `AuthType` `NONE` URL checks its resource policy under every mode.
+- An ECR repository policy is stored and returned, never evaluated: it neither grants nor denies. Identity policies apply to ECR calls as to any service's.
 - Groups, KMS grants and the IAM policy simulator are not implemented, and answer 501.
 
 ### Configuration checks
