@@ -31,9 +31,10 @@ const maxAnswerBytes = 64 << 20
 
 // requestBody is the body Local is sent. A client's original bytes go as
 // they came, so Local decodes exactly what the client sent (ADR 0014); an
-// empty body is {}, as Coral reads it. An internal caller's typed input,
-// and a client body in a Content-Encoding Local does not read, are encoded
-// through the awsJson codec in model order, the bytes boto3 sends.
+// empty body is {}, as Coral reads it. An internal caller's typed input, the
+// one client request understudy changes (forwardUpdate), and a client body
+// in a Content-Encoding Local does not read are encoded through the awsJson
+// codec in model order, the bytes boto3 sends.
 func requestBody(op *registry.Operation, in smithy.Serializable, w kernel.Wire) ([]byte, *awserr.Error) {
 	if fc, ok := w.(kernel.FromClient); ok && identityEncoded(fc.Request.Header) {
 		if len(bytes.TrimSpace(fc.Request.Body)) == 0 {

@@ -233,6 +233,9 @@ func (t *fakeTable) updateTable(body string) reply {
 		return reply{Status: http.StatusInternalServerError, Body: `{"__type":"com.amazonaws.dynamodb.v20120810#InternalFailure",` +
 			`"Message":"The request processing has failed because of an unknown error, exception or failure."}`}
 	}
+	if refused := t.updateIndexes(members["GlobalSecondaryIndexUpdates"]); refused != nil {
+		return *refused
+	}
 	if err := t.switchBilling(members["BillingMode"]); err != nil {
 		return localErr("com.amazon.coral.service#SerializationException", err.Error())
 	}
@@ -298,6 +301,58 @@ func (t *fakeTable) switchBilling(raw json.RawMessage) error {
 		}
 	}
 	t.desc["BillingModeSummary"] = summary
+	return nil
+}
+
+// updateIndexes sets the capacity an UpdateTable's
+// GlobalSecondaryIndexUpdates, raw, give existing indexes; nil changes
+// nothing. It returns Local's refusal, with nothing changed, or nil. An
+// index keeps its capacity while the table is on-demand, and Local refuses
+// an update that repeats it in either mode (dynamodb-local.md 6.2).
+func (t *fakeTable) updateIndexes(raw json.RawMessage) *reply {
+	if raw == nil {
+		return nil
+	}
+	var updates []struct {
+		Update *struct {
+			IndexName             string
+			ProvisionedThroughput *struct{ ReadCapacityUnits, WriteCapacityUnits int64 }
+		}
+	}
+	if err := json.Unmarshal(raw, &updates); err != nil {
+		return new(localErr("com.amazon.coral.service#SerializationException", err.Error()))
+	}
+	invalid := func(text string) *reply { return new(localErr("com.amazon.coral.validate#ValidationException", text)) }
+	indexes := map[string]map[string]any{}
+	if have, has := t.desc["GlobalSecondaryIndexes"].([]map[string]any); has {
+		for _, index := range have {
+			if name, named := index["IndexName"].(string); named {
+				indexes[name] = index
+			}
+		}
+	}
+	next := map[string]map[string]any{}
+	for _, u := range updates {
+		if u.Update == nil || u.Update.ProvisionedThroughput == nil {
+			continue
+		}
+		name := u.Update.IndexName
+		if next[name] != nil {
+			return invalid("Only one global secondary index update per index is allowed simultaneously.")
+		}
+		if indexes[name] == nil {
+			return invalid("Invalid global secondary index name")
+		}
+		next[name] = unchangedThroughput(u.Update.ProvisionedThroughput.ReadCapacityUnits, u.Update.ProvisionedThroughput.WriteCapacityUnits)
+	}
+	for name, capacity := range next {
+		if equalJSON(indexes[name]["ProvisionedThroughput"], capacity) {
+			return invalid("The requested throughput value equals the current value")
+		}
+	}
+	for name, capacity := range next {
+		indexes[name]["ProvisionedThroughput"] = capacity
+	}
 	return nil
 }
 

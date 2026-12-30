@@ -100,6 +100,10 @@ const (
 	createMaximums = "aws-differs: dynamodb-local: an OnDemandThroughput that names only one of MaxReadRequestUnits and MaxWriteRequestUnits is refused with ValidationException"
 	updateMaximums = "aws-differs: dynamodb-local: a change to an existing index's OnDemandThroughput is accepted and ignored; " +
 		"a table's that names only one of MaxReadRequestUnits and MaxWriteRequestUnits answers 500 InternalFailure"
+	// updateIndexCapacity is what Local does with an index whose capacity
+	// an UpdateTable has to name, or may not (dynamodb-local.md 6.2).
+	updateIndexCapacity = "aws-differs: dynamodb-local: a switch from PAY_PER_REQUEST to PROVISIONED that does not name an index gives it the capacity it had before, " +
+		"and answers 500 InternalFailure for an index that never had one, as does an index's ProvisionedThroughput on a table that stays PAY_PER_REQUEST"
 )
 
 // notes joins coverage notes into one Partial.
@@ -115,7 +119,7 @@ func (s *Service) bindTables(b dynamodbapi.Binder) {
 	updateTable := named(func(in *dynamodbapi.UpdateTableInput) string { return in.TableName })
 	// The stream enable and disable refusals carry AWS's texts
 	// (dynamodb-streams.md 5.1; DDBS-06).
-	b.UpdateTableRaw(s.updateTable, notes(updateMaximums), tables(updateTable))
+	b.UpdateTableRaw(s.updateTable, notes(updateMaximums, updateIndexCapacity), tables(updateTable))
 	b.ListTablesRaw(passthrough(s, noTables, plainAnswer[dynamodbapi.ListTablesInput]), registry.Full{})
 	b.DescribeLimitsRaw(passthrough(s, noTables, plainAnswer[dynamodbapi.DescribeLimitsInput]), registry.Full{})
 }
