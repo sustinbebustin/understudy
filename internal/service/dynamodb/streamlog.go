@@ -138,8 +138,9 @@ type localFeed struct {
 	// last is the SequenceNumber of the last Local record the feed
 	// appended; empty before the first.
 	last string
-	// failed is the stamp of the first write whose drain failed while its
-	// records are still in Local; nil when the feed is caught up.
+	// failed is the stamp of the first write whose drain failed, or is owed
+	// because Local never answered the write, while its records are still
+	// in Local; nil when the feed is caught up.
 	failed *writeStamp
 	// failedSince is the wall time at which failed was set, the clock Local
 	// trims its records on (dynamodb-streams.md 8.4); it means nothing
