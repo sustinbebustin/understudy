@@ -10,6 +10,7 @@ package api
 //go:generate go run ../cmd/gen -service cloudwatch
 //go:generate go run ../cmd/gen -service dynamodb
 //go:generate go run ../cmd/gen -service dynamodbstreams
+//go:generate go run ../cmd/gen -service ecr
 //go:generate go run ../cmd/gen -service eventbridge
 //go:generate go run ../cmd/gen -service iam
 //go:generate go run ../cmd/gen -service kinesis

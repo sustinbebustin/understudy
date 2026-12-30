@@ -2,9 +2,9 @@
 
 Checks that the Terraform AWS provider can manage the resources of every service under [Layout](#layout) against understudy as it would against AWS. For each service the suite runs:
 
-1. `apply` of the initial configuration, then, for `apigatewayv2` and `apigateway`, `check-create`: requests to its routes or methods through the path fallback;
+1. `apply` of the initial configuration, then, for `apigatewayv2` and `apigateway`, `check-create`: requests to its routes or methods through the path fallback, and for `ecr`, `check-create`: an invocation of the function whose `image_uri` is built from `repository_url`;
 2. `plan -detailed-exitcode`, which must report no changes (read fidelity);
-3. `apply` of an update that changes several attributes of every resource, then, for `apigatewayv2` and `apigateway`, `check-update`;
+3. `apply` of an update that changes several attributes of every resource, then, for `apigatewayv2`, `apigateway` and `ecr`, `check-update`;
 4. `plan -detailed-exitcode` again, which must report no changes;
 5. `destroy`;
 6. a check that the Terraform state is empty and that understudy holds nothing in the service's account. The only exceptions are the ones AWS also keeps after a delete: customer managed KMS keys in `PendingDeletion`, AWS managed keys, and a deleted table's stream, which AWS deletes 24 hours after its table (`dynamodb-streams.md` 5.4).
@@ -45,7 +45,7 @@ Requirements: Go, Terraform 1.16 or later, Docker (for Lambda), `uv` (for `scrip
 | Path | Contents |
 |---|---|
 | `provider.tf` | Provider and Terraform settings, and the variables every service shares. |
-| `<service>.tf` | One self-contained configuration per service: `sqs`, `sns`, `s3`, `dynamodb`, `kms`, `secretsmanager`, `iam`, `lambda`, `logs`, `events` (EventBridge), `cloudwatch` (metric alarms), `apigatewayv2` (API Gateway HTTP APIs), `dynamodbstreams` (a table's stream read by a Lambda event source mapping), `ssm` (Parameter Store), `sfn` (Step Functions), `kinesis` (a Kinesis data stream read by a Lambda event source mapping), `ses` (email identities), `apigateway` (API Gateway REST APIs) and `scheduler` (EventBridge Scheduler: a schedule group and a rate schedule sending to SQS). Resources from other services that a configuration needs, such as the queue an S3 notification targets, are declared in that file and marked as fixtures. |
+| `<service>.tf` | One self-contained configuration per service: `sqs`, `sns`, `s3`, `dynamodb`, `kms`, `secretsmanager`, `iam`, `lambda`, `logs`, `events` (EventBridge), `cloudwatch` (metric alarms), `apigatewayv2` (API Gateway HTTP APIs), `dynamodbstreams` (a table's stream read by a Lambda event source mapping), `ssm` (Parameter Store), `sfn` (Step Functions), `kinesis` (a Kinesis data stream read by a Lambda event source mapping), `ses` (email identities), `apigateway` (API Gateway REST APIs), `scheduler` (EventBridge Scheduler: a schedule group and a rate schedule sending to SQS) and `ecr` (repositories, both policies, the data source and an image function). Resources from other services that a configuration needs, such as the queue an S3 notification targets, are declared in that file and marked as fixtures. |
 | `.terraform.lock.hcl` | Pinned provider checksums, copied into every working directory (`init -lockfile=readonly`). |
 | `functions/go-worker` | The Go worker for `provided.al2023`, standard library only, its own module. |
 | `functions/python-handler` | The Python handler for `python3.13`. |
@@ -54,11 +54,13 @@ Requirements: Go, Terraform 1.16 or later, Docker (for Lambda), `uv` (for `scrip
 
 The `step` variable selects the scenario: `create` is the initial configuration and `update` the changed one. Each file's header says what the update changes.
 
-Resource names start with `tfc-<service>`. Each service signs with a 12-digit access key from which understudy derives a separate account (`100000000001` to `100000000019`, in the order of `all_services` in `run.sh`). So one service never sees another's resources, and the leftover check can ask understudy for exactly one account.
+Resource names start with `tfc-<service>`. Each service signs with a 12-digit access key from which understudy derives a separate account (`100000000001` to `100000000020`, in the order of `all_services` in `run.sh`). So one service never sees another's resources, and the leftover check can ask understudy for exactly one account.
 
 The provider is configured as the research documents for a custom endpoint (`tf-messaging.md` 1.2): the endpoint comes from `AWS_ENDPOINT_URL`, set by `scripts/sealed`, and the provider block sets `skip_credentials_validation`, `skip_requesting_account_id`, `skip_metadata_api_check` and `s3_use_path_style`. The endpoint is an IP literal, so S3 must use path style.
 
 With `skip_credentials_validation` the provider has no account id, so `aws_apigatewayv2_api.execution_arn` reads `arn:aws:execute-api:<region>::<api-id>` (`apigateway-http.md` 9.7). Dropping the flag gives the provider the account, and then every `aws_s3_bucket` fails on the S3 Control host `<account>.127.0.0.1`. So `apigatewayv2.tf` asserts the account-less `execution_arn` and builds its `aws_lambda_permission` source ARN from `data.aws_caller_identity`. It reads the API id from `api_endpoint`, since `invoke_url` always names `amazonaws.com`. `apigateway.tf` builds its source ARN the same way and reads the REST API id from the `aws_api_gateway_rest_api` resource; its stage's `invoke_url` names `amazonaws.com` too (`apigateway-rest.md` 9.2).
+
+understudy's ECR has no registry, so nothing is pushed for `ecr`: when the run includes it, `run.sh` builds an image holding only the Go worker and tags it in the local Docker image store as the URI `ecr.tf` builds from `repository_url`, then removes that image at the end.
 
 ## Results and evidence
 

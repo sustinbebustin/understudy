@@ -30,6 +30,7 @@ var readmeServices = map[string][]string{
 	"SSM (Parameter Store)":            {"ssm"},
 	"Step Functions":                   {"sfn"},
 	"SES (v1 and v2)":                  {"ses", "sesv2"},
+	"ECR (repositories, no registry)":  {"ecr"},
 }
 
 // serviceCounts is one row's Operations, Full, Stored only, Partial and

@@ -1,0 +1,30 @@
+{
+  "service": "com.amazonaws.ecr#AmazonEC2ContainerRegistry_V20150921",
+  "package": "ecrapi",
+  "model": "ecr",
+  "iamPrefix": "ecr",
+  "iamPrimary": [
+    {
+      "operation": "ListImageReferrers",
+      "action": "ecr:BatchGetImage",
+      "reason": "the model documents that the caller must have the ecr:BatchGetImage permission; the other actions apply to a pull-through cache"
+    }
+  ],
+  "boundOperations": [
+    "CreateRepository",
+    "DeleteLifecyclePolicy",
+    "DeleteRepository",
+    "DeleteRepositoryPolicy",
+    "DescribeImages",
+    "DescribeRepositories",
+    "GetLifecyclePolicy",
+    "GetRepositoryPolicy",
+    "ListTagsForResource",
+    "PutImageScanningConfiguration",
+    "PutImageTagMutability",
+    "PutLifecyclePolicy",
+    "SetRepositoryPolicy",
+    "TagResource",
+    "UntagResource"
+  ]
+}

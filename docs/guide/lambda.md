@@ -57,7 +57,7 @@ aws lambda create-function --function-name go-hello --runtime provided.al2023 --
 
 ## A container-image function
 
-ECR is not emulated: build or tag the image locally under the `ImageUri` you pass, and understudy finds it in the local Docker image store.
+understudy has no ECR registry to push to: build or tag the image locally under the `ImageUri` you pass, and understudy finds it in the local Docker image store. [ECR repositories](ecr-repositories.md) are emulated without their images, so an `image_uri` built from an `aws_ecr_repository`'s `repository_url` works the same way, and the URI need not name a repository that exists.
 
 ```dockerfile
 FROM public.ecr.aws/lambda/python:3.13

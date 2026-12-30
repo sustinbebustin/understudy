@@ -170,6 +170,7 @@ def test_queue_items_resolve_to_their_primary_service():
         "SSM-22": "ssm", "CWA-23": "cloudwatch", "KIN-01": "kinesis", "SES-28": "ses", "SFN-15": "sfn",
         "ASL-09": "sfn", "SCH-10": "scheduler", "DDBS-05": "dynamodb", "ESMS-02": "lambda", "LDL-01": "lambda",
         "EBB": "events", "SNSH": "sns", "PROTO-05": "dynamodb", "ERR": "sqs",
+        "ECR-01": "ecr",
     }
     assert {item: dp.primary_of(item) for item in cases} == cases
     for unknown in ("R19", "LDL-NN", "TC-01", "ESMS-src", "IAM", "KIN-"):
@@ -185,6 +186,7 @@ def test_hosts_name_the_queue_services():
         (curl("ssm.us-east-2.amazonaws.com"), "IAM-ENF", "ssm"),
         (curl("email.us-east-2.amazonaws.com", "/v2/email/outbound-emails"), "IAM-ENF", "ses"),
         (curl("states.us-east-2.amazonaws.com"), "IAM-ENF", "sfn"),
+        (curl("api.ecr.us-east-2.amazonaws.com"), "IAM-ENF", "ecr"),
         (curl("apigateway.us-east-2.amazonaws.com", "/restapis"), "IAM-ENF", "apigateway"),
         (curl("apigateway.us-east-2.amazonaws.com", "/v2/apis"), "IAM-ENF", "apigatewayv2"),
         (curl("a1b2c3d4e5.execute-api.us-east-2.amazonaws.com", "/prod/e"), "APIGW2-08", "apigatewayv2"),

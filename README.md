@@ -2,7 +2,7 @@
 
 A local AWS emulator for development machines and CI, built for testing event-driven systems.
 
-understudy is one Go binary, or a Docker image of about 11 MB compressed, that stands in for eighteen AWS services. Applications, the AWS SDKs, the AWS CLI and Terraform reach it through the standard `AWS_ENDPOINT_URL` override, with no code changes.
+understudy is one Go binary, or a Docker image of about 11 MB compressed, that stands in for nineteen AWS services. Applications, the AWS SDKs, the AWS CLI and Terraform reach it through the standard `AWS_ENDPOINT_URL` override, with no code changes.
 
 1. `understudy serve` starts the emulator on `127.0.0.1:4566`.
 2. `eval "$(understudy env)"` points every SDK, the AWS CLI and Terraform at it.
@@ -162,6 +162,7 @@ Counts are from [docs/coverage.md](docs/coverage.md), which lists every operatio
 | SSM (Parameter Store) | 152 | 0 | 0 | 13 | 139 |
 | Step Functions | 37 | 7 | 0 | 9 | 21 |
 | SES (v1 and v2) | 187 | 21 | 9 | 14 | 143 |
+| ECR (repositories, no registry) | 58 | 1 | 8 | 6 | 43 |
 
 The implemented operations are the ones an event-driven pipeline uses: API Gateway in front of Lambda, SNS fan-out to SQS, queues and DynamoDB or Kinesis streams feeding Lambda, Step Functions workflows, EventBridge rules and schedules, and the IAM, KMS, S3, secrets, parameters and logs around them. Each service has a page in the [guide](docs/guide/README.md).
 
@@ -200,7 +201,7 @@ To turn it off, set `"dynamodb": {"enabled": false}` in `understudy.json`; Dynam
 
 ## Choosing an emulator
 
-- **understudy** when your system lives in the eighteen services above and you want fast, deterministic, free tests of how they interact, including time, failures and permissions.
+- **understudy** when your system lives in the nineteen services above and you want fast, deterministic, free tests of how they interact, including time, failures and permissions.
 - **LocalStack** when you need services understudy does not emulate, such as ECS, RDS, Cognito, CloudFormation deploys, Step Functions Express workflows or API Gateway WebSocket APIs.
 - **moto** for Python unit tests that should not leave the process.
 - **Real AWS** for final validation. Emulators can pass where the cloud fails, and that applies to understudy too.

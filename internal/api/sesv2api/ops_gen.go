@@ -213,7 +213,7 @@ var descCreateImportJob = registry.Operation{
 	Input:       &schemaCreateImportJobInput,
 	Output:      &schemaCreateImportJobOutput,
 	Errors:      []awserr.Identity{IdentityBadRequestException(), IdentityLimitExceededException(), IdentityTooManyRequestsException()},
-	IAM:         []registry.IAMAction{{Prefix: "ses", Name: "CreateImportJob"}},
+	IAM:         []registry.IAMAction{{Prefix: "ses", Name: "CreateImportJob"}, {Prefix: "ses", Name: "GetEmailAddressInsights"}, {Prefix: "ses", Name: "GetSuppressedDestination"}},
 	HTTP:        &registry.HTTPBinding{Method: "POST", Path: []registry.Segment{registry.Literal{Value: "v2"}, registry.Literal{Value: "email"}, registry.Literal{Value: "import-jobs"}}},
 	SuccessCode: 200,
 }
@@ -846,7 +846,7 @@ var descListContacts = registry.Operation{
 	Input:       &schemaListContactsInput,
 	Output:      &schemaListContactsOutput,
 	Errors:      []awserr.Identity{IdentityBadRequestException(), IdentityNotFoundException(), IdentityTooManyRequestsException()},
-	IAM:         []registry.IAMAction{{Prefix: "ses", Name: "ListContacts"}},
+	IAM:         []registry.IAMAction{{Prefix: "ses", Name: "ListContacts"}, {Prefix: "ses", Name: "GetContact"}},
 	HTTP:        &registry.HTTPBinding{Method: "POST", Path: []registry.Segment{registry.Literal{Value: "v2"}, registry.Literal{Value: "email"}, registry.Literal{Value: "contact-lists"}, registry.Label{Name: "ContactListName"}, registry.Literal{Value: "contacts"}, registry.Literal{Value: "list"}}},
 	SuccessCode: 200,
 }
@@ -1439,7 +1439,7 @@ var descSendBulkEmail = registry.Operation{
 	Input:       &schemaSendBulkEmailInput,
 	Output:      &schemaSendBulkEmailOutput,
 	Errors:      []awserr.Identity{IdentityAccountSuspendedException(), IdentityBadRequestException(), IdentityLimitExceededException(), IdentityMailFromDomainNotVerifiedException(), IdentityMessageRejected(), IdentityNotFoundException(), IdentitySendingPausedException(), IdentityTooManyRequestsException()},
-	IAM:         []registry.IAMAction{{Prefix: "ses", Name: "SendBulkEmail"}},
+	IAM:         []registry.IAMAction{{Prefix: "ses", Name: "SendBulkEmail"}, {Prefix: "ses", Name: "SendBulkTemplatedEmail"}},
 	HTTP:        &registry.HTTPBinding{Method: "POST", Path: []registry.Segment{registry.Literal{Value: "v2"}, registry.Literal{Value: "email"}, registry.Literal{Value: "outbound-bulk-emails"}}},
 	SuccessCode: 200,
 }
@@ -1467,7 +1467,7 @@ var descSendEmail = registry.Operation{
 	Input:       &schemaSendEmailInput,
 	Output:      &schemaSendEmailOutput,
 	Errors:      []awserr.Identity{IdentityAccountSuspendedException(), IdentityBadRequestException(), IdentityLimitExceededException(), IdentityMailFromDomainNotVerifiedException(), IdentityMessageRejected(), IdentityNotFoundException(), IdentitySendingPausedException(), IdentityTooManyRequestsException()},
-	IAM:         []registry.IAMAction{{Prefix: "ses", Name: "SendEmail"}},
+	IAM:         []registry.IAMAction{{Prefix: "ses", Name: "SendEmail"}, {Prefix: "ses", Name: "SendRawEmail"}, {Prefix: "ses", Name: "SendTemplatedEmail"}},
 	HTTP:        &registry.HTTPBinding{Method: "POST", Path: []registry.Segment{registry.Literal{Value: "v2"}, registry.Literal{Value: "email"}, registry.Literal{Value: "outbound-emails"}}},
 	SuccessCode: 200,
 }

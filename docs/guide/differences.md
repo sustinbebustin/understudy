@@ -252,6 +252,18 @@ By design:
 - AWS managed policies come from the catalogue shipped in `third_party/aws-managed-policies`, taken from the AWS Managed Policy Reference Guide on the date its `SOURCE.json` records: a policy AWS published later answers `NoSuchEntity`. Each has only its default version, dated the policy's `UpdateDate`; dates have minute precision; `PolicyId` is derived from the ARN; every one shows `IsAttachable` `true` and attaches, service-linked role policies included, though the IAM model documents `PolicyNotAttachable` for those and AWS's answer is unrecorded; and `ListPolicies` listing both kinds orders them by name regardless of case, then by ARN.
 - `AssumeRole` refuses a role that does not trust the caller only under `--iam-enforce enforce`, where AWS always answers 403 `AccessDenied` (`sts/R15/06-assume-denied.json`). Under `off`, the default, such a role is assumed. Under `advise` it is assumed too, and the denial is journaled. Under `off` and `advise`, the account root may also assume a role, which AWS refuses. Its answer leaves out `PackedPolicySize`, `SessionTokenSize` and `SessionTokenUtilization`, which AWS sends even without a session policy, so an SDK reads them as unset (`sts/R15/06-assume-ok.json`).
 
+## ECR
+
+Real AWS has not been recorded for ECR. What follows, and the message texts most of all, comes from the model, the documentation and the Terraform provider ([the research note](../research/ecr.md) labels each claim). Compare error codes, not messages. The [ECR guide](ecr-repositories.md) shows the commands.
+
+- There is no registry: a repository never holds an image, and every operation a push or a pull uses answers 501.
+- `DescribeImages` answers an empty list for a repository that exists, also when `imageIds` names an image, where AWS answers `ImageNotFoundException`. It does not reflect the images Lambda can run.
+- `DeleteRepository` never answers `RepositoryNotEmptyException`, with or without `force`.
+- A repository policy is stored and never evaluated, under any `--iam-enforce` mode: a deny in it denies nothing. For the same reason, under `enforce` a call that names another account's registry through `registryId` is always denied, even when that repository's policy would allow it.
+- Lifecycle policies, scan on push and tag mutability are stored and have no effect. A lifecycle policy must be a JSON object with a `rules` list; its rules are not checked. `GetLifecyclePolicy` leaves out `lastEvaluatedAt`.
+- The encryption configuration is stored and returned. A KMS key is not looked up or used, and a `KMS` configuration with no key is returned without one, where AWS documents that it uses its managed key for ECR.
+- AWS's answers to these tag calls are not known. `TagResource` and `CreateRepository` accept a key beginning `aws:`, refuse an empty key with `InvalidTagParameterException`, and keep the last value of a key sent twice. `UntagResource` ignores a key the repository does not carry.
+
 ## SSM Parameter Store
 
 Real AWS was recorded for SSM on 2026-11-03 (`testdata/parity/ssm/`), and understudy answers as recorded except where an item below or the [coverage page](../coverage.md) says otherwise. The [SSM guide](ssm.md) shows each item below.

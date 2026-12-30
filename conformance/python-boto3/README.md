@@ -65,6 +65,7 @@ One file per service, so a fix can own one service.
 | `tests/test_cloudwatch.py` | alarm evaluation and `GetMetricStatistics` |
 | `tests/test_s3_lock.py` | S3 Object Lock and SSE-C |
 | `tests/test_ssm.py` | SSM Parameter Store |
+| `tests/test_ecr.py` | ECR: repositories, tags, settings and policies, the empty image list, and the 501 of a pull and a login |
 | `tests/test_sfn.py` | Step Functions, Standard workflows: create, validate, run on the emulator clock, history, stop, update, delete, and the refusals |
 | `tests/test_ses.py` | SES v1: identities, `SendEmail`, `SendRawEmail`, templates, `SendTemplatedEmail` and the quota |
 | `tests/test_ses_localstack_refusals.py` | the SES operations understudy leaves unbound, each answering 501 `NotImplemented` |

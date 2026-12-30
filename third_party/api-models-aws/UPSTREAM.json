@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/aws/api-models-aws",
   "commit": "1cfdfb4bb9ea858e65623e66d73af04bec353201",
-  "retrieved": "2026-10-26",
+  "retrieved": "2026-12-29",
   "license": "Apache-2.0",
   "legal": [
     {
@@ -59,6 +59,13 @@
       "bytes": 99367,
       "gitBlobSha1": "4dcc7ddb5006c62323f88bab332e085135c177e1",
       "sha256": "3633993d4ef8b4cf785f7efb3c2e5636ad3fdf91a1911ea6112e83729b2c8921"
+    },
+    {
+      "dir": "ecr",
+      "path": "models/ecr/service/2015-09-21/ecr-2015-09-21.json",
+      "bytes": 455043,
+      "gitBlobSha1": "c6206dad99c32c4f683dddf06640ebeb430d5532",
+      "sha256": "8fc7a50db3d1b84f5741a681e5a3716fc748eb231ce9a0828c180979bcaa50a5"
     },
     {
       "dir": "eventbridge",

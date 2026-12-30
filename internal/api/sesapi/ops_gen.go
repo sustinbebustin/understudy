@@ -641,7 +641,7 @@ var descSendEmail = registry.Operation{
 	Input:       &schemaSendEmailInput,
 	Output:      &schemaSendEmailOutput,
 	Errors:      []awserr.Identity{IdentityAccountSendingPausedException(), IdentityConfigurationSetDoesNotExistException(), IdentityConfigurationSetSendingPausedException(), IdentityMailFromDomainNotVerifiedException(), IdentityMessageRejected(), IdentityInvalidParameterValue()},
-	IAM:         []registry.IAMAction{{Prefix: "ses", Name: "SendEmail"}},
+	IAM:         []registry.IAMAction{{Prefix: "ses", Name: "SendEmail"}, {Prefix: "ses", Name: "SendRawEmail"}, {Prefix: "ses", Name: "SendTemplatedEmail"}},
 	SuccessCode: 200,
 }
 

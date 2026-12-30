@@ -34,8 +34,8 @@ func (e *PullError) Error() string {
 func (e *PullError) Unwrap() error { return e.Err }
 
 // ECRImageError reports an Amazon ECR image that is not present locally
-// for the function's architecture: understudy does not emulate ECR and
-// never pulls from AWS.
+// for the function's architecture: understudy's ECR is a control plane with
+// no registry behind it, and understudy never pulls from AWS.
 type ECRImageError struct {
 	Ref string
 	// LocalArchitecture is the OCI architecture of the image present
@@ -45,10 +45,10 @@ type ECRImageError struct {
 
 func (e *ECRImageError) Error() string {
 	if e.LocalArchitecture != "" {
-		return fmt.Sprintf("image %s is present locally only for %s, not the function's architecture, and ECR is not emulated; build the image for the function's architecture and tag it as %s, or change the function's Architectures",
+		return fmt.Sprintf("image %s is present locally only for %s, not the function's architecture, and understudy has no ECR registry to pull another from; build the image for the function's architecture and tag it as %s, or change the function's Architectures",
 			e.Ref, e.LocalArchitecture, e.Ref)
 	}
-	return fmt.Sprintf("image %s is not present locally and ECR is not emulated; build or tag your local image as %s", e.Ref, e.Ref)
+	return fmt.Sprintf("image %s is not present locally, and understudy has no ECR registry to pull it from; build or tag your local image as %s", e.Ref, e.Ref)
 }
 
 // ImageArchitectureError reports an image built locally, with no registry

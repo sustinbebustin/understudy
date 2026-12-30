@@ -1,6 +1,6 @@
 {
   "source": "https://servicereference.us-east-1.amazonaws.com/",
-  "retrieved": "2026-10-26",
+  "retrieved": "2026-12-29",
   "services": [
     {
       "prefix": "apigateway",
@@ -2092,8 +2092,8 @@
       "prefix": "cloudwatch",
       "url": "https://servicereference.us-east-1.amazonaws.com/v1/cloudwatch/cloudwatch.json",
       "version": "v1.5",
-      "modified": 1792604702,
-      "sha256": "c104f1c018ad56586a6c4d90c1969ac237665899cfaba33a7245953b811be701",
+      "modified": 1798257714,
+      "sha256": "e437080e194ad1ed07e6f64fe58830b4251fdd41457936cd2c9fb7ac91a70761",
       "operations": [
         {
           "name": "AssociateDatasetKmsKey",
@@ -2101,6 +2101,24 @@
             "cloudwatch"
           ],
           "authorized": []
+        },
+        {
+          "name": "BatchGetOmniSloReport",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:BatchGetOmniSloReport"
+          ]
+        },
+        {
+          "name": "CompleteExperimentRun",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:CompleteExperimentRun"
+          ]
         },
         {
           "name": "CreateAccessGrant",
@@ -2127,9 +2145,7 @@
           "sdk": [
             "cloudwatchomni"
           ],
-          "authorized": [
-            "cloudwatch:CreateAlert"
-          ]
+          "authorized": []
         },
         {
           "name": "CreateDomain",
@@ -2163,6 +2179,17 @@
           ]
         },
         {
+          "name": "CreateExperiment",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:CreateExperiment",
+            "iam:PassRole",
+            "cloudwatch:TagResource"
+          ]
+        },
+        {
           "name": "CreateIntegration",
           "sdk": [
             "cloudwatchomni"
@@ -2170,6 +2197,18 @@
           "authorized": [
             "cloudwatch:CreateIntegration",
             "iam:PassRole",
+            "cloudwatch:PutRecords",
+            "cloudwatch:TagResource"
+          ]
+        },
+        {
+          "name": "CreateLookup",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:CreateLookup",
+            "cloudwatch:GetTelemetryQueryResults",
             "cloudwatch:TagResource"
           ]
         },
@@ -2184,12 +2223,31 @@
           ]
         },
         {
+          "name": "CreateOmniSlo",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:CreateOmniSlo",
+            "cloudwatch:TagResource"
+          ]
+        },
+        {
           "name": "CreateOneTimeDeepLinkCode",
           "sdk": [
             "cloudwatchomni"
           ],
           "authorized": [
             "cloudwatch:CreateOneTimeDeepLinkCode"
+          ]
+        },
+        {
+          "name": "CreateProvisioningRolesForOrganization",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:CreateProvisioningRolesForOrganization"
           ]
         },
         {
@@ -2313,6 +2371,24 @@
           ]
         },
         {
+          "name": "DeleteExperiment",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:DeleteExperiment"
+          ]
+        },
+        {
+          "name": "DeleteExperimentRun",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:DeleteExperimentRun"
+          ]
+        },
+        {
           "name": "DeleteInsightRules",
           "sdk": [
             "cloudwatch"
@@ -2331,6 +2407,24 @@
           ]
         },
         {
+          "name": "DeleteLookup",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:DeleteLookup"
+          ]
+        },
+        {
+          "name": "DeleteMetricDataQueryDefinition",
+          "sdk": [
+            "cloudwatch"
+          ],
+          "authorized": [
+            "cloudwatch:DeleteMetricDataQueryDefinition"
+          ]
+        },
+        {
           "name": "DeleteMetricStream",
           "sdk": [
             "cloudwatch"
@@ -2346,6 +2440,15 @@
           ],
           "authorized": [
             "cloudwatch:DeleteOmniDashboard"
+          ]
+        },
+        {
+          "name": "DeleteOmniSlo",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:DeleteOmniSlo"
           ]
         },
         {
@@ -2561,6 +2664,24 @@
           ]
         },
         {
+          "name": "GetExperiment",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:GetExperiment"
+          ]
+        },
+        {
+          "name": "GetExperimentRun",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:GetExperimentRun"
+          ]
+        },
+        {
           "name": "GetInsightRuleReport",
           "sdk": [
             "cloudwatch"
@@ -2588,12 +2709,39 @@
           ]
         },
         {
+          "name": "GetLookup",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:GetLookup"
+          ]
+        },
+        {
+          "name": "GetLookupData",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:GetLookup"
+          ]
+        },
+        {
           "name": "GetMetricData",
           "sdk": [
             "cloudwatch"
           ],
           "authorized": [
             "cloudwatch:GetMetricData"
+          ]
+        },
+        {
+          "name": "GetMetricDataQueryDefinition",
+          "sdk": [
+            "cloudwatch"
+          ],
+          "authorized": [
+            "cloudwatch:GetMetricDataQueryDefinition"
           ]
         },
         {
@@ -2642,6 +2790,15 @@
           ]
         },
         {
+          "name": "GetOmniSlo",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:GetOmniSlo"
+          ]
+        },
+        {
           "name": "GetResourceMetricsConfiguration",
           "sdk": [
             "cloudwatch"
@@ -2666,6 +2823,15 @@
           ],
           "authorized": [
             "cloudwatch:GetSpaceCredentialsForOrganization"
+          ]
+        },
+        {
+          "name": "GetSpaceDataAccess",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:GetSpaceDataAccess"
           ]
         },
         {
@@ -2723,6 +2889,15 @@
           ]
         },
         {
+          "name": "ListAnomalies",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:ListAnomalies"
+          ]
+        },
+        {
           "name": "ListDashboards",
           "sdk": [
             "cloudwatch"
@@ -2750,6 +2925,24 @@
           ]
         },
         {
+          "name": "ListExperimentRuns",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:ListExperimentRuns"
+          ]
+        },
+        {
+          "name": "ListExperiments",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:ListExperiments"
+          ]
+        },
+        {
           "name": "ListIntegrations",
           "sdk": [
             "cloudwatchomni"
@@ -2759,12 +2952,30 @@
           ]
         },
         {
+          "name": "ListLookups",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:ListLookups"
+          ]
+        },
+        {
           "name": "ListManagedInsightRules",
           "sdk": [
             "cloudwatch"
           ],
           "authorized": [
             "cloudwatch:ListManagedInsightRules"
+          ]
+        },
+        {
+          "name": "ListMetricDataQueryDefinitions",
+          "sdk": [
+            "cloudwatch"
+          ],
+          "authorized": [
+            "cloudwatch:ListMetricDataQueryDefinitions"
           ]
         },
         {
@@ -2786,12 +2997,30 @@
           ]
         },
         {
+          "name": "ListObservations",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:ListObservations"
+          ]
+        },
+        {
           "name": "ListOmniDashboards",
           "sdk": [
             "cloudwatchomni"
           ],
           "authorized": [
             "cloudwatch:ListOmniDashboards"
+          ]
+        },
+        {
+          "name": "ListOmniSlos",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:ListOmniSlos"
           ]
         },
         {
@@ -2829,8 +3058,7 @@
           ],
           "authorized": [
             "cloudwatch:GetRecords",
-            "cloudwatch:ListMetrics",
-            "cloudwatch:ListTelemetryFields"
+            "cloudwatch:ListMetrics"
           ]
         },
         {
@@ -2876,6 +3104,7 @@
             "cloudwatch"
           ],
           "authorized": [
+            "cloudwatch:ListTagsForResource",
             "cloudwatch:PutCompositeAlarm",
             "cloudwatch:TagResource"
           ]
@@ -2888,6 +3117,15 @@
           "authorized": [
             "cloudwatch:PutDashboard",
             "cloudwatch:TagResource"
+          ]
+        },
+        {
+          "name": "PutExperimentRunResults",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:PutExperimentRunResults"
           ]
         },
         {
@@ -2936,6 +3174,7 @@
             "cloudwatch"
           ],
           "authorized": [
+            "cloudwatch:ListTagsForResource",
             "cloudwatch:PutMetricAlarm",
             "cloudwatch:TagResource"
           ]
@@ -2947,6 +3186,16 @@
           ],
           "authorized": [
             "cloudwatch:PutMetricData"
+          ]
+        },
+        {
+          "name": "PutMetricDataQueryDefinition",
+          "sdk": [
+            "cloudwatch"
+          ],
+          "authorized": [
+            "cloudwatch:PutMetricDataQueryDefinition",
+            "cloudwatch:TagResource"
           ]
         },
         {
@@ -2976,6 +3225,15 @@
           ],
           "authorized": [
             "cloudwatch:SetAlarmState"
+          ]
+        },
+        {
+          "name": "StartExperimentRun",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:StartExperimentRun"
           ]
         },
         {
@@ -3017,6 +3275,15 @@
           ]
         },
         {
+          "name": "StopExperimentRun",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:StopExperimentRun"
+          ]
+        },
+        {
           "name": "StopMetricStreams",
           "sdk": [
             "cloudwatch"
@@ -3050,6 +3317,15 @@
           ],
           "authorized": [
             "cloudwatch:StopTelemetryQuerySession"
+          ]
+        },
+        {
+          "name": "SubmitFeedback",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:SubmitFeedback"
           ]
         },
         {
@@ -3109,6 +3385,16 @@
           ]
         },
         {
+          "name": "UpdateExperiment",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "iam:PassRole",
+            "cloudwatch:UpdateExperiment"
+          ]
+        },
+        {
           "name": "UpdateIntegration",
           "sdk": [
             "cloudwatchomni"
@@ -3116,6 +3402,16 @@
           "authorized": [
             "iam:PassRole",
             "cloudwatch:UpdateIntegration"
+          ]
+        },
+        {
+          "name": "UpdateLookup",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:GetTelemetryQueryResults",
+            "cloudwatch:UpdateLookup"
           ]
         },
         {
@@ -3134,6 +3430,15 @@
           ],
           "authorized": [
             "cloudwatch:UpdateOmniDashboard"
+          ]
+        },
+        {
+          "name": "UpdateOmniSlo",
+          "sdk": [
+            "cloudwatchomni"
+          ],
+          "authorized": [
+            "cloudwatch:UpdateOmniSlo"
           ]
         },
         {
@@ -3174,6 +3479,13 @@
           "isWrite": true
         },
         {
+          "name": "BatchGetOmniSloReport",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
           "name": "BatchGetServiceLevelIndicatorReport",
           "isList": false,
           "isPermissionManagement": false,
@@ -3189,6 +3501,13 @@
         },
         {
           "name": "CallWithBearerToken",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CompleteExperimentRun",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -3237,7 +3556,7 @@
           "isWrite": true
         },
         {
-          "name": "CreateIngestionEndpoint",
+          "name": "CreateExperiment",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -3251,7 +3570,28 @@
           "isWrite": true
         },
         {
+          "name": "CreateLookup",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CreateOmniAgentAsset",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "CreateOmniDashboard",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CreateOmniSlo",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -3266,6 +3606,13 @@
         },
         {
           "name": "CreateOneTimeDeepLinkCode",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CreateProvisioningRolesForOrganization",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -3370,7 +3717,14 @@
           "isWrite": true
         },
         {
-          "name": "DeleteIngestionEndpoint",
+          "name": "DeleteExperiment",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteExperimentRun",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -3391,6 +3745,20 @@
           "isWrite": true
         },
         {
+          "name": "DeleteLookup",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteMetricDataQueryDefinition",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "DeleteMetricStream",
           "isList": false,
           "isPermissionManagement": false,
@@ -3398,7 +3766,21 @@
           "isWrite": true
         },
         {
+          "name": "DeleteOmniAgentAsset",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "DeleteOmniDashboard",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteOmniSlo",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -3476,6 +3858,13 @@
         },
         {
           "name": "DescribeInsightRules",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "DetectGroupOutliers",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -3608,7 +3997,14 @@
           "isWrite": false
         },
         {
-          "name": "GetIngestionEndpoint",
+          "name": "GetExperiment",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetExperimentRun",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -3636,7 +4032,21 @@
           "isWrite": false
         },
         {
+          "name": "GetLookup",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
           "name": "GetMetricData",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetMetricDataQueryDefinition",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -3664,6 +4074,13 @@
           "isWrite": false
         },
         {
+          "name": "GetMonitoringAssessment",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
           "name": "GetOTelEnrichment",
           "isList": false,
           "isPermissionManagement": false,
@@ -3671,7 +4088,21 @@
           "isWrite": false
         },
         {
+          "name": "GetOmniAgentAsset",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
           "name": "GetOmniDashboard",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetOmniSlo",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -3686,6 +4117,13 @@
         },
         {
           "name": "GetPreferences",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetProfileRecords",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -3742,6 +4180,13 @@
         },
         {
           "name": "GetSpaceCredentialsForOrganization",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetSpaceDataAccess",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -3825,6 +4270,13 @@
           "isWrite": false
         },
         {
+          "name": "ListAnomalies",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
           "name": "ListDashboards",
           "isList": true,
           "isPermissionManagement": false,
@@ -3853,7 +4305,21 @@
           "isWrite": false
         },
         {
-          "name": "ListIngestionEndpoints",
+          "name": "ListExperimentRuns",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListExperiments",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListIntegrationTargets",
           "isList": true,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -3867,8 +4333,22 @@
           "isWrite": false
         },
         {
+          "name": "ListLookups",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
           "name": "ListManagedInsightRules",
           "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListMetricDataQueryDefinitions",
+          "isList": true,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
           "isWrite": false
@@ -3888,7 +4368,42 @@
           "isWrite": false
         },
         {
+          "name": "ListMonitoringAssessmentResults",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListMonitoringAssessments",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListObservations",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListOmniAgentAssets",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
           "name": "ListOmniDashboards",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListOmniSlos",
           "isList": true,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -3993,6 +4508,13 @@
           "isWrite": true
         },
         {
+          "name": "PutExperimentRunResults",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "PutInsightRule",
           "isList": false,
           "isPermissionManagement": false,
@@ -4035,6 +4557,13 @@
           "isWrite": true
         },
         {
+          "name": "PutMetricDataQueryDefinition",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "PutMetricStream",
           "isList": false,
           "isPermissionManagement": false,
@@ -4043,6 +4572,13 @@
         },
         {
           "name": "PutPipelineRule",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutProfileRecords",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -4077,11 +4613,25 @@
           "isWrite": true
         },
         {
+          "name": "StartExperimentRun",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "StartMetricStreams",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
           "isWrite": true
+        },
+        {
+          "name": "StartMonitoringAssessment",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
         },
         {
           "name": "StartOTelEnrichment",
@@ -4106,6 +4656,13 @@
         },
         {
           "name": "StartTelemetryQuerySession",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "StopExperimentRun",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -4196,7 +4753,7 @@
           "isWrite": true
         },
         {
-          "name": "UpdateIngestionEndpoint",
+          "name": "UpdateExperiment",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -4210,6 +4767,13 @@
           "isWrite": true
         },
         {
+          "name": "UpdateLookup",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "UpdateOTelEnrichment",
           "isList": false,
           "isPermissionManagement": false,
@@ -4217,7 +4781,21 @@
           "isWrite": true
         },
         {
+          "name": "UpdateOmniAgentAsset",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "UpdateOmniDashboard",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "UpdateOmniSlo",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -4271,8 +4849,8 @@
       "prefix": "dynamodb",
       "url": "https://servicereference.us-east-1.amazonaws.com/v1/dynamodb/dynamodb.json",
       "version": "v1.5",
-      "modified": 1792904518,
-      "sha256": "402e6333e42297fdbaa5bc54f64d242a012591a604b4cfa285a40938a467cd2d",
+      "modified": 1798516929,
+      "sha256": "91ae56414cb263f4b5d484388acb27ddd3343f5357064bd485d39aadc8fca450",
       "operations": [
         {
           "name": "BatchExecuteStatement",
@@ -4302,6 +4880,15 @@
           ],
           "authorized": [
             "dynamodb:BatchWriteItem"
+          ]
+        },
+        {
+          "name": "CancelBulkOperation",
+          "sdk": [
+            "dynamodb"
+          ],
+          "authorized": [
+            "dynamodb:CancelBulkOperation"
           ]
         },
         {
@@ -4386,6 +4973,15 @@
           ],
           "authorized": [
             "dynamodb:DescribeBackup"
+          ]
+        },
+        {
+          "name": "DescribeBulkOperation",
+          "sdk": [
+            "dynamodb"
+          ],
+          "authorized": [
+            "dynamodb:DescribeBulkOperation"
           ]
         },
         {
@@ -4618,6 +5214,15 @@
           ]
         },
         {
+          "name": "ListBulkOperations",
+          "sdk": [
+            "dynamodb"
+          ],
+          "authorized": [
+            "dynamodb:ListBulkOperations"
+          ]
+        },
+        {
           "name": "ListContributorInsights",
           "sdk": [
             "dynamodb"
@@ -4759,6 +5364,16 @@
           "authorized": []
         },
         {
+          "name": "StartBulkPutItems",
+          "sdk": [
+            "dynamodb"
+          ],
+          "authorized": [
+            "dynamodb:BulkPutItems",
+            "dynamodb:StartBulkOperation"
+          ]
+        },
+        {
           "name": "TagResource",
           "sdk": [
             "dynamodb"
@@ -4868,7 +5483,6 @@
             "dynamodb:Query",
             "dynamodb:ReplicateSettings",
             "dynamodb:Scan",
-            "dynamodb:TagResource",
             "dynamodb:UpdateItem",
             "dynamodb:UpdateTable",
             "dynamodb:WriteDataForReplication"
@@ -4912,6 +5526,20 @@
         },
         {
           "name": "BatchWriteItem",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "BulkPutItems",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CancelBulkOperation",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -5003,6 +5631,13 @@
         },
         {
           "name": "DescribeBackup",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "DescribeBulkOperation",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -5198,6 +5833,13 @@
           "isWrite": false
         },
         {
+          "name": "ListBulkOperations",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
           "name": "ListContributorInsights",
           "isList": true,
           "isPermissionManagement": false,
@@ -5359,6 +6001,13 @@
           "isWrite": true
         },
         {
+          "name": "StartBulkOperation",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "TagResource",
           "isList": false,
           "isPermissionManagement": false,
@@ -5459,11 +6108,1052 @@
       ]
     },
     {
+      "prefix": "ecr",
+      "url": "https://servicereference.us-east-1.amazonaws.com/v1/ecr/ecr.json",
+      "version": "v1.5",
+      "modified": 1797441169,
+      "sha256": "9c5761b91b43f57bc03a3cc0dd839fef467e70c771724e5faa7568216803b6b7",
+      "operations": [
+        {
+          "name": "BatchCheckLayerAvailability",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:BatchCheckLayerAvailability"
+          ]
+        },
+        {
+          "name": "BatchDeleteImage",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:BatchDeleteImage"
+          ]
+        },
+        {
+          "name": "BatchGetImage",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:BatchGetImage",
+            "ecr:BatchImportUpstreamImage",
+            "ecr:CreateRepository",
+            "ecr:TagResource"
+          ]
+        },
+        {
+          "name": "BatchGetRepositoryScanningConfiguration",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:BatchGetRepositoryScanningConfiguration"
+          ]
+        },
+        {
+          "name": "CompleteLayerUpload",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:CompleteLayerUpload"
+          ]
+        },
+        {
+          "name": "CreatePullThroughCacheRule",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:CreatePullThroughCacheRule",
+            "iam:PassRole"
+          ]
+        },
+        {
+          "name": "CreateRepository",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:CreateRepository",
+            "ecr:TagResource"
+          ]
+        },
+        {
+          "name": "CreateRepositoryCreationTemplate",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:CreateRepository",
+            "ecr:CreateRepositoryCreationTemplate",
+            "iam:PassRole",
+            "ecr:PutLifecyclePolicy",
+            "ecr:SetRepositoryPolicy"
+          ]
+        },
+        {
+          "name": "DeleteLifecyclePolicy",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DeleteLifecyclePolicy"
+          ]
+        },
+        {
+          "name": "DeletePullThroughCacheRule",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DeletePullThroughCacheRule"
+          ]
+        },
+        {
+          "name": "DeleteRegistryPolicy",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DeleteRegistryPolicy"
+          ]
+        },
+        {
+          "name": "DeleteRepository",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DeleteRepository"
+          ]
+        },
+        {
+          "name": "DeleteRepositoryCreationTemplate",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DeleteRepositoryCreationTemplate"
+          ]
+        },
+        {
+          "name": "DeleteRepositoryPolicy",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DeleteRepositoryPolicy"
+          ]
+        },
+        {
+          "name": "DeleteSigningConfiguration",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DeleteSigningConfiguration"
+          ]
+        },
+        {
+          "name": "DeregisterPullTimeUpdateExclusion",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DeregisterPullTimeUpdateExclusion"
+          ]
+        },
+        {
+          "name": "DescribeImageReplicationStatus",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DescribeImageReplicationStatus"
+          ]
+        },
+        {
+          "name": "DescribeImageScanFindings",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DescribeImageScanFindings"
+          ]
+        },
+        {
+          "name": "DescribeImageSigningStatus",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DescribeImageSigningStatus"
+          ]
+        },
+        {
+          "name": "DescribeImages",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DescribeImages"
+          ]
+        },
+        {
+          "name": "DescribePullThroughCacheRules",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DescribePullThroughCacheRules"
+          ]
+        },
+        {
+          "name": "DescribeRegistry",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DescribeRegistry"
+          ]
+        },
+        {
+          "name": "DescribeReplicationBackfillResults",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DescribeReplicationBackfillResults"
+          ]
+        },
+        {
+          "name": "DescribeRepositories",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DescribeRepositories"
+          ]
+        },
+        {
+          "name": "DescribeRepositoryCreationTemplates",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DescribeRepositoryCreationTemplates"
+          ]
+        },
+        {
+          "name": "GetAccountSetting",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:GetAccountSetting"
+          ]
+        },
+        {
+          "name": "GetAuthorizationToken",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:GetAuthorizationToken"
+          ]
+        },
+        {
+          "name": "GetDownloadUrlForLayer",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:BatchImportUpstreamImage",
+            "ecr:GetDownloadUrlForLayer"
+          ]
+        },
+        {
+          "name": "GetLifecyclePolicy",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:GetLifecyclePolicy"
+          ]
+        },
+        {
+          "name": "GetLifecyclePolicyPreview",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:GetLifecyclePolicyPreview"
+          ]
+        },
+        {
+          "name": "GetRegistryPolicy",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:GetRegistryPolicy"
+          ]
+        },
+        {
+          "name": "GetRegistryScanningConfiguration",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:GetRegistryScanningConfiguration"
+          ]
+        },
+        {
+          "name": "GetRepositoryPolicy",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:GetRepositoryPolicy"
+          ]
+        },
+        {
+          "name": "GetSigningConfiguration",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:GetSigningConfiguration"
+          ]
+        },
+        {
+          "name": "InitiateLayerUpload",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:InitiateLayerUpload"
+          ]
+        },
+        {
+          "name": "ListImageReferrers",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:BatchGetImage",
+            "ecr:BatchImportUpstreamImage",
+            "ecr:CreateRepository"
+          ]
+        },
+        {
+          "name": "ListImages",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:ListImages"
+          ]
+        },
+        {
+          "name": "ListPullTimeUpdateExclusions",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:ListPullTimeUpdateExclusions"
+          ]
+        },
+        {
+          "name": "ListReplicationBackfills",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:ListReplicationBackfills"
+          ]
+        },
+        {
+          "name": "ListTagsForResource",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:ListTagsForResource"
+          ]
+        },
+        {
+          "name": "PutAccountSetting",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:PutAccountSetting"
+          ]
+        },
+        {
+          "name": "PutImage",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:PutImage"
+          ]
+        },
+        {
+          "name": "PutImageScanningConfiguration",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:PutImageScanningConfiguration"
+          ]
+        },
+        {
+          "name": "PutImageTagMutability",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:PutImageTagMutability"
+          ]
+        },
+        {
+          "name": "PutLifecyclePolicy",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:PutLifecyclePolicy"
+          ]
+        },
+        {
+          "name": "PutRegistryPolicy",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:PutRegistryPolicy"
+          ]
+        },
+        {
+          "name": "PutRegistryScanningConfiguration",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:PutRegistryScanningConfiguration"
+          ]
+        },
+        {
+          "name": "PutReplicationConfiguration",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:PutReplicationConfiguration"
+          ]
+        },
+        {
+          "name": "PutSigningConfiguration",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:PutSigningConfiguration"
+          ]
+        },
+        {
+          "name": "RegisterPullTimeUpdateExclusion",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:RegisterPullTimeUpdateExclusion"
+          ]
+        },
+        {
+          "name": "SetRepositoryPolicy",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:SetRepositoryPolicy"
+          ]
+        },
+        {
+          "name": "StartImageScan",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:StartImageScan"
+          ]
+        },
+        {
+          "name": "StartLifecyclePolicyPreview",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:StartLifecyclePolicyPreview"
+          ]
+        },
+        {
+          "name": "StartReplicationBackfill",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:StartReplicationBackfill"
+          ]
+        },
+        {
+          "name": "StopReplicationBackfill",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:StopReplicationBackfill"
+          ]
+        },
+        {
+          "name": "TagResource",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:TagResource"
+          ]
+        },
+        {
+          "name": "UntagResource",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:UntagResource"
+          ]
+        },
+        {
+          "name": "UpdateImageStorageClass",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:UpdateImageStorageClass"
+          ]
+        },
+        {
+          "name": "UpdatePullThroughCacheRule",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "iam:PassRole",
+            "ecr:UpdatePullThroughCacheRule"
+          ]
+        },
+        {
+          "name": "UpdateRepositoryCreationTemplate",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:CreateRepository",
+            "iam:PassRole",
+            "ecr:PutLifecyclePolicy",
+            "ecr:SetRepositoryPolicy",
+            "ecr:UpdateRepositoryCreationTemplate"
+          ]
+        },
+        {
+          "name": "UploadLayerPart",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:UploadLayerPart"
+          ]
+        },
+        {
+          "name": "ValidatePullThroughCacheRule",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:ValidatePullThroughCacheRule"
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "name": "BatchCheckLayerAvailability",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "BatchDeleteImage",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "BatchGetImage",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "BatchGetRepositoryScanningConfiguration",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "BatchImportUpstreamImage",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CompleteLayerUpload",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CreatePullThroughCacheRule",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CreateRepository",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CreateRepositoryCreationTemplate",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteLifecyclePolicy",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeletePullThroughCacheRule",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteRegistryPolicy",
+          "isList": false,
+          "isPermissionManagement": true,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteRepository",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteRepositoryCreationTemplate",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteRepositoryPolicy",
+          "isList": false,
+          "isPermissionManagement": true,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteSigningConfiguration",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeregisterPullTimeUpdateExclusion",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DescribeImageReplicationStatus",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "DescribeImageScanFindings",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "DescribeImageSigningStatus",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "DescribeImages",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "DescribePullThroughCacheRules",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "DescribeRegistry",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "DescribeReplicationBackfillResults",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "DescribeRepositories",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "DescribeRepositoryCreationTemplates",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetAccountSetting",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetAuthorizationToken",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetDownloadUrlForLayer",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetImageCopyStatus",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetLifecyclePolicy",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetLifecyclePolicyPreview",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetRegistryPolicy",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetRegistryScanningConfiguration",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetRepositoryPolicy",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetSigningConfiguration",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "InitiateLayerUpload",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "ListImages",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListPullTimeUpdateExclusions",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListReplicationBackfills",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListTagsForResource",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "PutAccountSetting",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutImage",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutImageScanningConfiguration",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutImageTagMutability",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutLifecyclePolicy",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutRegistryPolicy",
+          "isList": false,
+          "isPermissionManagement": true,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutRegistryScanningConfiguration",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutReplicationConfiguration",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutSigningConfiguration",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "RegisterPullTimeUpdateExclusion",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "ReplicateImage",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "ReplicateImageDelete",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "SetRepositoryPolicy",
+          "isList": false,
+          "isPermissionManagement": true,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "StartImageScan",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "StartLifecyclePolicyPreview",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "StartReplicationBackfill",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "StopReplicationBackfill",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "TagResource",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": true,
+          "isWrite": true
+        },
+        {
+          "name": "UntagResource",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": true,
+          "isWrite": true
+        },
+        {
+          "name": "UpdateImageStorageClass",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "UpdatePullThroughCacheRule",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "UpdateRepositoryCreationTemplate",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "UploadLayerPart",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "ValidatePullThroughCacheRule",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        }
+      ]
+    },
+    {
       "prefix": "events",
       "url": "https://servicereference.us-east-1.amazonaws.com/v1/events/events.json",
       "version": "v1.5",
-      "modified": 1792604713,
-      "sha256": "a902e40df5c8f7162c19508c25463d852c8b27a0922fee0acee59cfc84c1dbe5",
+      "modified": 1797915719,
+      "sha256": "0658fab1145fa574c588cf65b1676613c407f905d50e7321f31f5d4bfba7df6e",
       "operations": [
         {
           "name": "ActivateEventSource",
@@ -5498,7 +7188,8 @@
             "events"
           ],
           "authorized": [
-            "events:CreateArchive"
+            "events:CreateArchive",
+            "events:TagResource"
           ]
         },
         {
@@ -5517,7 +7208,8 @@
           ],
           "authorized": [
             "events:CreateEndpoint",
-            "iam:PassRole"
+            "iam:PassRole",
+            "events:TagResource"
           ]
         },
         {
@@ -5538,6 +7230,7 @@
           ],
           "authorized": [
             "events:CreateEventSource",
+            "iam:PassRole",
             "events:TagResource"
           ]
         },
@@ -6022,12 +7715,22 @@
           ]
         },
         {
+          "name": "RotateWebhookCredentials",
+          "sdk": [
+            "eventbridgev2"
+          ],
+          "authorized": [
+            "events:RotateWebhookCredentials"
+          ]
+        },
+        {
           "name": "StartReplay",
           "sdk": [
             "events"
           ],
           "authorized": [
-            "events:StartReplay"
+            "events:StartReplay",
+            "events:TagResource"
           ]
         },
         {
@@ -6112,6 +7815,7 @@
             "eventbridgev2"
           ],
           "authorized": [
+            "iam:PassRole",
             "events:UpdateEventSource"
           ]
         },
@@ -6541,6 +8245,13 @@
           "isWrite": true
         },
         {
+          "name": "PutWebhookEvents",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "RemovePermission",
           "isList": false,
           "isPermissionManagement": true,
@@ -6563,6 +8274,13 @@
         },
         {
           "name": "RevokeResource",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "RotateWebhookCredentials",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -6651,8 +8369,8 @@
       "prefix": "iam",
       "url": "https://servicereference.us-east-1.amazonaws.com/v1/iam/iam.json",
       "version": "v1.5",
-      "modified": 1792604717,
-      "sha256": "64bbb6ee09c1ef7757b3cc32106cd26d4067b54142f8b873b5cab8a20a372191",
+      "modified": 1798088520,
+      "sha256": "66628fe26601c6b0dd8d461fd30cb02c45f37b7706f4d1852c55061119f1e8b9",
       "operations": [
         {
           "name": "AcceptDelegationRequest",
@@ -6895,6 +8613,37 @@
           ]
         },
         {
+          "name": "CreateWorkloadIdentityProvider",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:CreateWorkloadIdentityProvider",
+            "iam:TagWorkloadIdentityProvider"
+          ]
+        },
+        {
+          "name": "CreateWorkloadIdentityProviderOutboundSigner",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:CreateWorkloadIdentityProviderOutboundSigner"
+          ]
+        },
+        {
+          "name": "CreateWorkloadIdentityTemplate",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:AssociateWorkloadIdentityTemplate",
+            "iam:CreateWorkloadIdentityTemplate",
+            "iam:PutWorkloadIdentityTemplateAttestationPolicy",
+            "iam:TagWorkloadIdentityTemplate"
+          ]
+        },
+        {
           "name": "DeactivateMFADevice",
           "sdk": [
             "iam"
@@ -7111,6 +8860,52 @@
           ]
         },
         {
+          "name": "DeleteWorkloadIdentityProvider",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:DeleteWorkloadIdentityProvider"
+          ]
+        },
+        {
+          "name": "DeleteWorkloadIdentityProviderOutboundSigner",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:DeleteWorkloadIdentityProviderOutboundSigner"
+          ]
+        },
+        {
+          "name": "DeleteWorkloadIdentityProviderResourcePolicy",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:DeleteWorkloadIdentityProviderResourcePolicy"
+          ]
+        },
+        {
+          "name": "DeleteWorkloadIdentityTemplate",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:DeleteWorkloadIdentityTemplate",
+            "iam:DisassociateWorkloadIdentityTemplate"
+          ]
+        },
+        {
+          "name": "DeleteWorkloadIdentityTemplateAttestationPolicy",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:DeleteWorkloadIdentityTemplateAttestationPolicy"
+          ]
+        },
+        {
           "name": "DetachGroupPolicy",
           "sdk": [
             "iam"
@@ -7138,18 +8933,31 @@
           ]
         },
         {
+          "name": "DisableOrganizationLevelResources",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:DisableOrganizationLevelResources"
+          ]
+        },
+        {
           "name": "DisableOrganizationsRootCredentialsManagement",
           "sdk": [
             "iam"
           ],
-          "authorized": []
+          "authorized": [
+            "iam:DisableOrganizationsRootCredentialsManagement"
+          ]
         },
         {
           "name": "DisableOrganizationsRootSessions",
           "sdk": [
             "iam"
           ],
-          "authorized": []
+          "authorized": [
+            "iam:DisableOrganizationsRootSessions"
+          ]
         },
         {
           "name": "DisableOutboundWebIdentityFederation",
@@ -7158,6 +8966,15 @@
           ],
           "authorized": [
             "iam:DisableOutboundWebIdentityFederation"
+          ]
+        },
+        {
+          "name": "DisableWorkloadIdentityProviderOutboundSigner",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:DisableWorkloadIdentityProviderOutboundSigner"
           ]
         },
         {
@@ -7170,18 +8987,31 @@
           ]
         },
         {
+          "name": "EnableOrganizationLevelResources",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:EnableOrganizationLevelResources"
+          ]
+        },
+        {
           "name": "EnableOrganizationsRootCredentialsManagement",
           "sdk": [
             "iam"
           ],
-          "authorized": []
+          "authorized": [
+            "iam:EnableOrganizationsRootCredentialsManagement"
+          ]
         },
         {
           "name": "EnableOrganizationsRootSessions",
           "sdk": [
             "iam"
           ],
-          "authorized": []
+          "authorized": [
+            "iam:EnableOrganizationsRootSessions"
+          ]
         },
         {
           "name": "EnableOutboundWebIdentityFederation",
@@ -7190,6 +9020,15 @@
           ],
           "authorized": [
             "iam:EnableOutboundWebIdentityFederation"
+          ]
+        },
+        {
+          "name": "EnableWorkloadIdentityProviderOutboundSigner",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:EnableWorkloadIdentityProviderOutboundSigner"
           ]
         },
         {
@@ -7404,7 +9243,18 @@
           "sdk": [
             "iam-toolbox"
           ],
-          "authorized": []
+          "authorized": [
+            "iam:GetRequestAuthorizationDetails"
+          ]
+        },
+        {
+          "name": "GetRequestAuthorizationPolicy",
+          "sdk": [
+            "iam-toolbox"
+          ],
+          "authorized": [
+            "iam:GetRequestAuthorizationPolicy"
+          ]
         },
         {
           "name": "GetRole",
@@ -7503,6 +9353,51 @@
           ],
           "authorized": [
             "iam:GetUserPolicy"
+          ]
+        },
+        {
+          "name": "GetWorkloadIdentityProvider",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:GetWorkloadIdentityProvider"
+          ]
+        },
+        {
+          "name": "GetWorkloadIdentityProviderDeletionStatus",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:GetWorkloadIdentityProviderDeletionStatus"
+          ]
+        },
+        {
+          "name": "GetWorkloadIdentityProviderResourcePolicy",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:GetWorkloadIdentityProviderResourcePolicy"
+          ]
+        },
+        {
+          "name": "GetWorkloadIdentityTemplate",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:GetWorkloadIdentityTemplate"
+          ]
+        },
+        {
+          "name": "GetWorkloadIdentityTemplateAttestationPolicy",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:GetWorkloadIdentityTemplateAttestationPolicy"
           ]
         },
         {
@@ -7663,7 +9558,9 @@
           "sdk": [
             "iam"
           ],
-          "authorized": []
+          "authorized": [
+            "iam:ListOrganizationsFeatures"
+          ]
         },
         {
           "name": "ListPolicies",
@@ -7828,6 +9725,51 @@
           ]
         },
         {
+          "name": "ListWorkloadIdentityProviderOutboundSigners",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:ListWorkloadIdentityProviderOutboundSigners"
+          ]
+        },
+        {
+          "name": "ListWorkloadIdentityProviderTags",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:ListWorkloadIdentityProviderTags"
+          ]
+        },
+        {
+          "name": "ListWorkloadIdentityProviders",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:ListWorkloadIdentityProviders"
+          ]
+        },
+        {
+          "name": "ListWorkloadIdentityTemplateTags",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:ListWorkloadIdentityTemplateTags"
+          ]
+        },
+        {
+          "name": "ListWorkloadIdentityTemplates",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:ListWorkloadIdentityTemplates"
+          ]
+        },
+        {
           "name": "PutAccountProperties",
           "sdk": [
             "iam"
@@ -7880,6 +9822,24 @@
           ],
           "authorized": [
             "iam:PutUserPolicy"
+          ]
+        },
+        {
+          "name": "PutWorkloadIdentityProviderResourcePolicy",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:PutWorkloadIdentityProviderResourcePolicy"
+          ]
+        },
+        {
+          "name": "PutWorkloadIdentityTemplateAttestationPolicy",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:PutWorkloadIdentityTemplateAttestationPolicy"
           ]
         },
         {
@@ -8054,6 +10014,33 @@
           ]
         },
         {
+          "name": "TagWorkloadIdentityProvider",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:TagWorkloadIdentityProvider"
+          ]
+        },
+        {
+          "name": "TagWorkloadIdentityTemplate",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:TagWorkloadIdentityTemplate"
+          ]
+        },
+        {
+          "name": "TestRequestAuthorizationPolicies",
+          "sdk": [
+            "iam-toolbox"
+          ],
+          "authorized": [
+            "iam:TestRequestAuthorizationPolicies"
+          ]
+        },
+        {
           "name": "UntagInstanceProfile",
           "sdk": [
             "iam"
@@ -8126,6 +10113,24 @@
           ]
         },
         {
+          "name": "UntagWorkloadIdentityProvider",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:UntagWorkloadIdentityProvider"
+          ]
+        },
+        {
+          "name": "UntagWorkloadIdentityTemplate",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:UntagWorkloadIdentityTemplate"
+          ]
+        },
+        {
           "name": "UpdateAccessKey",
           "sdk": [
             "iam"
@@ -8157,7 +10162,9 @@
           "sdk": [
             "iam"
           ],
-          "authorized": []
+          "authorized": [
+            "iam:UpdateDelegationRequest"
+          ]
         },
         {
           "name": "UpdateGroup",
@@ -8175,6 +10182,15 @@
           ],
           "authorized": [
             "iam:UpdateLoginProfile"
+          ]
+        },
+        {
+          "name": "UpdateOpenIDConnectProvider",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:UpdateOpenIDConnectProvider"
           ]
         },
         {
@@ -8259,6 +10275,15 @@
           ]
         },
         {
+          "name": "UpdateWorkloadIdentityProviderOutboundSigner",
+          "sdk": [
+            "iam"
+          ],
+          "authorized": [
+            "iam:UpdateWorkloadIdentityProviderOutboundSigner"
+          ]
+        },
+        {
           "name": "UploadSSHPublicKey",
           "sdk": [
             "iam"
@@ -8318,6 +10343,13 @@
         },
         {
           "name": "AssociateDelegationRequest",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "AssociateWorkloadIdentityTemplate",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -8451,6 +10483,27 @@
         },
         {
           "name": "CreateVirtualMFADevice",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CreateWorkloadIdentityProvider",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CreateWorkloadIdentityProviderOutboundSigner",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CreateWorkloadIdentityTemplate",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -8632,6 +10685,41 @@
           "isWrite": true
         },
         {
+          "name": "DeleteWorkloadIdentityProvider",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteWorkloadIdentityProviderOutboundSigner",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteWorkloadIdentityProviderResourcePolicy",
+          "isList": false,
+          "isPermissionManagement": true,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteWorkloadIdentityTemplate",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteWorkloadIdentityTemplateAttestationPolicy",
+          "isList": false,
+          "isPermissionManagement": true,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "DetachGroupPolicy",
           "isList": false,
           "isPermissionManagement": true,
@@ -8649,6 +10737,13 @@
           "name": "DetachUserPolicy",
           "isList": false,
           "isPermissionManagement": true,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DisableOrganizationLevelResources",
+          "isList": false,
+          "isPermissionManagement": false,
           "isTaggingOnly": false,
           "isWrite": true
         },
@@ -8674,7 +10769,28 @@
           "isWrite": true
         },
         {
+          "name": "DisableWorkloadIdentityProviderOutboundSigner",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DisassociateWorkloadIdentityTemplate",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "EnableMFADevice",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "EnableOrganizationLevelResources",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -8696,6 +10812,13 @@
         },
         {
           "name": "EnableOutboundWebIdentityFederation",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "EnableWorkloadIdentityProviderOutboundSigner",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -8884,6 +11007,20 @@
           "isWrite": false
         },
         {
+          "name": "GetRequestAuthorizationDetails",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetRequestAuthorizationPolicy",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
           "name": "GetRole",
           "isList": false,
           "isPermissionManagement": false,
@@ -8955,6 +11092,41 @@
         },
         {
           "name": "GetUserPolicy",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetWorkloadIdentityProvider",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetWorkloadIdentityProviderDeletionStatus",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetWorkloadIdentityProviderResourcePolicy",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetWorkloadIdentityTemplate",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetWorkloadIdentityTemplateAttestationPolicy",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -9227,7 +11399,49 @@
           "isWrite": false
         },
         {
+          "name": "ListWorkloadIdentityProviderOutboundSigners",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListWorkloadIdentityProviderTags",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListWorkloadIdentityProviders",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListWorkloadIdentityTemplateTags",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListWorkloadIdentityTemplates",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
           "name": "PassRole",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PassWorkloadIdentityTemplate",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -9270,6 +11484,20 @@
         },
         {
           "name": "PutUserPolicy",
+          "isList": false,
+          "isPermissionManagement": true,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutWorkloadIdentityProviderResourcePolicy",
+          "isList": false,
+          "isPermissionManagement": true,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutWorkloadIdentityTemplateAttestationPolicy",
           "isList": false,
           "isPermissionManagement": true,
           "isTaggingOnly": false,
@@ -9416,6 +11644,27 @@
           "isWrite": true
         },
         {
+          "name": "TagWorkloadIdentityProvider",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": true,
+          "isWrite": true
+        },
+        {
+          "name": "TagWorkloadIdentityTemplate",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": true,
+          "isWrite": true
+        },
+        {
+          "name": "TestRequestAuthorizationPolicies",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
           "name": "UntagInstanceProfile",
           "isList": false,
           "isPermissionManagement": false,
@@ -9472,6 +11721,20 @@
           "isWrite": true
         },
         {
+          "name": "UntagWorkloadIdentityProvider",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": true,
+          "isWrite": true
+        },
+        {
+          "name": "UntagWorkloadIdentityTemplate",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": true,
+          "isWrite": true
+        },
+        {
           "name": "UpdateAccessKey",
           "isList": false,
           "isPermissionManagement": false,
@@ -9514,6 +11777,13 @@
           "isWrite": true
         },
         {
+          "name": "UpdateDelegationRequest",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "UpdateGroup",
           "isList": false,
           "isPermissionManagement": false,
@@ -9522,6 +11792,13 @@
         },
         {
           "name": "UpdateLoginProfile",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "UpdateOpenIDConnectProvider",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -9591,6 +11868,13 @@
           "isWrite": true
         },
         {
+          "name": "UpdateWorkloadIdentityProviderOutboundSigner",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "UploadCloudFrontPublicKey",
           "isList": false,
           "isPermissionManagement": false,
@@ -9624,9 +11908,28 @@
       "prefix": "kinesis",
       "url": "https://servicereference.us-east-1.amazonaws.com/v1/kinesis/kinesis.json",
       "version": "v1.5",
-      "modified": 1792604692,
-      "sha256": "af98822c350c23646b77e509fb3f025708fa7426d8778ded46d5bc366349cf93",
+      "modified": 1796961721,
+      "sha256": "2caadb858831d8a670e101b199673da52e4b1921101891096c93b50e4631f676",
       "operations": [
+        {
+          "name": "AcknowledgeDeadLetterQueueRecords",
+          "sdk": [
+            "kinesis"
+          ],
+          "authorized": [
+            "kinesis:AcknowledgeDeadLetterQueueRecords"
+          ]
+        },
+        {
+          "name": "AcknowledgeQueueRecords",
+          "sdk": [
+            "kinesis"
+          ],
+          "authorized": [
+            "kinesis:AcknowledgeQueueRecords",
+            "kinesis:AcknowledgeQueueRecords"
+          ]
+        },
         {
           "name": "AddTagsToStream",
           "sdk": [
@@ -9645,6 +11948,17 @@
             "kinesis:AssociateStreamsWithChannel",
             "kinesis:CreateChannel",
             "iam:PassRole",
+            "kinesis:TagResource"
+          ]
+        },
+        {
+          "name": "CreateQueue",
+          "sdk": [
+            "kinesis"
+          ],
+          "authorized": [
+            "kinesis:AssociateStreamsWithQueue",
+            "kinesis:CreateQueue",
             "kinesis:TagResource"
           ]
         },
@@ -9674,6 +11988,15 @@
           ],
           "authorized": [
             "kinesis:DeleteChannel"
+          ]
+        },
+        {
+          "name": "DeleteQueue",
+          "sdk": [
+            "kinesis"
+          ],
+          "authorized": [
+            "kinesis:DeleteQueue"
           ]
         },
         {
@@ -9728,6 +12051,15 @@
           ],
           "authorized": [
             "kinesis:DescribeLimits"
+          ]
+        },
+        {
+          "name": "DescribeQueue",
+          "sdk": [
+            "kinesis"
+          ],
+          "authorized": [
+            "kinesis:DescribeQueue"
           ]
         },
         {
@@ -9821,6 +12153,15 @@
           ]
         },
         {
+          "name": "ListQueues",
+          "sdk": [
+            "kinesis"
+          ],
+          "authorized": [
+            "kinesis:ListQueues"
+          ]
+        },
+        {
           "name": "ListShards",
           "sdk": [
             "kinesis"
@@ -9902,6 +12243,25 @@
           ]
         },
         {
+          "name": "ReceiveDeadLetterQueueRecords",
+          "sdk": [
+            "kinesis"
+          ],
+          "authorized": [
+            "kinesis:ReceiveDeadLetterQueueRecords"
+          ]
+        },
+        {
+          "name": "ReceiveQueueRecords",
+          "sdk": [
+            "kinesis"
+          ],
+          "authorized": [
+            "kinesis:ReceiveQueueRecords",
+            "kinesis:ReceiveQueueRecords"
+          ]
+        },
+        {
           "name": "RegisterStreamConsumer",
           "sdk": [
             "kinesis"
@@ -9918,6 +12278,15 @@
           ],
           "authorized": [
             "kinesis:RemoveTagsFromStream"
+          ]
+        },
+        {
+          "name": "RestoreDeadLetterQueueRecords",
+          "sdk": [
+            "kinesis"
+          ],
+          "authorized": [
+            "kinesis:RestoreDeadLetterQueueRecords"
           ]
         },
         {
@@ -9993,12 +12362,40 @@
           ]
         },
         {
+          "name": "UpdateDeadLetterQueueRecordsVisibility",
+          "sdk": [
+            "kinesis"
+          ],
+          "authorized": [
+            "kinesis:UpdateDeadLetterQueueRecordsVisibility"
+          ]
+        },
+        {
           "name": "UpdateMaxRecordSize",
           "sdk": [
             "kinesis"
           ],
           "authorized": [
             "kinesis:UpdateMaxRecordSize"
+          ]
+        },
+        {
+          "name": "UpdateQueue",
+          "sdk": [
+            "kinesis"
+          ],
+          "authorized": [
+            "kinesis:UpdateQueue"
+          ]
+        },
+        {
+          "name": "UpdateQueueRecordsVisibility",
+          "sdk": [
+            "kinesis"
+          ],
+          "authorized": [
+            "kinesis:UpdateQueueRecordsVisibility",
+            "kinesis:UpdateQueueRecordsVisibility"
           ]
         },
         {
@@ -10040,6 +12437,20 @@
       ],
       "actions": [
         {
+          "name": "AcknowledgeDeadLetterQueueRecords",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "AcknowledgeQueueRecords",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "AddTagsToStream",
           "isList": false,
           "isPermissionManagement": false,
@@ -10054,10 +12465,24 @@
           "isWrite": true
         },
         {
+          "name": "AssociateStreamsWithQueue",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "CreateChannel",
           "isList": false,
           "isPermissionManagement": false,
-          "isTaggingOnly": true,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CreateQueue",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
           "isWrite": true
         },
         {
@@ -10076,6 +12501,13 @@
         },
         {
           "name": "DeleteChannel",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteQueue",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -10118,6 +12550,13 @@
         },
         {
           "name": "DescribeLimits",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "DescribeQueue",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -10201,6 +12640,13 @@
           "isWrite": false
         },
         {
+          "name": "ListQueues",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
           "name": "ListShards",
           "isList": true,
           "isPermissionManagement": false,
@@ -10264,6 +12710,20 @@
           "isWrite": true
         },
         {
+          "name": "ReceiveDeadLetterQueueRecords",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ReceiveQueueRecords",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
           "name": "RegisterStreamConsumer",
           "isList": false,
           "isPermissionManagement": false,
@@ -10275,6 +12735,13 @@
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": true,
+          "isWrite": true
+        },
+        {
+          "name": "RestoreDeadLetterQueueRecords",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
           "isWrite": true
         },
         {
@@ -10334,7 +12801,28 @@
           "isWrite": true
         },
         {
+          "name": "UpdateDeadLetterQueueRecordsVisibility",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "UpdateMaxRecordSize",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "UpdateQueue",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "UpdateQueueRecordsVisibility",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -10374,8 +12862,8 @@
       "prefix": "kms",
       "url": "https://servicereference.us-east-1.amazonaws.com/v1/kms/kms.json",
       "version": "v1.5",
-      "modified": 1792623727,
-      "sha256": "8e9792cfe631c1f947afa9c7e7e189f56f3cef173956e6e5f543b001894c101d",
+      "modified": 1797451324,
+      "sha256": "4175cf7ad15c23730dee3dd071093b6a6c071a92741f8cf843a0a6855282a3d2",
       "operations": [
         {
           "name": "CancelKeyDeletion",
@@ -10431,6 +12919,15 @@
             "kms:CreateKey",
             "kms:PutKeyPolicy",
             "kms:TagResource"
+          ]
+        },
+        {
+          "name": "Decapsulate",
+          "sdk": [
+            "kms"
+          ],
+          "authorized": [
+            "kms:Decapsulate"
           ]
         },
         {
@@ -10539,6 +13036,15 @@
           ],
           "authorized": [
             "kms:EnableKeyRotation"
+          ]
+        },
+        {
+          "name": "Encapsulate",
+          "sdk": [
+            "kms"
+          ],
+          "authorized": [
+            "kms:Encapsulate"
           ]
         },
         {
@@ -11280,8 +13786,8 @@
       "prefix": "lambda",
       "url": "https://servicereference.us-east-1.amazonaws.com/v1/lambda/lambda.json",
       "version": "v1.5",
-      "modified": 1792604712,
-      "sha256": "2c9190fe6b3dd3340f2c217d87f2c94ba772c6b866d1701a5729cd94918fdfcc",
+      "modified": 1798491718,
+      "sha256": "8ba2c98bba6c25da9c8c4fcb690e0237c88c5bf966289ee2397357314f8769e0",
       "operations": [
         {
           "name": "AddEventSource",
@@ -11308,6 +13814,15 @@
           ],
           "authorized": [
             "lambda:AddPermission"
+          ]
+        },
+        {
+          "name": "CancelDurableExecutionJob",
+          "sdk": [
+            "lambda"
+          ],
+          "authorized": [
+            "lambda:CancelDurableExecutionJob"
           ]
         },
         {
@@ -11365,6 +13880,8 @@
             "lambda"
           ],
           "authorized": [
+            "lambda:AssociateRuntimeAlias",
+            "lambda:AssociateRuntimeVersion",
             "lambda:CreateFunction",
             "lambda:GetLayerVersion",
             "lambda:PassCapacityProvider",
@@ -11379,6 +13896,16 @@
           ],
           "authorized": [
             "lambda:CreateFunctionUrlConfig"
+          ]
+        },
+        {
+          "name": "CreateLayer",
+          "sdk": [
+            "lambda"
+          ],
+          "authorized": [
+            "lambda:CreateLayer",
+            "lambda:TagResource"
           ]
         },
         {
@@ -11420,6 +13947,34 @@
             "lambda:CreateNetworkConnector",
             "iam:PassRole",
             "lambda:TagResource"
+          ]
+        },
+        {
+          "name": "CreateRuntime",
+          "sdk": [
+            "lambda-core"
+          ],
+          "authorized": [
+            "lambda:CreateRuntime",
+            "lambda:TagResource"
+          ]
+        },
+        {
+          "name": "CreateRuntimeAlias",
+          "sdk": [
+            "lambda-core"
+          ],
+          "authorized": [
+            "lambda:CreateRuntimeAlias"
+          ]
+        },
+        {
+          "name": "CreateRuntimeVersion",
+          "sdk": [
+            "lambda-core"
+          ],
+          "authorized": [
+            "lambda:CreateRuntimeVersion"
           ]
         },
         {
@@ -11482,6 +14037,15 @@
           ]
         },
         {
+          "name": "DeleteDurableExecution",
+          "sdk": [
+            "lambda"
+          ],
+          "authorized": [
+            "lambda:DeleteDurableExecution"
+          ]
+        },
+        {
           "name": "DeleteEventSourceMapping",
           "sdk": [
             "lambda"
@@ -11533,6 +14097,15 @@
           ],
           "authorized": [
             "lambda:DeleteFunctionUrlConfig"
+          ]
+        },
+        {
+          "name": "DeleteLayer",
+          "sdk": [
+            "lambda"
+          ],
+          "authorized": [
+            "lambda:DeleteLayer"
           ]
         },
         {
@@ -11589,6 +14162,33 @@
           "authorized": [
             "lambda:DeleteResourcePolicy",
             "lambda:RemovePermission"
+          ]
+        },
+        {
+          "name": "DeleteRuntime",
+          "sdk": [
+            "lambda-core"
+          ],
+          "authorized": [
+            "lambda:DeleteRuntime"
+          ]
+        },
+        {
+          "name": "DeleteRuntimeAlias",
+          "sdk": [
+            "lambda-core"
+          ],
+          "authorized": [
+            "lambda:DeleteRuntimeAlias"
+          ]
+        },
+        {
+          "name": "DeleteRuntimeVersion",
+          "sdk": [
+            "lambda-core"
+          ],
+          "authorized": [
+            "lambda:DeleteRuntimeVersion"
           ]
         },
         {
@@ -11670,6 +14270,15 @@
           ],
           "authorized": [
             "lambda:GetDurableExecutionHistory"
+          ]
+        },
+        {
+          "name": "GetDurableExecutionJob",
+          "sdk": [
+            "lambda"
+          ],
+          "authorized": [
+            "lambda:GetDurableExecutionJob"
           ]
         },
         {
@@ -11768,6 +14377,15 @@
           ],
           "authorized": [
             "lambda:GetFunctionUrlConfig"
+          ]
+        },
+        {
+          "name": "GetLayer",
+          "sdk": [
+            "lambda"
+          ],
+          "authorized": [
+            "lambda:GetLayer"
           ]
         },
         {
@@ -11872,12 +14490,39 @@
           ]
         },
         {
+          "name": "GetRuntime",
+          "sdk": [
+            "lambda-core"
+          ],
+          "authorized": [
+            "lambda:GetRuntime"
+          ]
+        },
+        {
+          "name": "GetRuntimeAlias",
+          "sdk": [
+            "lambda-core"
+          ],
+          "authorized": [
+            "lambda:GetRuntimeAlias"
+          ]
+        },
+        {
           "name": "GetRuntimeManagementConfig",
           "sdk": [
             "lambda"
           ],
           "authorized": [
             "lambda:GetRuntimeManagementConfig"
+          ]
+        },
+        {
+          "name": "GetRuntimeVersion",
+          "sdk": [
+            "lambda-core"
+          ],
+          "authorized": [
+            "lambda:GetRuntimeVersion"
           ]
         },
         {
@@ -11931,7 +14576,7 @@
             "lambda"
           ],
           "authorized": [
-            "lambda:InvokeAsync"
+            "lambda:InvokeFunction"
           ]
         },
         {
@@ -11968,6 +14613,15 @@
           ],
           "authorized": [
             "lambda:ListCodeSigningConfigs"
+          ]
+        },
+        {
+          "name": "ListDurableExecutionJobs",
+          "sdk": [
+            "lambda"
+          ],
+          "authorized": [
+            "lambda:ListDurableExecutionJobs"
           ]
         },
         {
@@ -12140,6 +14794,33 @@
           ]
         },
         {
+          "name": "ListRuntimeAliases",
+          "sdk": [
+            "lambda-core"
+          ],
+          "authorized": [
+            "lambda:ListRuntimeAliases"
+          ]
+        },
+        {
+          "name": "ListRuntimeVersions",
+          "sdk": [
+            "lambda-core"
+          ],
+          "authorized": [
+            "lambda:ListRuntimeVersions"
+          ]
+        },
+        {
+          "name": "ListRuntimes",
+          "sdk": [
+            "lambda-core"
+          ],
+          "authorized": [
+            "lambda:ListRuntimes"
+          ]
+        },
+        {
           "name": "ListTags",
           "sdk": [
             "lambda",
@@ -12184,6 +14865,15 @@
           ],
           "authorized": [
             "lambda:ListWebFunctions"
+          ]
+        },
+        {
+          "name": "PauseDurableExecution",
+          "sdk": [
+            "lambda"
+          ],
+          "authorized": [
+            "lambda:PauseDurableExecution"
           ]
         },
         {
@@ -12276,6 +14966,7 @@
             "lambda"
           ],
           "authorized": [
+            "lambda:AssociateRuntimeVersion",
             "lambda:PutRuntimeManagementConfig"
           ]
         },
@@ -12302,6 +14993,24 @@
           ],
           "authorized": [
             "lambda:RemovePermission"
+          ]
+        },
+        {
+          "name": "RestoreRuntime",
+          "sdk": [
+            "lambda-core"
+          ],
+          "authorized": [
+            "lambda:RestoreRuntime"
+          ]
+        },
+        {
+          "name": "ResumeDurableExecution",
+          "sdk": [
+            "lambda"
+          ],
+          "authorized": [
+            "lambda:ResumeDurableExecution"
           ]
         },
         {
@@ -12358,6 +15067,15 @@
           ],
           "authorized": [
             "lambda:StopDurableExecution"
+          ]
+        },
+        {
+          "name": "StopDurableExecutionsByFunction",
+          "sdk": [
+            "lambda"
+          ],
+          "authorized": [
+            "lambda:StopDurableExecutionsByFunction"
           ]
         },
         {
@@ -12451,6 +15169,8 @@
             "lambda"
           ],
           "authorized": [
+            "lambda:AssociateRuntimeAlias",
+            "lambda:AssociateRuntimeVersion",
             "lambda:GetLayerVersion",
             "lambda:PassCapacityProvider",
             "iam:PassRole",
@@ -12473,6 +15193,15 @@
           ],
           "authorized": [
             "lambda:UpdateFunctionUrlConfig"
+          ]
+        },
+        {
+          "name": "UpdateLayer",
+          "sdk": [
+            "lambda"
+          ],
+          "authorized": [
+            "lambda:UpdateLayer"
           ]
         },
         {
@@ -12506,6 +15235,33 @@
           ]
         },
         {
+          "name": "UpdateRuntime",
+          "sdk": [
+            "lambda-core"
+          ],
+          "authorized": [
+            "lambda:UpdateRuntime"
+          ]
+        },
+        {
+          "name": "UpdateRuntimeAlias",
+          "sdk": [
+            "lambda-core"
+          ],
+          "authorized": [
+            "lambda:UpdateRuntimeAlias"
+          ]
+        },
+        {
+          "name": "UpdateRuntimeVersion",
+          "sdk": [
+            "lambda-core"
+          ],
+          "authorized": [
+            "lambda:UpdateRuntimeVersion"
+          ]
+        },
+        {
           "name": "UpdateWebFunctionEndpoint",
           "sdk": [
             "lambda-web"
@@ -12534,6 +15290,27 @@
           "name": "AddPermission",
           "isList": false,
           "isPermissionManagement": true,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "AssociateRuntimeAlias",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "AssociateRuntimeVersion",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CancelDurableExecutionJob",
+          "isList": false,
+          "isPermissionManagement": false,
           "isTaggingOnly": false,
           "isWrite": true
         },
@@ -12594,6 +15371,13 @@
           "isWrite": true
         },
         {
+          "name": "CreateLayer",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "CreateMicrovmAuthToken",
           "isList": false,
           "isPermissionManagement": false,
@@ -12616,6 +15400,27 @@
         },
         {
           "name": "CreateNetworkConnector",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CreateRuntime",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CreateRuntimeAlias",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CreateRuntimeVersion",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -12664,6 +15469,13 @@
           "isWrite": true
         },
         {
+          "name": "DeleteDurableExecution",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "DeleteEventSourceMapping",
           "isList": false,
           "isPermissionManagement": false,
@@ -12700,6 +15512,13 @@
         },
         {
           "name": "DeleteFunctionUrlConfig",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteLayer",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -12744,6 +15563,27 @@
           "name": "DeleteResourcePolicy",
           "isList": false,
           "isPermissionManagement": true,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteRuntime",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteRuntimeAlias",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteRuntimeVersion",
+          "isList": false,
+          "isPermissionManagement": false,
           "isTaggingOnly": false,
           "isWrite": true
         },
@@ -12825,6 +15665,13 @@
           "isWrite": false
         },
         {
+          "name": "GetDurableExecutionJob",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
           "name": "GetDurableExecutionState",
           "isList": false,
           "isPermissionManagement": false,
@@ -12889,6 +15736,13 @@
         },
         {
           "name": "GetFunctionUrlConfig",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetLayer",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -12965,7 +15819,28 @@
           "isWrite": false
         },
         {
+          "name": "GetRuntime",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetRuntimeAlias",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
           "name": "GetRuntimeManagementConfig",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetRuntimeVersion",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -13043,6 +15918,13 @@
         },
         {
           "name": "ListCodeSigningConfigs",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListDurableExecutionJobs",
           "isList": true,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -13175,6 +16057,27 @@
           "isWrite": false
         },
         {
+          "name": "ListRuntimeAliases",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListRuntimeVersions",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListRuntimes",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
           "name": "ListTags",
           "isList": false,
           "isPermissionManagement": false,
@@ -13218,6 +16121,13 @@
         },
         {
           "name": "PassNetworkConnector",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PauseDurableExecution",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -13308,6 +16218,20 @@
           "isWrite": true
         },
         {
+          "name": "RestoreRuntime",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "ResumeDurableExecution",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "ResumeMicrovm",
           "isList": false,
           "isPermissionManagement": false,
@@ -13344,6 +16268,13 @@
         },
         {
           "name": "StopDurableExecution",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "StopDurableExecutionsByFunction",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -13441,6 +16372,13 @@
           "isWrite": true
         },
         {
+          "name": "UpdateLayer",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "UpdateMicrovmImage",
           "isList": false,
           "isPermissionManagement": false,
@@ -13462,6 +16400,27 @@
           "isWrite": true
         },
         {
+          "name": "UpdateRuntime",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "UpdateRuntimeAlias",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "UpdateRuntimeVersion",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "UpdateWebFunctionEndpoint",
           "isList": false,
           "isPermissionManagement": false,
@@ -13474,8 +16433,8 @@
       "prefix": "logs",
       "url": "https://servicereference.us-east-1.amazonaws.com/v1/logs/logs.json",
       "version": "v1.5",
-      "modified": 1792604707,
-      "sha256": "927b60e7fe3fa10276f5a95dddf3dca03c330da1e382ea709d33c2ed6e3d53f1",
+      "modified": 1797441164,
+      "sha256": "ed7fc383c98507ec0bc31f639662f52a264471c6c437e4435e054d486cf60e51",
       "operations": [
         {
           "name": "AssociateKmsKey",
@@ -14351,6 +17310,7 @@
             "logs"
           ],
           "authorized": [
+            "iam:PassRole",
             "logs:PutIntegration"
           ]
         },
@@ -14461,6 +17421,7 @@
             "logs:DescribeLogGroups",
             "logs:DescribeQueryDefinitions",
             "logs:FilterLogEvents",
+            "iam:PassRole",
             "logs:StartQuery",
             "logs:Unmask"
           ]
@@ -15515,8 +18476,8 @@
       "prefix": "s3",
       "url": "https://servicereference.us-east-1.amazonaws.com/v1/s3/s3.json",
       "version": "v1.5",
-      "modified": 1792604714,
-      "sha256": "42a0406559f357e77fad1e4a77c1d3d9aa62bc90da4dd990c13149ae92147c6d",
+      "modified": 1796756524,
+      "sha256": "60b19b1a04a330a87aa8e90a9f84f65859d21975bf3876fb04a4023c3708ae4b",
       "operations": [
         {
           "name": "AbortMultipartUpload",
@@ -16225,6 +19186,13 @@
           ]
         },
         {
+          "name": "GetBucketDefaultStorageClass",
+          "sdk": [
+            "s3"
+          ],
+          "authorized": []
+        },
+        {
           "name": "GetBucketEncryption",
           "sdk": [
             "s3"
@@ -16554,6 +19522,13 @@
           "authorized": [
             "s3:GetObject"
           ]
+        },
+        {
+          "name": "GetPart",
+          "sdk": [
+            "s3"
+          ],
+          "authorized": []
         },
         {
           "name": "GetPublicAccessBlock",
@@ -16921,6 +19896,13 @@
           "authorized": [
             "s3:PutBucketCORS"
           ]
+        },
+        {
+          "name": "PutBucketDefaultStorageClass",
+          "sdk": [
+            "s3"
+          ],
+          "authorized": []
         },
         {
           "name": "PutBucketEncryption",
@@ -17754,6 +20736,13 @@
           "isWrite": false
         },
         {
+          "name": "GetBucketDefaultStorageClass",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
           "name": "GetBucketLocation",
           "isList": false,
           "isPermissionManagement": false,
@@ -17853,6 +20842,13 @@
         },
         {
           "name": "GetEncryptionConfiguration",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetIncompleteUpload",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -18287,6 +21283,13 @@
         },
         {
           "name": "PutBucketCORS",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutBucketDefaultStorageClass",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -18827,9 +21830,20 @@
       "prefix": "secretsmanager",
       "url": "https://servicereference.us-east-1.amazonaws.com/v1/secretsmanager/secretsmanager.json",
       "version": "v1.5",
-      "modified": 1792604702,
-      "sha256": "9744f210a6c6995508505ee8bf953a465a8f445cc9619569b485c2186542c1f8",
+      "modified": 1797441162,
+      "sha256": "020d434f4c07ecfc0ab7b8304b877323c5e3db06a01e872c7c192b18431f15e1",
       "operations": [
+        {
+          "name": "AssociateCrossAccountReplica",
+          "sdk": [
+            "secretsmanager"
+          ],
+          "authorized": [
+            "secretsmanager:AssociateCrossAccountReplica",
+            "secretsmanager:GetSecretValue",
+            "iam:PassRole"
+          ]
+        },
         {
           "name": "BatchGetSecretValue",
           "sdk": [
@@ -18857,6 +21871,7 @@
           ],
           "authorized": [
             "secretsmanager:CreateSecret",
+            "secretsmanager:PutResourcePolicy",
             "secretsmanager:ReplicateSecretToRegions",
             "secretsmanager:TagResource"
           ]
@@ -18889,6 +21904,15 @@
           ]
         },
         {
+          "name": "DisassociateCrossAccountReplica",
+          "sdk": [
+            "secretsmanager"
+          ],
+          "authorized": [
+            "secretsmanager:DisassociateCrossAccountReplica"
+          ]
+        },
+        {
           "name": "GetRandomPassword",
           "sdk": [
             "secretsmanager"
@@ -18913,6 +21937,15 @@
           ],
           "authorized": [
             "secretsmanager:GetSecretValue"
+          ]
+        },
+        {
+          "name": "ListResourcePolicies",
+          "sdk": [
+            "secretsmanager"
+          ],
+          "authorized": [
+            "secretsmanager:ListResourcePolicies"
           ]
         },
         {
@@ -18994,6 +22027,7 @@
             "secretsmanager"
           ],
           "authorized": [
+            "secretsmanager:DeleteResourcePolicy",
             "secretsmanager:StopReplicationToReplica"
           ]
         },
@@ -19046,6 +22080,20 @@
       ],
       "actions": [
         {
+          "name": "AcceptCrossAccountReplication",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "AssociateCrossAccountReplica",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "BatchGetSecretValue",
           "isList": false,
           "isPermissionManagement": false,
@@ -19088,6 +22136,13 @@
           "isWrite": false
         },
         {
+          "name": "DisassociateCrossAccountReplica",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "GetRandomPassword",
           "isList": false,
           "isPermissionManagement": false,
@@ -19103,6 +22158,13 @@
         },
         {
           "name": "GetSecretValue",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListResourcePolicies",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -19212,8 +22274,8 @@
       "prefix": "ses",
       "url": "https://servicereference.us-east-1.amazonaws.com/v1/ses/ses.json",
       "version": "v1.5",
-      "modified": 1792604689,
-      "sha256": "38eeff855e92589fd86d2e5493f863cfa96ef60c207e64cc0788c6bbfe866e85",
+      "modified": 1797548514,
+      "sha256": "644cd79877e242171c7d1368876d0933bcf7be974c535c29e3ec5e664703ceac",
       "operations": [
         {
           "name": "AssociateEmailIdentityCertificate",
@@ -19386,6 +22448,15 @@
           ]
         },
         {
+          "name": "CreateDnsSetupUrl",
+          "sdk": [
+            "sesv2"
+          ],
+          "authorized": [
+            "ses:CreateDnsSetupUrl"
+          ]
+        },
+        {
           "name": "CreateEmailIdentity",
           "sdk": [
             "pinpoint-email",
@@ -19430,7 +22501,9 @@
             "sesv2"
           ],
           "authorized": [
-            "ses:CreateImportJob"
+            "ses:CreateImportJob",
+            "ses:GetEmailAddressInsights",
+            "ses:GetSuppressedDestination"
           ]
         },
         {
@@ -20145,6 +23218,15 @@
           ]
         },
         {
+          "name": "GetHealth",
+          "sdk": [
+            "sesv2"
+          ],
+          "authorized": [
+            "ses:GetHealth"
+          ]
+        },
+        {
           "name": "GetIdentityDkimAttributes",
           "sdk": [
             "ses"
@@ -20232,6 +23314,15 @@
           ],
           "authorized": [
             "ses:GetMultiRegionEndpoint"
+          ]
+        },
+        {
+          "name": "GetRecommendation",
+          "sdk": [
+            "sesv2"
+          ],
+          "authorized": [
+            "ses:GetRecommendation"
           ]
         },
         {
@@ -20404,6 +23495,7 @@
             "sesv2"
           ],
           "authorized": [
+            "ses:GetContact",
             "ses:ListContacts"
           ]
         },
@@ -20557,6 +23649,15 @@
           ]
         },
         {
+          "name": "ListRecommendationEvents",
+          "sdk": [
+            "sesv2"
+          ],
+          "authorized": [
+            "ses:ListRecommendationEvents"
+          ]
+        },
+        {
           "name": "ListRecommendations",
           "sdk": [
             "sesv2"
@@ -20674,6 +23775,15 @@
           ],
           "authorized": [
             "ses:PutAccountDedicatedIpWarmupAttributes"
+          ]
+        },
+        {
+          "name": "PutAccountDeliveryAttributes",
+          "sdk": [
+            "sesv2"
+          ],
+          "authorized": [
+            "ses:PutAccountDeliveryAttributes"
           ]
         },
         {
@@ -20935,7 +24045,8 @@
             "sesv2"
           ],
           "authorized": [
-            "ses:SendBulkEmail"
+            "ses:SendBulkEmail",
+            "ses:SendBulkTemplatedEmail"
           ]
         },
         {
@@ -20962,7 +24073,11 @@
             "ses",
             "sesv2"
           ],
-          "authorized": []
+          "authorized": [
+            "ses:SendEmail",
+            "ses:SendRawEmail",
+            "ses:SendTemplatedEmail"
+          ]
         },
         {
           "name": "SendRawEmail",
@@ -21269,6 +24384,15 @@
           ]
         },
         {
+          "name": "UpdateRecommendation",
+          "sdk": [
+            "sesv2"
+          ],
+          "authorized": [
+            "ses:UpdateRecommendation"
+          ]
+        },
+        {
           "name": "UpdateRelay",
           "sdk": [
             "mailmanager"
@@ -21489,6 +24613,13 @@
         },
         {
           "name": "CreateDeliverabilityTestReport",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CreateDnsSetupUrl",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -22062,6 +25193,13 @@
           "isWrite": false
         },
         {
+          "name": "GetHealth",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
           "name": "GetIdentityDkimAttributes",
           "isList": false,
           "isPermissionManagement": false,
@@ -22126,6 +25264,13 @@
         },
         {
           "name": "GetMultiRegionEndpoint",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetRecommendation",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -22377,6 +25522,13 @@
           "isWrite": false
         },
         {
+          "name": "ListRecommendationEvents",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
           "name": "ListRecommendations",
           "isList": false,
           "isPermissionManagement": false,
@@ -22462,6 +25614,13 @@
         },
         {
           "name": "PutAccountDedicatedIpWarmupAttributes",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutAccountDeliveryAttributes",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -22917,6 +26076,13 @@
         },
         {
           "name": "UpdateReceiptRule",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "UpdateRecommendation",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -24050,8 +27216,8 @@
       "prefix": "ssm",
       "url": "https://servicereference.us-east-1.amazonaws.com/v1/ssm/ssm.json",
       "version": "v1.5",
-      "modified": 1792604712,
-      "sha256": "c7de3c0eb97c48594a268629e5bcea9f3f05e1605d138bfa5e9ea5c4292e1ee7",
+      "modified": 1796756524,
+      "sha256": "44f31293e8eb5b4d9f5eea6ecf13a7ea8a40676eb645698b9de0f5a365636ce5",
       "operations": [
         {
           "name": "AddTagsToResource",
@@ -24309,6 +27475,15 @@
           ],
           "authorized": [
             "ssm:DeleteResourcePolicy"
+          ]
+        },
+        {
+          "name": "DeregisterDefaultHostManagementConfiguration",
+          "sdk": [
+            "ssm"
+          ],
+          "authorized": [
+            "ssm:DeregisterDefaultHostManagementConfiguration"
           ]
         },
         {
@@ -25134,6 +28309,16 @@
           ]
         },
         {
+          "name": "RegisterDefaultHostManagementConfiguration",
+          "sdk": [
+            "ssm"
+          ],
+          "authorized": [
+            "iam:PassRole",
+            "ssm:RegisterDefaultHostManagementConfiguration"
+          ]
+        },
+        {
           "name": "RegisterDefaultPatchBaseline",
           "sdk": [
             "ssm"
@@ -25262,6 +28447,7 @@
             "ssm"
           ],
           "authorized": [
+            "ssm:AddTagsToResource",
             "ssm:StartExecutionPreview"
           ]
         },
@@ -25639,6 +28825,13 @@
           "name": "DeleteResourcePolicy",
           "isList": false,
           "isPermissionManagement": true,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeregisterDefaultHostManagementConfiguration",
+          "isList": false,
+          "isPermissionManagement": false,
           "isTaggingOnly": false,
           "isWrite": true
         },
@@ -26325,6 +29518,13 @@
           "name": "PutResourcePolicy",
           "isList": false,
           "isPermissionManagement": true,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "RegisterDefaultHostManagementConfiguration",
+          "isList": false,
+          "isPermissionManagement": false,
           "isTaggingOnly": false,
           "isWrite": true
         },
@@ -27233,8 +30433,8 @@
       "prefix": "sts",
       "url": "https://servicereference.us-east-1.amazonaws.com/v1/sts/sts.json",
       "version": "v1.5",
-      "modified": 1792604715,
-      "sha256": "06caa6df94aada85e79390a4089d786e4823820bf16dd0672f9b6bed4f96e5c4",
+      "modified": 1796756525,
+      "sha256": "c3e6fccd9cee6ef0a0fbb1ba916b5b291b72391c54bc5b8fbe6d11a2cc46d0e3",
       "operations": [
         {
           "name": "AssumeRole",
@@ -27299,6 +30499,15 @@
           ]
         },
         {
+          "name": "GetCertificate",
+          "sdk": [
+            "sts"
+          ],
+          "authorized": [
+            "sts:GetCertificate"
+          ]
+        },
+        {
           "name": "GetDelegatedAccessToken",
           "sdk": [
             "sts"
@@ -27318,6 +30527,15 @@
           ]
         },
         {
+          "name": "GetScopedCredentials",
+          "sdk": [
+            "sts"
+          ],
+          "authorized": [
+            "sts:GetScopedCredentials"
+          ]
+        },
+        {
           "name": "GetSessionToken",
           "sdk": [
             "sts"
@@ -27327,13 +30545,32 @@
           ]
         },
         {
+          "name": "GetTrustBundles",
+          "sdk": [
+            "sts"
+          ],
+          "authorized": [
+            "sts:GetTrustBundles"
+          ]
+        },
+        {
           "name": "GetWebIdentityToken",
           "sdk": [
             "sts"
           ],
           "authorized": [
             "sts:GetWebIdentityToken",
+            "sts:SetWebIdentityTokenScope",
             "sts:TagGetWebIdentityToken"
+          ]
+        },
+        {
+          "name": "IssueWorkloadIdentityContext",
+          "sdk": [
+            "sts"
+          ],
+          "authorized": [
+            "sts:IssueWorkloadIdentityContext"
           ]
         }
       ],
@@ -27388,6 +30625,13 @@
           "isWrite": false
         },
         {
+          "name": "GetCertificate",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
           "name": "GetDelegatedAccessToken",
           "isList": false,
           "isPermissionManagement": false,
@@ -27396,6 +30640,13 @@
         },
         {
           "name": "GetFederationToken",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "GetScopedCredentials",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -27416,7 +30667,21 @@
           "isWrite": false
         },
         {
+          "name": "GetTrustBundles",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
           "name": "GetWebIdentityToken",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "IssueWorkloadIdentityContext",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,
@@ -27431,6 +30696,13 @@
         },
         {
           "name": "SetSourceIdentity",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "SetWebIdentityTokenScope",
           "isList": false,
           "isPermissionManagement": false,
           "isTaggingOnly": false,

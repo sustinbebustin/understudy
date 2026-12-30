@@ -116,3 +116,11 @@ On 2026-10-26 the maintainer approved the dependencies testcontainers.md 8.10 na
 - `testcontainers/go/.golangci.yml` mirrors the table in two `depguard` lists: package code may import the standard library, testcontainers-go, moby `api` and understudy's `admin`; tests add the SDK and moby `client`. Anything under understudy's `internal/` is refused by both.
 - Test-only requirements still appear in a consumer's module graph as go.mod entries, as LocalStack's SDK requirements do (testcontainers.md 4.1). They are never linked into a consumer's binary unless the consumer imports them.
 - The root `.golangci.yml` rules (the clock, `panic`) do not apply: the module is a library running in its users' tests, not the emulator. It still never calls `panic`, and it turns a panic from tc-go's `MustExtractDockerSocket` into an error.
+
+## Amendment 2026-12-30: the ECR model
+
+One more model is vendored verbatim from the same `api-models-aws` commit, `1cfdfb4bb9ea858e65623e66d73af04bec353201`, so the 21 files before it are unchanged: ECR (`ecr`, version 2015-09-21, 58 operations). `UPSTREAM.json` records its git blob SHA-1 and sha256. understudy serves ECR as a control plane with no registry ([ecr.md 11.1](../research/ecr.md#111-depth)).
+
+`actions.json` gains the `ecr` IAM prefix. The Service Reference has no versions to pin and `-service-reference` reads every service again, so the file also takes AWS's changes to the other services since 2026-10-26. In the generated tables those change secondary actions only, except that IAM's `UpdateDelegationRequest`, which is not bound, gains the action it lacked.
+
+The two networked modes were run on 2026-12-29; everything after them is offline as before. No Go dependency is added.
