@@ -65,9 +65,10 @@ const (
 		"ApiEndpoint names the emulator (http://<api-id>.execute-api.<region>.localhost:<port>), not amazonaws.com"
 	// createVersionNote and emptyUpdateNote disclose the two halves of
 	// checkAPIMembers' version minimum, neither recorded: CreateApi's 1 is
-	// Terraform's validator, and UpdateApi's 0 with the clearing is the
+	// the model's documentation of the member and Terraform's validator,
+	// and UpdateApi's 0 with the clearing is the
 	// apigatewayv2.api.empty-update switch (apigateway-http.md 2.4, 9.1).
-	createVersionNote = "an empty version is refused, which no source shows AWS doing on a create (inferred)"
+	createVersionNote = "an empty version is refused: AWS's model documents the member as 1 to 64 characters, which no length trait enforces, and the refusal itself is unrecorded (inferred)"
 	emptyUpdateNote   = "an empty version or description clears the member, and the answer, GetApi and GetApis then leave it out " +
 		"(inferred from the Terraform provider's acceptance tests, which pass against AWS; unrecorded, APIGW2-19: " +
 		`whether AWS leaves the member out or answers "" is not known)`

@@ -81,9 +81,11 @@ func refuseQuickCreate(op string, target, routeKey, credentials *string) *awserr
 // checkAPIMembers checks the members of an API that are present: name
 // 1..128, description 0..1024 and version minVersion..64 characters
 // (13.5), and a route selection expression of an HTTP API. The bounds are
-// Terraform's validators, which run on a configured value only, so they
-// are inferred for AWS (2.4); the texts are inferred too (APIGW2-01) and
-// name the constraint.
+// the ones the model documents for the three shapes, with no length trait
+// to enforce them, and Terraform's validators, which run on a configured
+// value only; no recording shows AWS refusing a length, so they are
+// inferred (2.4). The texts are inferred too (APIGW2-01) and name the
+// constraint.
 func checkAPIMembers(name, description, version *string, minVersion int, routeSelection *string) *awserr.Error {
 	for _, l := range []struct {
 		member         string

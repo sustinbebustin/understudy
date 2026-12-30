@@ -56,8 +56,11 @@ func TestCoverageMarks(t *testing.T) {
 		// apigateway-http.md 3.6).
 		tagsNote = `a tag key or value over its length limit is refused with AWS's recorded text as valid JSON, where AWS's body escapes its quotes as \' and is not JSON, so an AWS SDK reports AWS's whole body as the message`
 		// No recording sends an empty version or description
-		// (apigateway-http.md 2.4, 9.1); APIGW2-19 would (14.19).
-		createVersionNote = "an empty version is refused, which no source shows AWS doing on a create (inferred)"
+		// (apigateway-http.md 2.4, 9.1); APIGW2-19 would (14.19). The
+		// model documents a version as 1 to 64 characters on CreateApi and
+		// UpdateApi alike, so the note names it as the ground of the
+		// create's refusal and says the refusal itself is unrecorded.
+		createVersionNote = "an empty version is refused: AWS's model documents the member as 1 to 64 characters, which no length trait enforces, and the refusal itself is unrecorded (inferred)"
 		emptyUpdateNote   = "an empty version or description clears the member, and the answer, GetApi and GetApis then leave it out (inferred from the Terraform provider's acceptance tests, which pass against AWS; unrecorded, APIGW2-19: whether AWS leaves the member out or answers \"\" is not known)"
 	)
 	want := map[string]registry.BindCoverage{

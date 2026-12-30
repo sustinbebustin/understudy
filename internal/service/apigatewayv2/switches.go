@@ -355,8 +355,9 @@ func PayloadSwitch() fidelity.Switch[PayloadChoices] {
 // which no length trait enforces. Whether AWS then leaves the members out
 // or answers "" is not known, since the provider reads both alike;
 // understudy leaves them out, as it does one never set. CreateApi keeps
-// 1 to 64: nothing shows AWS taking an empty version there. APIGW2-19
-// would record all of it (14.19).
+// 1 to 64, which the same documentation gives for it: nothing shows AWS
+// taking an empty version there, and nothing records it refusing one.
+// APIGW2-19 would record the update (14.19).
 func EmptyUpdateSwitch() fidelity.Switch[EmptyUpdate] {
 	return fidelity.Switch[EmptyUpdate]{
 		Name:   "apigatewayv2.api.empty-update",
