@@ -1,6 +1,8 @@
-// Package awsquery is the codec for the awsQuery protocol (ARCHITECTURE.md
-// 6.2): SNS, IAM, STS, CloudWatch's legacy clients and SQS's legacy
-// clients. It is built on form for requests and xmlw for responses.
+// Package awsquery is the codec for the two Query protocols (ARCHITECTURE.md
+// 6.2): awsQuery, for SNS, IAM, STS, SES v1, CloudWatch's legacy clients and
+// SQS's legacy clients, and its variant ec2Query, for EC2. It is built on
+// form for requests and xmlw for responses. What follows is awsQuery;
+// EC2Codec's differences are at the end.
 //
 // The Codec serves the edge in four steps. Claim decides from the method,
 // the Content-Type essence and the Action and Version parameters whether a
@@ -109,4 +111,8 @@
 //     no null and an absent element reads as an absent value. Documents
 //     and streaming members are refused as generator bugs: awsQuery
 //     carries neither.
+//
+// EC2Codec is the codec for the ec2Query protocol, which Smithy defines as
+// awsQuery with other request keys and envelopes (ADR 0021). It shares the
+// form decoder, told which keys to look for, and the XML serializer.
 package awsquery

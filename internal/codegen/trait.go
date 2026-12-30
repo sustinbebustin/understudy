@@ -48,6 +48,8 @@ const (
 	traitAWSJSON10       = "aws.protocols#awsJson1_0"
 	traitAWSJSON11       = "aws.protocols#awsJson1_1"
 	traitAWSQuery        = "aws.protocols#awsQuery"
+	traitEC2Query        = "aws.protocols#ec2Query"
+	traitEC2QueryName    = "aws.protocols#ec2QueryName"
 	traitRESTJSON1       = "aws.protocols#restJson1"
 	traitRESTXML         = "aws.protocols#restXml"
 	traitRPCv2CBOR       = "smithy.protocols#rpcv2Cbor"
@@ -133,6 +135,8 @@ func traitClasses() map[string]Class {
 		traitAWSJSON10:                  Honor,
 		traitAWSJSON11:                  Honor,
 		traitAWSQuery:                   Honor,
+		traitEC2Query:                   Honor,
+		traitEC2QueryName:               Honor,
 		traitRESTJSON1:                  Honor,
 		traitRESTXML:                    Honor,
 		traitRPCv2CBOR:                  Honor,
@@ -176,8 +180,8 @@ func traitClasses() map[string]Class {
 		// httpChecksum. uniqueItems has no AWS model use and no AWS error
 		// text; the corpus's uniqueItems cases are skip-listed with the
 		// smithy-rs reason (smithy-protocol-tests.md 4.2). The rest describe
-		// trait definitions, ec2Query and rpcv2Json, which no generated
-		// service speaks, or client concerns.
+		// trait definitions, rpcv2Json, which no generated service speaks,
+		// or client concerns.
 		"smithy.api#eventHeader":          Honor,
 		"smithy.api#httpChecksumRequired": Honor,
 		"smithy.api#uniqueItems":          Ignore,
@@ -191,8 +195,6 @@ func traitClasses() map[string]Class {
 		"smithy.api#traitValidators":      Ignore,
 		"smithy.api#protocolDefinition":   Ignore,
 		"smithy.api#authDefinition":       Ignore,
-		"aws.protocols#ec2Query":          Ignore,
-		"aws.protocols#ec2QueryName":      Ignore,
 		"smithy.protocols#rpcv2Json":      Ignore,
 
 		"aws.api#clientDiscoveredEndpoint": Ignore,

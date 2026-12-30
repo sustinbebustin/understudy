@@ -17,7 +17,7 @@ const (
 	cborFamily family = iota + 1
 	// jsonFamily is awsJson 1.0 and 1.1 (rule 6): the X-Amz-Target prefix.
 	jsonFamily
-	// queryFamily is awsQuery (rule 7): the Version parameter.
+	// queryFamily is awsQuery and ec2Query (rule 7): the Version parameter.
 	queryFamily
 	// restFamily is restJson1 and restXml (rule 8): the route table.
 	restFamily
@@ -31,7 +31,7 @@ func familyOf(p ref.ProtocolID) (family, bool) {
 		return cborFamily, true
 	case ref.AWSJSON10, ref.AWSJSON11:
 		return jsonFamily, true
-	case ref.AWSQuery:
+	case ref.AWSQuery, ref.EC2Query:
 		return queryFamily, true
 	case ref.RESTJSON1, ref.RESTXML:
 		return restFamily, true
@@ -95,7 +95,7 @@ func apart(s, other *Service) error {
 			}
 		case queryFamily:
 			if s.QueryVersion == other.QueryVersion {
-				return same(fmt.Sprintf("both speak awsQuery at Version %q", s.QueryVersion))
+				return same(fmt.Sprintf("both speak a Query protocol at Version %q", s.QueryVersion))
 			}
 		case restFamily:
 			if err := restApart(s, other); err != nil {

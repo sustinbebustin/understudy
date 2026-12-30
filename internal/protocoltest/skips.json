@@ -72,6 +72,36 @@
       "reason": "Tests that clients tolerate ResponseMetadata on a no-output response. It states no bodyMediaType, so the body compares byte for byte, and its RequestId is the client fixture's, not one a server mints."
     },
     {
+      "protocol": "ec2query", "kind": "request", "id": "Ec2EmptyQueryLists",
+      "category": "client-only",
+      "reason": "Asserts a client sends no key for an empty list; the server sees no key and cannot tell an empty list from an absent one."
+    },
+    {
+      "protocol": "ec2query", "kind": "request", "id": "SDKAppendsGzipAndIgnoresHttpProvidedEncoding_ec2Query",
+      "category": "client-only",
+      "reason": "requestCompression: asserts the SDK gzips the body; the request is only a Content-Encoding header, with no Action and no body (smithy-protocol-tests.md 4.2)."
+    },
+    {
+      "protocol": "ec2query", "kind": "request", "id": "SDKAppliedContentEncoding_ec2Query",
+      "category": "client-only",
+      "reason": "requestCompression: asserts the SDK gzips the body; the request is only a Content-Encoding header, with no Action and no body (smithy-protocol-tests.md 4.2)."
+    },
+    {
+      "protocol": "ec2query", "kind": "response", "id": "Ec2ComplexError",
+      "category": "corpus-bug",
+      "reason": "The expected body carries <Message>Hi</Message>, which ComplexError does not model and the params do not set; a server sends only modeled members, as for the restXml ComplexError (smithy-protocol-tests.md 11.3)."
+    },
+    {
+      "protocol": "ec2query", "kind": "response", "id": "Ec2QueryDateTimeWithNegativeOffset",
+      "category": "client-only",
+      "reason": "Tests that clients parse a date-time with a UTC offset; a server writes the instant in UTC."
+    },
+    {
+      "protocol": "ec2query", "kind": "response", "id": "Ec2QueryDateTimeWithPositiveOffset",
+      "category": "client-only",
+      "reason": "Tests that clients parse a date-time with a UTC offset; a server writes the instant in UTC."
+    },
+    {
       "protocol": "restjson1", "kind": "request", "id": "RestJsonHttpEmptyPrefixHeadersRequestServer",
       "category": "corpus-bug",
       "reason": "The request carries no credentials, which route a restJson1 request to a service other than Lambda by their signing name (ADR 0019), and its params bind every request header through an empty httpPrefixHeaders prefix yet list only the case's two. Signed, as the bench sends it, the map also holds Authorization and X-Amz-Date; unsigned, no route reaches the service. Whether AWS binds credential headers into an empty-prefix map is unknown."

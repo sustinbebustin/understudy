@@ -17,7 +17,7 @@ func TestServiceDescriptorIsAccepted(t *testing.T) {
 	if !ok || svc.ID != "sqs" {
 		t.Fatalf("ByJSONTarget(AmazonSQS) = %v, %v", svc, ok)
 	}
-	op, ok := r.ByQueryAction("SendMessage", "2012-11-05")
+	op, ok := r.ByQueryAction(ref.AWSQuery, "SendMessage", "2012-11-05")
 	if !ok || op != &descSendMessage {
 		t.Fatalf("ByQueryAction(SendMessage) = %v, %v", op, ok)
 	}

@@ -167,7 +167,7 @@ type Family uint8
 // carries in full (error-matrix.md H8), so it is no family here.
 const (
 	JSONFamily  Family = iota + 1 // awsJson1_0, awsJson1_1, restJson1, rpcv2Cbor
-	QueryFamily                   // awsQuery
+	QueryFamily                   // awsQuery, ec2Query
 )
 
 // FamilyOf returns the family of protocol p, or false for restXml and raw.
@@ -175,7 +175,7 @@ func FamilyOf(p ref.ProtocolID) (Family, bool) {
 	switch p {
 	case ref.AWSJSON10, ref.AWSJSON11, ref.RESTJSON1, ref.RPCv2CBOR:
 		return JSONFamily, true
-	case ref.AWSQuery:
+	case ref.AWSQuery, ref.EC2Query:
 		return QueryFamily, true
 	case ref.RESTXML, ref.Raw:
 		return 0, false

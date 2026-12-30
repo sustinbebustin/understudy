@@ -39,7 +39,7 @@ func TestSigningRefusalsSayWhyNoRuleTellsThePairApart(t *testing.T) {
 		{
 			"awsQuery at one Version",
 			pair(ref.AWSQuery, func(a, b *registry.Service) { a.QueryVersion, b.QueryVersion = "2010-12-01", "2010-12-01" }),
-			`signing name "shared" is also service "one"'s, and no claim rule tells their requests apart: both speak awsQuery at Version "2010-12-01"`,
+			`signing name "shared" is also service "one"'s, and no claim rule tells their requests apart: both speak a Query protocol at Version "2010-12-01"`,
 		},
 		{
 			"awsJson without prefixes",

@@ -236,6 +236,7 @@ type MemberIR struct {
 	DefaultKind     DefaultKind
 	JSONName        string
 	XMLName         string
+	EC2QueryName    string
 	XMLFlattened    bool
 	XMLAttribute    bool
 	XMLNamespace    *smithy.XMLNamespace

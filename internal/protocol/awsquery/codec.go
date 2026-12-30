@@ -45,6 +45,11 @@ func MaxRequestBytes(op *registry.Operation) int64 {
 // answer; a body that cannot be read is RequestAborted, or the edge's own
 // error when its body cap stopped the read.
 func (Codec) Decode(r *http.Request, op *registry.Operation, in smithy.Deserializable) *awserr.Error {
+	return decode(r, op, in, query)
+}
+
+// decode is Decode for either Query protocol.
+func decode(r *http.Request, op *registry.Operation, in smithy.Deserializable, d dialect) *awserr.Error {
 	text, aerr := formText(r, op)
 	if aerr != nil {
 		return aerr
@@ -56,7 +61,7 @@ func (Codec) Decode(r *http.Request, op *registry.Operation, in smithy.Deseriali
 	if path, ok := queuePath(r, op.Service); ok {
 		v.Add("QueueUrl", queueURL(r, path))
 	}
-	err := in.Deserialize(newDeserializer(v))
+	err := in.Deserialize(newDeserializer(v, d))
 	if err == nil {
 		return nil
 	}
@@ -208,16 +213,8 @@ func errorBody(svc *registry.Service, requestID string, e *awserr.Error, fields 
 	if env.detail {
 		s.leaf("Detail", "")
 	}
-	if v, ok := e.WireMembers(); ok {
-		// The value's structure has no element of its own: its members
-		// are children of <Error>, as an output's are of <OpResult>.
-		v.Serialize(s)
-		if err := s.done(); err != nil {
-			return nil, &membersError{shape: e.ID.Shape, err: err}
-		}
-	}
-	for _, f := range fields {
-		s.leaf(f.Name, f.Value)
+	if err := errorDetails(s, e, fields); err != nil {
+		return nil, err
 	}
 	s.end()
 	s.leaf("RequestId", requestID)
@@ -226,6 +223,24 @@ func errorBody(svc *registry.Service, requestID string, e *awserr.Error, fields 
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// errorDetails writes what follows the message inside <Error>: the members
+// of the value e carries, then fields. A value whose members do not
+// serialize is a *membersError.
+func errorDetails(s *serializer, e *awserr.Error, fields []awserr.Field) error {
+	if v, ok := e.WireMembers(); ok {
+		// The value's structure has no element of its own: its members
+		// are children of <Error>, as an output's are of <OpResult>.
+		v.Serialize(s)
+		if err := s.done(); err != nil {
+			return &membersError{shape: e.ID.Shape, err: err}
+		}
+	}
+	for _, f := range fields {
+		s.leaf(f.Name, f.Value)
+	}
+	return nil
 }
 
 // declaration is the XML declaration a service with XMLDeclaration opens

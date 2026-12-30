@@ -38,6 +38,7 @@ const (
 	AWSJSON10 ProtocolID = "awsjson1_0"
 	AWSJSON11 ProtocolID = "awsjson1_1"
 	AWSQuery  ProtocolID = "awsquery"
+	EC2Query  ProtocolID = "ec2query"
 	RESTJSON1 ProtocolID = "restjson1"
 	RESTXML   ProtocolID = "restxml"
 	RPCv2CBOR ProtocolID = "rpcv2cbor"

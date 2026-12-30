@@ -72,16 +72,20 @@ type readFrame struct {
 // directly under N when flattened; maps under entry.N.key and
 // entry.N.value (or the key and value members' xmlNames), or N.key when
 // flattened.
+//
+// ec2Query names the keys by ec2MemberKey instead and writes every list
+// flattened, whatever its traits say.
 type deserializer struct {
-	root *form.Node
-	open []readFrame
+	dialect dialect
+	root    *form.Node
+	open    []readFrame
 	// value is the node the next Read call reads: set by ReadStructMember,
 	// ReadUnion, ReadListElement and ReadMapKey.
 	value *form.Node
 }
 
-func newDeserializer(v *form.Values) *deserializer {
-	return &deserializer{root: v.Root()}
+func newDeserializer(v *form.Values, d dialect) *deserializer {
+	return &deserializer{dialect: d, root: v.Root()}
 }
 
 func (d *deserializer) ReadStruct(s *smithy.Schema) error {
@@ -105,7 +109,7 @@ func (d *deserializer) ReadStructMember() (*smithy.Member, bool, error) {
 	for top.next < len(top.schema.Members) {
 		m := top.schema.Members[top.next]
 		top.next++
-		if n, ok := present(top.node, m); ok {
+		if n, ok := d.present(top.node, m); ok {
 			d.value = n
 			return m, true, nil
 		}
@@ -120,7 +124,7 @@ func (d *deserializer) ReadUnion(s *smithy.Schema) (*smithy.Member, error) {
 		return nil, err
 	}
 	for _, m := range s.Members {
-		if n, ok := present(node, m); ok {
+		if n, ok := d.present(node, m); ok {
 			d.open = append(d.open, readFrame{kind: unionFrame, schema: s, node: node, chosen: m})
 			d.value = n
 			return m, nil
@@ -135,7 +139,7 @@ func (d *deserializer) CloseUnion() error {
 		return d.usage("CloseUnion outside a union")
 	}
 	for _, m := range top.schema.Members {
-		if _, ok := present(top.node, m); ok && m != top.chosen {
+		if _, ok := d.present(top.node, m); ok && m != top.chosen {
 			return &decodeError{Key: form.Excerpt(top.node.Key()), Message: fmt.Sprintf("union %s has more than one member set: %s and %s", top.schema.ID.Name(), top.chosen.Name, m.Name)}
 		}
 	}
@@ -149,7 +153,7 @@ func (d *deserializer) ReadList(m *smithy.Member) error {
 		return err
 	}
 	items := node
-	if !d.flattened(m) {
+	if d.dialect != ec2 && !d.flattened(m) {
 		items, _ = node.Child(elementName(listMember(m.Target), "member"))
 	}
 	f := readFrame{kind: listFrame, schema: m.Target, node: node}
@@ -428,11 +432,15 @@ func (d *deserializer) pop() { d.open = d.open[:len(d.open)-1] }
 // or map (ListArg= is an empty list). A member whose queryKeyAlias says to
 // ignore the key it shares is never present: its sibling receives the
 // values.
-func present(parent *form.Node, m *smithy.Member) (*form.Node, bool) {
+func (d *deserializer) present(parent *form.Node, m *smithy.Member) (*form.Node, bool) {
 	if a := m.QueryKeyAlias; a != nil && a.Decode == smithy.AliasIgnore {
 		return nil, false
 	}
-	n, ok := parent.Child(elementName(m, m.Name))
+	key := elementName(m, m.Name)
+	if d.dialect == ec2 {
+		key = ec2MemberKey(m)
+	}
+	n, ok := parent.Child(key)
 	if !ok {
 		return nil, false
 	}

@@ -1,6 +1,32 @@
 package awsquery
 
-import "github.com/sustinbebustin/understudy/internal/protocol/smithy"
+import (
+	"cmp"
+	"strings"
+
+	"github.com/sustinbebustin/understudy/internal/protocol/smithy"
+)
+
+// dialect is which of the two Query protocols a request form is written in.
+type dialect uint8
+
+const (
+	// query is awsQuery.
+	query dialect = iota
+	// ec2 is ec2Query.
+	ec2
+)
+
+// ec2MemberKey is m's ec2Query request key: its ec2QueryName as written,
+// else its xmlName, else its member name, either with its first letter in
+// upper case (ADR 0021). Responses use elementName, as awsQuery's do.
+func ec2MemberKey(m *smithy.Member) string {
+	if m.EC2QueryName != "" {
+		return m.EC2QueryName
+	}
+	name := cmp.Or(m.XMLName, m.Name)
+	return strings.ToUpper(name[:1]) + name[1:]
+}
 
 // elementName is m's Query key and XML element name: its xmlName, else
 // fallback (the member name, or member, key, value and entry for the

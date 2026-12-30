@@ -112,6 +112,9 @@ func TestCompareXML(t *testing.T) {
 			`<R><F><key>baz</key><value>2</value></F><F><key>foo</key><value>1</value></F></R>`,
 		},
 		"request id":        {`<E><RequestId>foo-id</RequestId></E>`, `<E><RequestId>7c1f</RequestId></E>`},
+		"ec2 request id":    {`<R><requestId>requestid</requestId></R>`, `<R><requestId>7c1f</requestId></R>`},
+		"ec2 error's id":    {`<R><RequestID>foo-id</RequestID></R>`, `<R><RequestID>7c1f</RequestID></R>`},
+		"ec2 id left out":   {`<R><a>1</a></R>`, `<R><a>1</a><requestId>7c1f</requestId></R>`},
 		"response metadata": {`<R><Result/></R>`, `<R><Result/><ResponseMetadata><RequestId>x</RequestId></ResponseMetadata></R>`},
 		"indentation":       {"<R>\n  <a>1</a>\n</R>\n", `<R><a>1</a></R>`},
 	}

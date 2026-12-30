@@ -5,6 +5,7 @@ import (
 
 	"github.com/sustinbebustin/understudy/internal/protocoltest/gen"
 	"github.com/sustinbebustin/understudy/internal/protocoltest/gen/awsquery"
+	"github.com/sustinbebustin/understudy/internal/protocoltest/gen/ec2query"
 	"github.com/sustinbebustin/understudy/internal/protocoltest/gen/jsonprotocol"
 	"github.com/sustinbebustin/understudy/internal/protocoltest/gen/jsonrpc10"
 	"github.com/sustinbebustin/understudy/internal/protocoltest/gen/nonquerycompatiblerpcv2protocol"
@@ -22,7 +23,7 @@ import (
 
 func suites() []gen.Suite {
 	return []gen.Suite{
-		awsquery.Suite(), jsonprotocol.Suite(), jsonrpc10.Suite(), nonquerycompatiblerpcv2protocol.Suite(),
+		awsquery.Suite(), ec2query.Suite(), jsonprotocol.Suite(), jsonrpc10.Suite(), nonquerycompatiblerpcv2protocol.Suite(),
 		querycompatiblejsonrpc10.Suite(), querycompatiblerpcv2protocol.Suite(), restjson.Suite(),
 		restjsonvalidation.Suite(), restxml.Suite(), restxmlwithnamespace.Suite(), rpcv2protocol.Suite(), s3.Suite(),
 	}
@@ -63,6 +64,7 @@ func TestSuitesHoldEveryServerRunnableCase(t *testing.T) {
 		ref.AWSJSON10: {26, 23, 0},
 		ref.AWSJSON11: {58 - 1, 45, 0},
 		ref.AWSQuery:  {35, 31, 0},
+		ref.EC2Query:  {27, 26, 0},
 		ref.RESTJSON1: {137 - 4, 92, 655},
 		ref.RESTXML:   {101, 77, 0},
 		ref.RPCv2CBOR: {39, 29, 0},

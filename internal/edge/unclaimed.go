@@ -167,7 +167,7 @@ func jsonMediaType(p ref.ProtocolID) string {
 		return "application/x-amz-json-1.0"
 	case ref.AWSJSON11:
 		return "application/x-amz-json-1.1"
-	case ref.AWSQuery, ref.RESTJSON1, ref.RESTXML, ref.RPCv2CBOR, ref.Raw:
+	case ref.AWSQuery, ref.EC2Query, ref.RESTJSON1, ref.RESTXML, ref.RPCv2CBOR, ref.Raw:
 	}
 	return ""
 }

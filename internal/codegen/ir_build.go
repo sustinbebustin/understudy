@@ -160,7 +160,7 @@ func (b *builder) serviceProtocols(svc *Shape) error {
 	if slices.Contains(ir.Protocols, ref.AWSJSON10) || slices.Contains(ir.Protocols, ref.AWSJSON11) {
 		ir.JSONTargetPrefix = svc.ID.Name()
 	}
-	if slices.Contains(ir.Protocols, ref.AWSQuery) {
+	if slices.Contains(ir.Protocols, ref.AWSQuery) || slices.Contains(ir.Protocols, ref.EC2Query) {
 		ir.QueryVersion = svc.Version
 	}
 	ir.QueryCompatible = svc.Traits.Has(traitQueryCompatible)

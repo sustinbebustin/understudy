@@ -26,8 +26,8 @@ type Service struct {
 	Protocols []ref.ProtocolID
 	// JSONTargetPrefix is the X-Amz-Target prefix: AmazonSQS, TrentService.
 	JSONTargetPrefix string
-	// QueryVersion is the awsQuery Version parameter, set when Protocols
-	// holds awsquery.
+	// QueryVersion is the Version parameter, set when Protocols holds
+	// awsquery or ec2query.
 	QueryVersion    string
 	XMLNamespace    string
 	QueryCompatible bool // awsQueryCompatible: JSON errors carry x-amzn-query-error

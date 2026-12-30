@@ -7,7 +7,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"slices"
 
 	"github.com/sustinbebustin/understudy/internal/protocol/form"
 	"github.com/sustinbebustin/understudy/internal/ref"
@@ -61,20 +60,9 @@ const formMediaType = "application/x-www-form-urlencoded"
 // when its Content-Encoding says so, and then put back as sent, so r.Body
 // reads from the start again.
 func (Codec) Claim(r *http.Request, reg *registry.Registry, signedFor string) Claim {
-	text, reason := claimText(r)
+	action, version, reason := actionAndVersion(r)
 	if reason != "" {
 		return Declined{Reason: reason}
-	}
-	action, _, perr := form.Lookup(text, "Action")
-	if perr != nil {
-		return Declined{Reason: "the Action parameter cannot be decoded: " + perr.Error()}
-	}
-	if action == "" {
-		return Declined{Reason: "the form has no Action parameter"}
-	}
-	version, _, perr := form.Lookup(text, "Version")
-	if perr != nil {
-		return Declined{Reason: "the Version parameter cannot be decoded: " + perr.Error()}
 	}
 	if version == "" {
 		svc, ok := unversionedSQS(r, reg, signedFor)
@@ -83,9 +71,9 @@ func (Codec) Claim(r *http.Request, reg *registry.Registry, signedFor string) Cl
 		}
 		version = svc.QueryVersion
 	}
-	op, ok := reg.ByQueryAction(action, version)
+	op, ok := reg.ByQueryAction(ref.AWSQuery, action, version)
 	if !ok {
-		svc, ok := serviceAtVersion(reg, version)
+		svc, ok := reg.ByQueryVersion(ref.AWSQuery, version)
 		if !ok {
 			return Declined{Reason: fmt.Sprintf("Version %q names no service that speaks awsQuery, or more than one", version)}
 		}
@@ -95,6 +83,27 @@ func (Codec) Claim(r *http.Request, reg *registry.Registry, signedFor string) Cl
 		return UnknownOperation{Service: op.Service, Operation: action}
 	}
 	return Claimed{Op: op}
+}
+
+// actionAndVersion returns r's Action and Version parameters, Version
+// possibly empty, or the reason r names no action of a Query service.
+func actionAndVersion(r *http.Request) (action, version, reason string) {
+	text, reason := claimText(r)
+	if reason != "" {
+		return "", "", reason
+	}
+	action, _, perr := form.Lookup(text, "Action")
+	if perr != nil {
+		return "", "", "the Action parameter cannot be decoded: " + perr.Error()
+	}
+	if action == "" {
+		return "", "", "the form has no Action parameter"
+	}
+	version, _, perr = form.Lookup(text, "Version")
+	if perr != nil {
+		return "", "", "the Version parameter cannot be decoded: " + perr.Error()
+	}
+	return action, version, ""
 }
 
 // claimText returns the form text of r, the query string of a GET or the
@@ -148,19 +157,4 @@ func peekBody(r *http.Request) ([]byte, error) {
 type replayBody struct {
 	io.Reader
 	io.Closer
-}
-
-// serviceAtVersion finds the one service that speaks awsQuery at version.
-func serviceAtVersion(reg *registry.Registry, version string) (*registry.Service, bool) {
-	var found *registry.Service
-	for _, svc := range reg.Services() {
-		if svc.QueryVersion != version || !slices.Contains(svc.Protocols, ref.AWSQuery) {
-			continue
-		}
-		if found != nil {
-			return nil, false
-		}
-		found = svc
-	}
-	return found, found != nil
 }
