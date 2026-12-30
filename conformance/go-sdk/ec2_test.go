@@ -1,90 +1,48 @@
 package gosdk_test
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/xml"
-	"io"
-	"net/http"
-	"strings"
+	"errors"
 	"testing"
-	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws/protocol/ec2query"
-	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/service/ec2"
+	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 )
 
-// ec2Answer is what an EC2 call answered: its status, its x-amzn-requestid
-// and its body.
-type ec2Answer struct {
-	status    int
-	requestID string
-	body      []byte
-}
+// Research: docs/research/ec2.md. The client speaks ec2Query, which no other
+// service does (ADR 0021).
 
-// callEC2 signs and sends an EC2 call. The SDK's EC2 client is not a
-// dependency of this suite; its signer and its error parser, which are in
-// the SDK's core module, are.
-func callEC2(t *testing.T, body string) ec2Answer {
-	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, endpoint.String()+"/", strings.NewReader(body))
-	ok(t, err, "building the EC2 call")
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	creds, err := awsCfg.Credentials.Retrieve(t.Context())
-	ok(t, err, "retrieving credentials")
-	sum := sha256.Sum256([]byte(body))
-	ok(t, v4.NewSigner().SignHTTP(t.Context(), creds, req, hex.EncodeToString(sum[:]), "ec2", region(), time.Now()), "signing the EC2 call")
-	resp, err := http.DefaultClient.Do(req)
-	ok(t, err, "sending the EC2 call")
-	defer func() {
-		if err := resp.Body.Close(); err != nil {
-			t.Errorf("closing the EC2 body: %v", err)
-		}
-	}()
-	read, err := io.ReadAll(resp.Body)
-	ok(t, err, "reading the EC2 body")
-	return ec2Answer{status: resp.StatusCode, requestID: resp.Header.Get("X-Amzn-Requestid"), body: read}
-}
-
-// TestEC2DefaultVPC finds the default VPC and its block (ec2.md 3.2) in
-// ec2Query's response shape: members directly under <DescribeVpcsResponse>,
-// lists of <item> (ADR 0021).
+// TestEC2DefaultVPC finds the default VPC and its block (ec2.md 3.2).
 func TestEC2DefaultVPC(t *testing.T) {
 	t.Parallel()
-	got := callEC2(t, "Action=DescribeVpcs&Version=2016-11-15&Filter.1.Name=is-default&Filter.1.Value.1=true")
-	if got.status != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", got.status, got.body)
+	out, err := ec2.NewFromConfig(awsCfg).DescribeVpcs(t.Context(), &ec2.DescribeVpcsInput{
+		Filters: []types.Filter{{Name: aws.String("is-default"), Values: []string{"true"}}},
+	})
+	ok(t, err, "DescribeVpcs")
+	if len(out.Vpcs) != 1 {
+		t.Fatalf("DescribeVpcs = %d default VPCs, want 1", len(out.Vpcs))
 	}
-	var out struct {
-		XMLName   xml.Name `xml:"http://ec2.amazonaws.com/doc/2016-11-15 DescribeVpcsResponse"`
-		RequestID string   `xml:"requestId"`
-		Blocks    []string `xml:"vpcSet>item>cidrBlock"`
+	if vpc := out.Vpcs[0]; aws.ToString(vpc.CidrBlock) != "172.31.0.0/16" || !aws.ToBool(vpc.IsDefault) || vpc.State != types.VpcStateAvailable {
+		t.Errorf("default VPC = block %q, IsDefault %t, state %q, want 172.31.0.0/16, true, available", aws.ToString(vpc.CidrBlock), aws.ToBool(vpc.IsDefault), vpc.State)
 	}
-	ok(t, xml.Unmarshal(got.body, &out), "decoding DescribeVpcs")
-	if len(out.Blocks) != 1 || out.Blocks[0] != "172.31.0.0/16" || out.RequestID == "" {
-		t.Errorf("DescribeVpcs = %+v, want one VPC of 172.31.0.0/16 and a request id", out)
+	if id, has := awsmiddleware.GetRequestIDMetadata(out.ResultMetadata); !has || id == "" {
+		t.Error("DescribeVpcs carries no request id")
 	}
 }
 
-// TestEC2UnimplementedOperation reads a 501 with
-// ec2query.GetErrorResponseComponents, the parser of the SDK's EC2 client,
-// which reports UnknownError for the awsQuery error shape.
+// TestEC2UnimplementedOperation reads understudy's own 501, whose code and
+// message the client finds only in EC2's error shape: it reports
+// UnknownError for the awsQuery one.
 func TestEC2UnimplementedOperation(t *testing.T) {
 	t.Parallel()
-	got := callEC2(t, "Action=CreateVpc&Version=2016-11-15&CidrBlock=10.0.0.0%2F16")
-	if got.status != http.StatusNotImplemented {
-		t.Errorf("status = %d, want 501", got.status)
-	}
-	parsed, err := ec2query.GetErrorResponseComponents(bytes.NewReader(got.body))
-	ok(t, err, "parsing the CreateVpc error")
-	if parsed.Code != "NotImplemented" {
-		t.Errorf("code = %q, want NotImplemented", parsed.Code)
-	}
-	if want := "understudy does not implement ec2.CreateVpc"; !strings.Contains(parsed.Message, want) {
-		t.Errorf("message = %q, want it to contain %q", parsed.Message, want)
-	}
-	if parsed.RequestID == "" || parsed.RequestID != got.requestID {
-		t.Errorf("request id = %q, want the header's %q", parsed.RequestID, got.requestID)
+	_, err := ec2.NewFromConfig(awsCfg).CreateVpc(t.Context(), &ec2.CreateVpcInput{CidrBlock: aws.String("10.0.0.0/16")})
+	apiErr(t, err, "CreateVpc", "NotImplemented")
+	wantStatus(t, err, "CreateVpc", 501)
+	wantMessageContains(t, err, "CreateVpc", "understudy does not implement ec2.CreateVpc")
+	var re *awshttp.ResponseError
+	if !errors.As(err, &re) || re.ServiceRequestID() == "" {
+		t.Errorf("CreateVpc: the error carries no request id: %v", err)
 	}
 }
