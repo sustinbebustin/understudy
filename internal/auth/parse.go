@@ -159,9 +159,9 @@ type Invalid struct {
 }
 
 // UnknownRegion is a SigV4 credential scope that names a region the region
-// table does not hold, such as aws-global. It is its own variant because
-// S3 answers it with the region name (AuthorizationHeaderMalformed, s3.md
-// 3.2).
+// table does not hold, such as aws-global signed for any service but IAM
+// and STS (resolveScopeRegion). It is its own variant because S3 answers it
+// with the region name (AuthorizationHeaderMalformed, s3.md 3.2).
 type UnknownRegion struct {
 	Mechanism Mechanism
 	// Region is the scope's region as sent.
@@ -379,7 +379,9 @@ func parseV2Query(q url.Values) (Auth, ParseError) {
 // it reports every wrong piece of the scope in one message, in the order
 // region, terminator, date: as an UnknownRegion when the region is wrong,
 // else under the first wrong piece's Problem. Whether a well-formed date is
-// the request date t is Verify's question.
+// the request date t is Verify's question. The region is the one the scope
+// is served in, which for aws-global signed for IAM or STS is not the one
+// it names (resolveScopeRegion).
 func parseCredential(s string, t time.Time, regions aws.Regions, m Mechanism) (Credential, ParseError) {
 	parts := strings.Split(s, "/")
 	if len(parts) != 5 {
@@ -387,7 +389,7 @@ func parseCredential(s string, t time.Time, regions aws.Regions, m Mechanism) (C
 	}
 	key, date, regionName, service, term := parts[0], parts[1], parts[2], parts[3], parts[4]
 	var messages []string
-	region, regionErr := regions.Parse(regionName)
+	region, signedRegion, regionErr := resolveScopeRegion(regionName, service, regions)
 	if regionErr != nil {
 		messages = append(messages, "Credential should be scoped to a valid region, not '"+regionName+"'. Add the name to the regions array in the understudy configuration to use it.")
 	}
@@ -413,7 +415,7 @@ func parseCredential(s string, t time.Time, regions aws.Regions, m Mechanism) (C
 	if key == "" || service == "" {
 		return Credential{}, malformed(m, "Credential must name an access key and a service, got '"+s+"'")
 	}
-	return Credential{Key: key, Date: date, Region: region, Service: service}, nil
+	return Credential{Key: key, Date: date, Region: region, SignedRegion: signedRegion, Service: service}, nil
 }
 
 // scopeDateMismatch is Coral's text for a credential-scope date that is not
