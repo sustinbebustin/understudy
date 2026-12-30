@@ -1,8 +1,10 @@
 # DynamoDB: the lock table of the target workload, on-demand, with TTL on
-# ExpiresAt, point-in-time recovery and tags, and two on-demand tables for
-# their indexes. The update step changes the lock table's tags and PITR
-# recovery period and adds a global secondary index to each of the other
-# tables; TTL is left alone because AWS limits TTL changes to one per hour.
+# ExpiresAt, point-in-time recovery and tags, two on-demand tables for their
+# indexes, and a provisioned table with two indexes. The update step changes
+# the lock table's tags and PITR recovery period, adds a global secondary
+# index to each of the two on-demand tables and switches the provisioned one
+# to on-demand; TTL is left alone because AWS limits TTL changes to one per
+# hour.
 
 resource "aws_dynamodb_table" "locks" {
   name         = "${var.name_prefix}-locks"
@@ -113,6 +115,70 @@ resource "aws_dynamodb_global_secondary_index" "results_by_owner" {
     attribute_name = "owner"
     attribute_type = "S"
     key_type       = "HASH"
+  }
+}
+
+# An index of an on-demand table is described with a capacity of 0; an answer
+# that keeps the capacity it had while the table was provisioned plans the
+# index again after every apply, and the provider then sends every index's
+# capacity on the way back (dynamodb-local.md 6.2). run.sh's check_dynamodb
+# applies the table provisioned again, with switched_capacity.
+variable "switched_capacity" {
+  description = "Read and write capacity of the switched table and its ByOwner index, 0 for on-demand; null leaves it to the step: 3 on create, on-demand on update."
+  type        = number
+  default     = null
+}
+
+locals {
+  switched_units = coalesce(var.switched_capacity, local.updated ? 0 : 3)
+  switched_mode  = local.switched_units > 0 ? "PROVISIONED" : "PAY_PER_REQUEST"
+}
+
+resource "aws_dynamodb_table" "switched" {
+  name           = "${var.name_prefix}-switched"
+  billing_mode   = local.switched_mode
+  read_capacity  = local.switched_units > 0 ? local.switched_units : null
+  write_capacity = local.switched_units > 0 ? local.switched_units : null
+  hash_key       = "id"
+
+  attribute {
+    name = "id"
+    type = "S"
+  }
+
+  attribute {
+    name = "owner"
+    type = "S"
+  }
+
+  attribute {
+    name = "title"
+    type = "S"
+  }
+
+  global_secondary_index {
+    name            = "ByOwner"
+    projection_type = "ALL"
+    read_capacity   = local.switched_units > 0 ? local.switched_units : null
+    write_capacity  = local.switched_units > 0 ? local.switched_units : null
+
+    key_schema {
+      attribute_name = "owner"
+      key_type       = "HASH"
+    }
+  }
+
+  # Provisioned at the same capacity every time.
+  global_secondary_index {
+    name            = "ByTitle"
+    projection_type = "KEYS_ONLY"
+    read_capacity   = local.switched_units > 0 ? 1 : null
+    write_capacity  = local.switched_units > 0 ? 1 : null
+
+    key_schema {
+      attribute_name = "title"
+      key_type       = "HASH"
+    }
   }
 }
 
