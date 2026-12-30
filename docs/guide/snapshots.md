@@ -67,7 +67,7 @@ Build an expensive state once (a Terraform apply, a seeded dataset), save it, an
 understudy serve --load-snapshot fixtures/base.tar
 ```
 
-or load it between tests with `understudy snapshot load`. A client that is still writing when the load runs, overwriting or deleting the fixture's objects, does not fail the load. The load does not hold that client's requests back, though: one that arrives while the state is being replaced can be answered that its resource does not exist (`NoSuchBucket` for a `PutObject` to a bucket both states hold), and one that arrives after the load changes the loaded state. Stop what writes before the load when a test needs the fixture exactly.
+or load it between tests with `understudy snapshot load`. A client that is still writing when the load runs, overwriting or deleting the fixture's objects, does not fail the load. The load does not hold that client's requests back, though: one that arrives while the state is being replaced can be answered that its resource does not exist (`NoSuchBucket` for a `PutObject` to a bucket both states hold), and one that arrives after the load changes the loaded state. An item written to a DynamoDB table while the load replaces it can be in the table and not in its stream; writes after the load stream as usual. Stop what writes before the load when a test needs the fixture exactly.
 
 The archive format is version 0 until the first release. An archive whose service sections were written by a schema version this understudy does not read is refused with a message naming the versions, never loaded wrongly. DynamoDB, Lambda and SES also read the sections some earlier versions wrote, so their saved state survives an upgrade.
 

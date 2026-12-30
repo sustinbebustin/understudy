@@ -4,12 +4,14 @@ package dynamodb_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"slices"
+	"sync"
 	"testing"
 
 	"github.com/sustinbebustin/understudy/internal/api/dynamodbapi"
 	"github.com/sustinbebustin/understudy/internal/api/dynamodbstreamsapi"
-	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/shardlog"
 )
 
@@ -33,25 +35,7 @@ func TestStreamsSnapshotKeepsLabelAndRecordsDocker(t *testing.T) {
 		t.Fatalf("before the save: %d streams and %d records, want 1 and 2", len(listed), len(before))
 	}
 
-	items, err := svc.ExportLate(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	cells, err := svc.Export()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.ResetLate(t.Context(), kernel.ResetScope{}); err != nil {
-		t.Fatal(err)
-	}
-	svc.Reset(kernel.ResetScope{})
-	if err := svc.ImportLate(t.Context(), items); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.Import(cells); err != nil {
-		t.Fatal(err)
-	}
-	svc.Rearm(k.Clock().Now())
+	saveService(t, svc).load(t, k, svc)
 
 	after := streams()
 	if len(after) != 1 || *after[0].StreamArn != *listed[0].StreamArn || *after[0].StreamLabel != *listed[0].StreamLabel {
@@ -90,4 +74,52 @@ func TestStreamsSnapshotKeepsLabelAndRecordsDocker(t *testing.T) {
 	if !ok || key.Value != "c" || last.Compare(restored) <= 0 {
 		t.Errorf("the write after the load gave %+v, want c numbered after the restored records", got[len(got)-1])
 	}
+}
+
+// Loads while clients keep writing to the table leave its stream alive on
+// the pinned DynamoDB Local, which still answers reads of a deleted table's
+// stream (dynamodb-streams.md 8.3 row 4), so drains of the replaced stream
+// succeed and end after the load. After each load the next write is in the
+// stream, and at the end the table can be deleted. What a write during the
+// load is answered is not asserted: its table may not exist just then.
+func TestLoadUnderWritesKeepsTheStreamDocker(t *testing.T) {
+	k, svc := newStreamsKernel(t, startLocal(t))
+	scope := scopeOf(t, "111111111111", "us-east-1")
+	createStreamed(t, k, scope, "Orders", "")
+	put := func(id string) string { return `{"TableName":"Orders","Item":{"id":{"S":"` + id + `"}}}` }
+	mustSend[dynamodbapi.PutItemInput](t, k, scope, dynamodbapi.OpPutItemRaw, put("saved"))
+	archive := saveService(t, svc)
+
+	const loads, writers = 10, 4
+	for load := range loads {
+		var writing, stopped sync.WaitGroup
+		stop := make(chan struct{})
+		writing.Add(writers)
+		for w := range writers {
+			stopped.Go(func() {
+				for n := 0; ; n++ {
+					sendAt(t, k, scope, dynamodbapi.OpPutItemRaw, put(fmt.Sprintf("load%d-writer%d-%d", load, w, n)), k.Clock().Now())
+					if n == 0 {
+						writing.Done()
+					}
+					select {
+					case <-stop:
+						return
+					default:
+					}
+				}
+			})
+		}
+		writing.Wait()
+		archive.load(t, k, svc)
+		close(stop)
+		stopped.Wait()
+
+		after := fmt.Sprintf("after-load%d", load)
+		mustSend[dynamodbapi.PutItemInput](t, k, scope, dynamodbapi.OpPutItemRaw, put(after))
+		if keys := streamKeys(t, k, scope, "Orders"); !slices.Contains(keys, after) {
+			t.Errorf("load %d left the stream dead: a write after it is not among the stream's %d records", load, len(keys))
+		}
+	}
+	mustSend[dynamodbapi.DeleteTableInput](t, k, scope, dynamodbapi.OpDeleteTableRaw, `{"TableName":"Orders"}`)
 }
