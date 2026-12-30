@@ -3,6 +3,8 @@
 package dynamodb_test
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -290,6 +292,66 @@ func TestStreamsConcurrentWritesStampedDocker(t *testing.T) {
 	if len(slices.Compact(seen)) != writers {
 		t.Errorf("writers %v, want each once", seen)
 	}
+}
+
+// Whenever a writer goes away, the items in the table are the records in
+// the stream, each stamped with its own write's instant
+// (dynamodb-streams.md 11.1 item 3). The writers leave after 0 to 10 ms, and
+// later still on a machine so slow that none of those left while Local
+// worked on the write; the assertion holds wherever each one falls. The
+// clock is frozen, so no retry timer helps.
+func TestStreamsRecordWritesOfClientsThatLeftDocker(t *testing.T) {
+	k, _ := newStreamsKernel(t, startLocal(t))
+	scope := scopeOf(t, "111111111111", "us-east-1")
+	createStreamed(t, k, scope, "Orders", "")
+	const enough, most = 50, 1000
+	// abandoned counts the writes Local carried out although their client
+	// had left by the time it answered.
+	writes, abandoned := 0, 0
+	for ; writes < enough || abandoned == 0 && writes < most; writes++ {
+		at := clock.FromWire(streamsEpoch.Add(time.Duration(writes+1) * time.Second))
+		ctx, leave := context.WithTimeout(t.Context(), time.Duration(writes)*200*time.Microsecond)
+		resp, aerr := sendUntil(ctx, t, k, scope, dynamodbapi.OpPutItemRaw, `{"TableName":"Orders","Item":{"id":{"S":"`+strconv.Itoa(writes)+`"}}}`, at)
+		if ctx.Err() != nil && aerr == nil && resp.Status == http.StatusOK {
+			abandoned++
+		}
+		leave()
+	}
+	if abandoned == 0 {
+		t.Errorf("none of %d writes was carried out after its client left, so the test showed nothing", writes)
+	}
+	resp, aerr := send(t, k, scope, dynamodbapi.OpScanRaw, `{"TableName":"Orders","ConsistentRead":true}`)
+	if aerr != nil || resp.Status != http.StatusOK {
+		t.Fatalf("Scan = %d %s %s", resp.Status, resp.Body, errText(aerr))
+	}
+	var scanned struct {
+		Items []struct {
+			ID struct{ S string } `json:"id"`
+		}
+	}
+	if err := json.Unmarshal(resp.Body, &scanned); err != nil {
+		t.Fatal(err)
+	}
+	inTable := map[string]int64{}
+	for _, it := range scanned.Items {
+		i, err := strconv.Atoi(it.ID.S)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inTable[it.ID.S] = streamsEpoch.Add(time.Duration(i+1) * time.Second).Unix()
+	}
+	inStream := map[string]int64{}
+	records := allStreamRecords(t, k, scope, "Orders")
+	for i := range records {
+		inStream[sImageOf(t, records[i].Dynamodb.Keys)["id"]] = records[i].Dynamodb.ApproximateCreationDateTime.Unix()
+	}
+	if len(records) != len(inStream) {
+		t.Errorf("%d records of %d items, want one each", len(records), len(inStream))
+	}
+	if d := cmp.Diff(inTable, inStream); d != "" {
+		t.Errorf("instant by item (-table +stream):\n%s", d)
+	}
+	t.Logf("%d of %d writes reached the table, %d of them after their client left", len(inTable), writes, abandoned)
 }
 
 // A TTL sweep's delete is a REMOVE with userIdentity

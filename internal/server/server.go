@@ -288,7 +288,7 @@ func (s *Server) listen(ctx context.Context) (main, secure net.Listener, err err
 	if !ok {
 		return main, nil, nil
 	}
-	cert, err := listenerCertificate(ctx, s.wired.data, s.wired.kernel.Clock().Wall(), s.log)
+	id, err := listenerIdentity(ctx, s.wired.data, s.wired.kernel.Clock().Wall(), s.log)
 	if err != nil {
 		return nil, nil, errors.Join(err, main.Close())
 	}
@@ -296,7 +296,7 @@ func (s *Server) listen(ctx context.Context) (main, secure net.Listener, err err
 	if err != nil {
 		return nil, nil, errors.Join(&BindError{Addr: t.Listen, TLS: true, Err: err}, main.Close())
 	}
-	return main, tls.NewListener(raw, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}), nil
+	return main, tls.NewListener(raw, &tls.Config{Certificates: id.certificates(), MinVersion: tls.VersionTLS12}), nil
 }
 
 // start runs the kernel, the listeners and the background work. When it
@@ -414,27 +414,65 @@ func closeListeners(lns ...net.Listener) error {
 	return errors.Join(errs...)
 }
 
+// secondSignal says what a second signal during the graceful shutdown
+// skips in this serve, and what then removes the containers it leaves. It
+// names only what this serve can lose, and only a removal that works for
+// it:
+//
+//   - Under persistence the data directory names the containers' owner, so
+//     the next serve on it sweeps them and so does `understudy cleanup
+//     --persist` with it. `understudy cleanup` alone refuses unless a
+//     configuration names the directory.
+//   - Without persistence a later serve sweeps them once it can judge this
+//     process gone (runs.go): never where there is no procfs, and never
+//     after PID 1, whose PID namespace ends with it, as in the container
+//     image. `understudy cleanup --all` is then the only way.
+func (w *wiring) secondSignal() string {
+	const exits = "a second signal exits at once"
+	const all = "understudy cleanup --all, with those of every other understudy on the Docker daemon"
+	containers := w.host.missing() == ""
+	switch {
+	case containers && w.data != nil:
+		return exits + ", before the containers are removed and the last checkpoint is written; the next understudy serve --persist " + w.data.path +
+			" removes containers left that way, and so does understudy cleanup --persist " + w.data.path
+	case containers && w.runs != nil && w.runs.self.pid != 1:
+		return exits + ", before the containers are removed; a later understudy serve in this PID namespace, before a reboot, removes containers left that way, and so does " + all
+	case containers:
+		return exits + ", before the containers are removed; no later understudy serve removes containers left that way, only " + all
+	case w.data != nil:
+		return exits + ", before the last checkpoint is written, so the changes since the one before it are lost"
+	}
+	return exits
+}
+
 // logStopping logs once that the graceful shutdown has begun. A context
 // ended with a cause other than plain cancellation or a deadline was ended
-// by a signal (signal.NotifyContext's cause), and the understudy command
-// restores the default signal handling then, so the line says that a
-// second signal ends the process at once.
+// by a signal: the understudy command cancels with the signal as the cause
+// and restores the default signal handling first (cmd/understudy), so a
+// second signal ends the process at once, and the line says what that
+// skips (secondSignal). Nothing runs after the second signal to say it.
 func (s *Server) logStopping(ctx context.Context) {
 	cause := context.Cause(ctx)
 	attrs := []slog.Attr{slog.String("cause", cause.Error())}
 	if !errors.Is(cause, context.Canceled) && !errors.Is(cause, context.DeadlineExceeded) {
-		attrs = append(attrs, slog.String("force", "send the signal again to exit at once, skipping the cleanup"))
+		attrs = append(attrs, slog.String("force", s.wired.secondSignal()))
 	}
 	s.log.LogAttrs(ctx, slog.LevelInfo, "understudy shutting down", attrs...)
 }
 
-// shutdown ends requests in flight, stops the background work, removes the
-// Lambda environments and DynamoDB Local, stops the kernel, saves the
-// state with persistence and removes the ready file. The background work
-// stops before the containers are removed, so a DynamoDB Local start it
-// began is stopped with the container rather than launching after it.
+// shutdown marks the kernel as stopping, ends requests in flight, stops the
+// background work, removes the Lambda environments and DynamoDB Local,
+// stops the kernel, saves the state with persistence and removes the ready
+// file. The mark comes first, so that no function failure the steps after
+// it cause is saved as a Step Functions task's own (kernel.Kernel.Stopping):
+// from the closed listeners on, a function's calls to understudy fail, and
+// then its environment goes. No other caller of Lambda reads the mark. The
+// background work stops before the containers are removed, so a DynamoDB
+// Local start it began is stopped with the container rather than launching
+// after it.
 func (s *Server) shutdown(ctx context.Context, sess *session) error {
 	w := s.wired
+	w.kernel.BeginStop()
 	w.admin.SetNotReady()
 	sess.endRequests()
 	errs := []error{sess.ls.drain(ctx)}

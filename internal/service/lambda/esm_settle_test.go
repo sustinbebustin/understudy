@@ -133,8 +133,8 @@ func TestSettleWaitsForMappingWokenBySQSRearm(t *testing.T) {
 // Lambda state replaced beside a queue that holds a message, as a load
 // that brings an enabled mapping does: RearmPollers wakes the supervisor,
 // outside any write, and no other wake reaches the new poller. The queue's
-// state stays, so SQS's Rearm, which a whole load runs while the drain
-// still refuses invocations, has no part here.
+// state stays, and SQS's Rearm, whose own wake a whole load runs after it,
+// has no part here.
 func TestSettleWaitsForMappingsRearmedAfterALoad(t *testing.T) {
 	rec := &recorder{}
 	runESMWithQueues(t, rec, func(h *execHarness, queues *sqs.Service) {
@@ -154,8 +154,8 @@ func TestSettleWaitsForMappingsRearmedAfterALoad(t *testing.T) {
 		if err := h.svc.Import(enabled); err != nil {
 			h.Fatal(err)
 		}
-		h.svc.Rearm(h.Clock.Now())
 		h.x.RearmPollers()
+		h.svc.Rearm(h.Clock.Now())
 		h.settle()
 		wantBodies(h, rec.bodies(), [][]string{{"waiting"}})
 	})

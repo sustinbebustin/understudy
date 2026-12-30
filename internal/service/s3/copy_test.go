@@ -3,6 +3,7 @@ package s3_test
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -11,7 +12,12 @@ import (
 	"github.com/sustinbebustin/understudy/internal/api/kmsapi"
 	"github.com/sustinbebustin/understudy/internal/api/s3api"
 	"github.com/sustinbebustin/understudy/internal/aws"
+	"github.com/sustinbebustin/understudy/internal/awserr"
 	"github.com/sustinbebustin/understudy/internal/blob"
+	"github.com/sustinbebustin/understudy/internal/evidence"
+	"github.com/sustinbebustin/understudy/internal/journal"
+	"github.com/sustinbebustin/understudy/internal/registry"
+	"github.com/sustinbebustin/understudy/internal/service/s3"
 )
 
 // TestCopyObject: COPY keeps the source's metadata and tags, REPLACE takes
@@ -75,6 +81,97 @@ func TestCopySourceKeyHoldingPercent(t *testing.T) {
 			if got, _ := h.read(&s3api.GetObjectInput{Bucket: "percent", Key: dst}); got != "v" {
 				t.Fatalf("copy from %q = %q, want the source's bytes", source, got)
 			}
+		}
+	})
+}
+
+// TestCopySourceFormDecoded: a raw '+' in x-amz-copy-source names a space
+// and %2B a '+', on both operations that take the header. LocalStack's
+// AWS-validated test_copy_object_special_character_plus_for_space (s3.md 7)
+// shows the space for CopyObject. A raw '+' finds no key holding a literal
+// one, also when no key with a space exists: the trace of
+// awslabs/aws-sdk-rust issue 1357 has S3 answer NoSuchKey to it. Inferred:
+// that the error's Key is the decoded key, that a key with a '+' stored
+// beside the one with a space changes nothing, and all of UploadPartCopy.
+// The journaled call names the object read.
+func TestCopySourceFormDecoded(t *testing.T) {
+	runObjects(t, func(h *harness) {
+		h.createBucket("both")
+		h.put("both", "a b", "space")
+		h.put("both", "a+b", "plus")
+		h.createBucket("plus")
+		h.put("plus", "c++", "plus")
+		h.createBucket("dst")
+		id := h.startUpload("dst", "parts", s3api.CreateMultipartUploadInput{})
+
+		// Each sends one copy and returns the ETag of the bytes it copied.
+		copies := map[string]struct {
+			op   *registry.Operation
+			send func(source string) (*string, *awserr.Error)
+		}{
+			"CopyObject": {s3api.OpCopyObject.Descriptor(), func(source string) (*string, *awserr.Error) {
+				out, err := as(h, who{}, s3api.OpCopyObject, &s3api.CopyObjectInput{Bucket: "dst", Key: "copy", CopySource: source})
+				if err != nil {
+					return nil, err
+				}
+				return out.CopyObjectResult.ETag, nil
+			}},
+			"UploadPartCopy": {s3api.OpUploadPartCopy.Descriptor(), func(source string) (*string, *awserr.Error) {
+				out, err := as(h, who{}, s3api.OpUploadPartCopy, &s3api.UploadPartCopyInput{Bucket: "dst", Key: "parts", UploadId: id, PartNumber: 1, CopySource: source})
+				if err != nil {
+					return nil, err
+				}
+				return out.CopyPartResult.ETag, nil
+			}},
+		}
+		for name, c := range copies {
+			for _, tc := range []struct{ source, key, content string }{
+				{"both%2Fa+b", "a b", "space"},
+				{"/both/a+b", "a b", "space"},
+				{"both/a%20b", "a b", "space"},
+				{"both/a b", "a b", "space"},
+				{"both/a%2Bb", "a+b", "plus"},
+			} {
+				etag, err := c.send(tc.source)
+				if err != nil {
+					h.Errorf("%s from %q = %s %s, want a copy of %q", name, tc.source, err.ID.QueryCode, err.Message, tc.key)
+					continue
+				}
+				if want := `"` + md5hex(tc.content) + `"`; *etag != want {
+					h.Errorf("%s from %q = ETag %s, want %s, that of %q", name, tc.source, *etag, want, tc.key)
+				}
+				calls := h.Journal.Query(journal.Filter{Kind: journal.KindAPICall, Operation: c.op.ID}).Events
+				call, isCall := calls[len(calls)-1].Detail.(journal.APICall)
+				if want := "arn:aws:s3:::both/" + tc.key; !isCall || len(call.Resources) != 2 || call.Resources[1].String() != want {
+					h.Errorf("journaled %s from %q = %+v, want the source %s", name, tc.source, calls[len(calls)-1].Detail, want)
+				}
+			}
+
+			_, err := c.send("plus/c++")
+			wantCode(h.T, err, "NoSuchKey", http.StatusNotFound)
+			wantFields(h.T, err, map[string]string{"Key": "c  "})
+			if _, err := c.send("plus/c%2B%2B"); err != nil {
+				h.Errorf("%s from plus/c%%2B%%2B = %s %s, want a copy of c++", name, err.ID.QueryCode, err.Message)
+			}
+		}
+	})
+}
+
+// TestCopySourcePlusSwitch: the reading of '+' is reported per operation,
+// third-party-recorded for CopyObject and inferred for UploadPartCopy.
+func TestCopySourcePlusSwitch(t *testing.T) {
+	run(t, s3.Options{}, func(h *harness) {
+		got := map[string]evidence.Label{}
+		for _, e := range h.svc.Switches() {
+			if e.Name == "s3.copy-source.plus" {
+				for _, op := range e.Ops {
+					got[op] = e.Label
+				}
+			}
+		}
+		want := map[string]evidence.Label{"s3.CopyObject": evidence.ThirdPartyRecorded, "s3.UploadPartCopy": evidence.Inferred}
+		if !maps.Equal(got, want) {
+			h.Errorf("s3.copy-source.plus labels = %v, want %v", got, want)
 		}
 	})
 }

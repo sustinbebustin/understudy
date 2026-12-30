@@ -11,10 +11,14 @@ import (
 	"github.com/sustinbebustin/understudy/internal/service/s3/notify"
 )
 
-// TestParseCopySource: x-amz-copy-source is decoded leniently (wire-rest.md
-// 3.3): valid %XX sequences are decoded, any other '%' is the key's own, as
-// the Go SDK sends a key unencoded; '+' stays literal; the slash between
-// bucket and key may itself be escaped, as Terraform sends it.
+// TestParseCopySource: x-amz-copy-source is form-decoded, leniently
+// (wire-rest.md 3.3): '+' is a space, as LocalStack's AWS-validated
+// test_copy_object_special_character_plus_for_space shows, and a literal
+// '+' is %2B; valid %XX sequences are decoded once, any other '%' is the
+// key's own, as the Go SDK sends a key unencoded; the slash between bucket
+// and key may itself be escaped, as Terraform sends it. The version id is
+// taken as sent. An access point ARN, which understudy does not support,
+// reads as a bucket no one can create.
 func TestParseCopySource(t *testing.T) {
 	for _, tc := range []struct {
 		header, bucket, key string
@@ -23,7 +27,17 @@ func TestParseCopySource(t *testing.T) {
 		{"/bucket/test%percent", "bucket", "test%percent", nil},
 		{"bucket/test%25percent", "bucket", "test%percent", nil},
 		{"bucket%2Fdir%2Fa%20b.txt", "bucket", "dir/a b.txt", nil},
-		{"bucket/a+b", "bucket", "a+b", nil},
+		{"bucket/a+b", "bucket", "a b", nil},
+		{"/bucket/a+b", "bucket", "a b", nil},
+		{"bucket%2Ftest+key.txt", "bucket", "test key.txt", nil},
+		{"bucket/a%2Bb", "bucket", "a+b", nil},
+		{"bucket/c%2b%2B", "bucket", "c++", nil},
+		{"bucket/1+2%2B3%204 5%252B6", "bucket", "1 2+3 4 5%2B6", nil},
+		{"bucket/+", "bucket", " ", nil},
+		{"buc+ket/k", "buc ket", "k", nil},
+		{"bucket/a+b?versionId=x+y%2Bz", "bucket", "a b", new("x+y%2Bz")},
+		{"bucket%2Fa+b%3FversionId%3Dx", "bucket", "a b?versionId=x", nil},
+		{"arn:aws:s3:us-west-2:123456789012:accesspoint/ap/object/a+b", "arn:aws:s3:us-west-2:123456789012:accesspoint", "ap/object/a b", nil},
 		{"bucket/100%", "bucket", "100%", nil},
 		{"bucket/%zz%4", "bucket", "%zz%4", nil},
 		{"bucket/caf%C3%A9", "bucket", "café", nil},

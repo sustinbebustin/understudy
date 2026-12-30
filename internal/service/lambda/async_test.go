@@ -178,8 +178,8 @@ func TestAsyncQueueSurvivesASnapshotLoad(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		q.Rearm(h.Clock.Now())
 		h.x.RearmPollers()
+		q.Rearm(h.Clock.Now())
 		if res := q.Resources(h.Scope); len(res) != 1 || res[0].Summary != "1 queued asynchronous invocation" {
 			t.Errorf("resources after the load = %+v, want fn with one queued invocation", res)
 		}
@@ -220,8 +220,8 @@ func TestAsyncEventPastItsMaximumAgeIsDiscardedAfterALoad(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		q.Rearm(h.Clock.Now())
 		h.x.RearmPollers()
+		q.Rearm(h.Clock.Now())
 		h.settle()
 		h.advance(time.Hour)
 		if n := len(s.invoked()); n != 1 {

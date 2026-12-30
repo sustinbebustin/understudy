@@ -325,7 +325,8 @@ Other CreateQueue facts:
 
 - **Body**: required and non-empty (`""` is treated as missing: `MissingParameter`). Allowed characters `#x9 | #xA | #xD | #x20-#xD7FF | #xE000-#xFFFD | #x10000-#x10FFFF`; others -> `InvalidMessageContents` ([D](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html), [R-weak](https://github.com/localstack/localstack/blob/main/tests/aws/services/sqs/test_sqs.py): batch entry body `"\x01"` goes to per-entry `Failed` with `Code:"InvalidMessageContents"`, `test_batch_send_with_invalid_char_should_succeed`). In single sends AWS-validated tests assert only the name `InvalidMessageContents` ([E message](https://github.com/localstack/localstack/blob/main/localstack-core/localstack/services/sqs/provider.py): `Invalid characters found. Valid unicode characters are #x9 | #xA | #xD | #x20 to #xD7FF | #xE000 to #xFFFD | #x10000 to #x10FFFF`, UNVERIFIED).
 - **Size**: UTF-8 body bytes + for every message attribute (name bytes + data type bytes + value bytes) must be <= the queue's `MaximumMessageSize`. System attributes do not count ([D](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html)). Recorded boundary: body of `max - len("k") - len("String") - len("x") + 1` bytes with attribute `k/String/x` fails; exactly at the limit passes ([R](https://github.com/localstack/localstack/blob/main/tests/aws/services/sqs/test_sqs.snapshot.json), `test_send_oversized_message`, `test_send_message_with_updated_maximum_message_size`).
-- **Message attributes**: at most 10 ([D](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html)); name <=256 chars of `[A-Za-z0-9_.-]`, case-sensitive, unique, not starting `AWS.`/`Amazon.` in any casing, not starting or ending with `.`, no `..`; `DataType` is `String`, `Number` or `Binary` with optional `.custom` suffix, <=256 chars; none of Name/Type/Value may be empty; String values obey body character rules; Number up to 38 digits of precision in 10^-128..10^+126 ([D](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-message-metadata.html)). Recorded: names like `attr.1` with non-ASCII letters were accepted by AWS (`attr.1øßä`); invalid prefixes (`aWs.`, `AMAZON.`, `.`), characters `! " § ( ?`, 257-char names, type `Invalid`, types over 256 chars, trailing `.`, control characters in a String value are all rejected with a code containing `Invalid`; the `..` case is commented out in the test, so its behavior is unrecorded and the docs' "no periods in succession" rule stands ([R-weak](https://github.com/localstack/localstack/blob/main/tests/aws/services/sqs/test_sqs.py), `test_send_message_with_invalid_string_attributes`, `test_invalid_string_attributes_cause_invalid_parameter_value_error`, code `InvalidParameterValue`). `StringListValues`/`BinaryListValues` are "Not implemented. Reserved for future use." ([model docs](https://github.com/aws/api-models-aws/blob/main/models/sqs/service/2012-11-05/sqs-2012-11-05.json)).
+- **Message attribute count**: at most 100 since 2026-12-21, on standard and FIFO queues, for `SendMessage` and each `SendMessageBatch` entry. Documented, not recorded; the pages were read on 2026-12-30: "A message can contain up to 100 metadata attributes." ([D](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html)); "Each message can have up to 100 attributes." ([D](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-message-metadata.html)); "Amazon SQS now supports up to 100 message attributes per message, increased from 10 ... within the 1 MiB maximum message size, using the existing SendMessage and SendMessageBatch APIs", posted 2026-12-21 ([What's New](https://aws.amazon.com/about-aws/whats-new/2026/12/amazon-sqs-100-message-attributes/)). The API reference states no count. The General Reference quota table still said 10 on that day (section 11). The limit was 10 before: AWS refused an 11th attribute on 2026-10-14 with 400 `InvalidParameterValue` `Number of message attributes [11] exceeds the allowed maximum [10].` (`testdata/parity/sqs/R11/x-send-11-attributes.json`), a recording the change supersedes and which stays in the tree as the record of that day. What AWS answers a 101st attribute is unrecorded: understudy keeps that code and sentence with `[100]` in it (inferred; switches `sqs.message-attributes.limit` and `sqs.message-attributes.over-limit`; recording queue 14.2).
+- **Message attributes**: name <=256 chars of `[A-Za-z0-9_.-]`, case-sensitive, unique, not starting `AWS.`/`Amazon.` in any casing, not starting or ending with `.`, no `..`; `DataType` is `String`, `Number` or `Binary` with optional `.custom` suffix, <=256 chars; none of Name/Type/Value may be empty; String values obey body character rules; Number up to 38 digits of precision in 10^-128..10^+126 ([D](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-message-metadata.html)). Recorded: names like `attr.1` with non-ASCII letters were accepted by AWS (`attr.1øßä`); invalid prefixes (`aWs.`, `AMAZON.`, `.`), characters `! " § ( ?`, 257-char names, type `Invalid`, types over 256 chars, trailing `.`, control characters in a String value are all rejected with a code containing `Invalid`; the `..` case is commented out in the test, so its behavior is unrecorded and the docs' "no periods in succession" rule stands ([R-weak](https://github.com/localstack/localstack/blob/main/tests/aws/services/sqs/test_sqs.py), `test_send_message_with_invalid_string_attributes`, `test_invalid_string_attributes_cause_invalid_parameter_value_error`, code `InvalidParameterValue`). `StringListValues`/`BinaryListValues` are "Not implemented. Reserved for future use." ([model docs](https://github.com/aws/api-models-aws/blob/main/models/sqs/service/2012-11-05/sqs-2012-11-05.json)).
 - **System attributes**: only `AWSTraceHeader`, type `String`, X-Ray header format; size does not count ([D](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html)). If the HTTP request carries `X-Amzn-Trace-Id`, AWS sets the `AWSTraceHeader` system attribute from it ([R](https://github.com/localstack/localstack/blob/main/tests/aws/services/sqs/test_sqs.snapshot.json), `test_aws_trace_header_propagation`; the test is currently skipped for an unrelated queue-name reason).
 - **DelaySeconds**: 0-900; omitted -> queue default; an explicit value on a standard queue overrides the queue delay ("A message timer setting for an individual message overrides any DelaySeconds value on an Amazon SQS delay queue", [D](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-message-timers.html)); on FIFO queues a per-message value > 0 is an error while `DelaySeconds=0` falls back to the queue delay ([R](https://github.com/localstack/localstack/blob/main/tests/aws/services/sqs/test_sqs.snapshot.json), `test_fifo_queue_send_message_with_zero_delay_defaults_to_queue_delay`). Explicit `0` on a standard queue with a positive queue delay delivering immediately follows the docs but is UNVERIFIED by recording.
 - **FIFO parameters**: `MessageGroupId` required (1-128 chars from alphanumerics and ``!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~``); `MessageDeduplicationId` (same class, 1-128) required unless `ContentBasedDeduplication=true`. Empty strings are invalid, not missing ([R](https://github.com/localstack/localstack/blob/main/tests/aws/services/sqs/test_sqs.snapshot.json), `test_message_deduplication_id_invalid`, `test_send_message_to_standard_queue_with_invalid_message_group_id`; 128-char dedup id accepted, `test_message_deduplication_id_success`). Check observed: group present + dedup missing -> `InvalidParameterValue`; group missing + dedup present -> `MissingParameter`; both missing is not recorded.
@@ -497,6 +498,7 @@ From [docs](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReferenc
 | Topic | Source A | Source B | Resolution |
 |---|---|---|---|
 | Max message size | Dev guide + model: 1,048,576 bytes ([quotas](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html)); recorded default `1048576` (2025-08) | General Reference quota table: 256 KB ([sqs-service](https://docs.aws.amazon.com/general/latest/gr/sqs-service.html)); Terraform default 262144 | Use 1 MiB; accept both. |
+| Message attributes per message | Dev guide quotas and message-attributes pages, and the What's New post of 2026-12-21: 100 (6.1, read 2026-12-30) | General Reference quota table: "Attributes per Message ... 10" ([sqs-service](https://docs.aws.amazon.com/general/latest/gr/sqs-service.html), read 2026-12-30); recorded refusal of an 11th on 2026-10-14, before the change (`testdata/parity/sqs/R11/x-send-11-attributes.json`) | Use 100: the table has not followed the size change above either, and the recording predates the post. Unrecorded until 14.2 runs. |
 | HTTP status of errors | Model `awsQueryError.httpResponseCode` (403/404 for some) | API reference "HTTP Status Code: 400" everywhere | Model matches recordings; use the model. |
 | In-flight limit error | Dev guide: `OverLimit` on short poll only, none on long poll | API ref: OverLimit for standard in general; FIFO "no error" | Implement dev-guide reading if the cap is enforced at all. |
 | `maxReceiveCount` | Docs: "Default: 10" | Recorded: both policy fields required | Require both. |
@@ -515,6 +517,7 @@ From [docs](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReferenc
 - Dedup window refresh on duplicates; response contents for a suppressed duplicate; value of `MessageDeduplicationId` under content-based dedup (the lower-case hex SHA-256 of the body, recorded 2026-10-14, `testdata/parity/logs/R03/E-payloads.json`); `ReceiveRequestAttemptId` edge cases.
 - Closed (recorded 2026-10-14, 9.1 and 9.3, `testdata/parity/sqs/R02/`): redrive messages for missing, invalid and denied DLQs; redriven messages get new IDs and `ApproximateReceiveCount` 1.
 - Standard queue `MessageDeduplicationId` rejection; explicit `DelaySeconds=0` override on delay queues.
+- The limit of 100 message attributes (6.1) is documented and unrecorded, and so are the status, code and text of the refusal past it (14.2).
 - Tag count hard limit and its error; `AddPermission` invalid-action and over-limit errors; `FifoThroughputLimit=perMessageGroupId` with `DeduplicationScope=queue` error text.
 - Closed (recorded 2026-10-14): Query `Detail` is empty (`<Detail/>`, `testdata/parity/sqs/R11/05-sqs-query-nonexistent-queue.json`); `Accept: application/json` renders GetQueueUrl and its error as JSON (`05-sqs-query-accept-json.json`, `05-sqs-query-accept-json-error.json`).
 - Sort order and token format of `ListQueues`. `SenderId` for service-originated messages: S3 notifications carry `AROASH5U5TZXDEGJDLSUI:S3-PROD-END` and SNS deliveries `<role id>:AWS-CLOUDCAST` (recorded 2026-10-14, `testdata/parity/sqs/R17/02-events-1.json`, `testdata/parity/sqs/R16/01-sqs-enveloped.json`); other services unrecorded.
@@ -618,4 +621,55 @@ In `notes.md`, per run, write the `CANCELLING` duration in seconds, the end stat
 
 ```sh
 for n in mv-dlq mv-src mv-dst; do aws sqs delete-queue --queue-url "$Q/$P-$n"; done
+```
+
+### 14.2 SQS-07. 11, 100 and 101 message attributes, now that AWS documents 100
+
+Added 2026-12-30. Settles 6.1's message attribute count, which rests on documentation: that 11 and 100 attributes are accepted by `SendMessage` and per `SendMessageBatch` entry; the status, code and text of the refusal of a 101st, which understudy infers from the 2026-10-14 refusal of an 11th (`testdata/parity/sqs/R11/x-send-11-attributes.json`); and, for [sns.md 5.2](sns.md#52-raw-delivery-sqs-https-firehose), whether an SNS raw delivery with 11 and with 100 attributes arrives, and whether one with 101 is dropped, delivered or sent to the subscription's dead-letter queue. The attributes are `a0` to `a<n-1>`, type `String`, valued `v0` to `v<n-1>`, so `MD5OfMessageAttributes` also shows the order names are digested in (6.3): understudy answers `e7ad30e0d643925bcc9f83af37017807` for 11 and `8a02ce2a2c566b7df3590bbc43ef3738` for 100, the byte order of the names.
+
+```sh
+mkdir -p "$REC/_work"
+aws sqs create-queue --queue-name "$P-at" >/dev/null
+for n in 11 100 101; do
+  jq -nc --argjson n "$n" '[range($n) | {key: "a\(.)", value: {DataType: "String", StringValue: "v\(.)"}}] | from_entries' >"$REC/_work/at-$n.json"
+  rec "SQS-07/01-send-$n" aws sqs send-message --queue-url "$Q/$P-at" --message-body "n$n" --message-attributes "file://$REC/_work/at-$n.json"
+done
+rec SQS-07/02-batch aws sqs send-message-batch --queue-url "$Q/$P-at" --entries "$(jq -nc \
+  --slurpfile a "$REC/_work/at-11.json" --slurpfile b "$REC/_work/at-100.json" --slurpfile c "$REC/_work/at-101.json" \
+  '[{Id: "n11", MessageAttributes: $a[0]}, {Id: "n100", MessageAttributes: $b[0]}, {Id: "n101", MessageAttributes: $c[0]}] | map(. + {MessageBody: "batch-\(.Id)"})')"
+rec SQS-07/03-receive-sent aws sqs receive-message --queue-url "$Q/$P-at" --max-number-of-messages 10 --wait-time-seconds 10 \
+  --message-attribute-names All
+
+T=$(aws sns create-topic --name "$P-at" --query TopicArn --output text)
+for q in raw dlq; do  # queues SNS may send to
+  aws sqs create-queue --queue-name "$P-at-$q" >/dev/null
+  aws sqs set-queue-attributes --queue-url "$Q/$P-at-$q" --attributes "$(jq -nc --arg q "arn:aws:sqs:$R:$A:$P-at-$q" \
+    '{Policy: ({Version: "2012-10-17", Statement: [{Effect: "Allow", Principal: {Service: "sns.amazonaws.com"}, Action: "sqs:SendMessage", Resource: $q}]} | tojson)}')"
+done
+SUB=$(aws sns subscribe --topic-arn "$T" --protocol sqs --notification-endpoint "arn:aws:sqs:$R:$A:$P-at-raw" --query SubscriptionArn --output text \
+  --attributes "$(jq -nc --arg d "arn:aws:sqs:$R:$A:$P-at-dlq" '{RawMessageDelivery: "true", RedrivePolicy: ({deadLetterTargetArn: $d} | tojson)}')")
+for n in 11 100 101; do
+  rec "SQS-07/04-publish-$n" aws sns publish --topic-arn "$T" --message "n$n" --message-attributes "file://$REC/_work/at-$n.json"
+done
+sleep 60
+for q in raw dlq; do
+  rec "SQS-07/05-receive-$q" aws sqs receive-message --queue-url "$Q/$P-at-$q" --max-number-of-messages 10 --wait-time-seconds 10 \
+    --attribute-names All --message-attribute-names All
+done
+```
+
+What each step settles:
+
+- `01-send-11` and `01-send-100`: accepted, with which `MD5OfMessageAttributes`. If 11 is still refused, the limit has not moved in that Region: put 10 back and say so in 6.1.
+- `01-send-101`: the status, the `x-amzn-query-error` header and the body. Take AWS's text and relabel `sqs.message-attributes.over-limit` recorded.
+- `02-batch`: which of `n11`, `n100` and `n101` are in `Successful` and which in `Failed`, with the `Failed` entry's `Code`, `Message` and `SenderFault`.
+- `03-receive-sent`: the attributes come back complete. Receive again if fewer than four messages arrive.
+- `04-publish-*` and `05-receive-*`: every publish is accepted or not, which of `n11`, `n100` and `n101` the raw queue holds, and whether the dead-letter queue holds `n101`, with its message attributes. Receive again if a queue returns fewer messages than expected.
+
+Expected cost USD 0, about 5 minutes. Teardown:
+
+```sh
+aws sns unsubscribe --subscription-arn "$SUB"
+aws sns delete-topic --topic-arn "$T"
+for n in at at-raw at-dlq; do aws sqs delete-queue --queue-url "$Q/$P-$n"; done
 ```

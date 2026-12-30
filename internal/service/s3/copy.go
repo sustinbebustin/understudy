@@ -14,6 +14,8 @@ import (
 	"github.com/sustinbebustin/understudy/internal/blob"
 	"github.com/sustinbebustin/understudy/internal/checksum"
 	"github.com/sustinbebustin/understudy/internal/clock"
+	"github.com/sustinbebustin/understudy/internal/evidence"
+	"github.com/sustinbebustin/understudy/internal/fidelity"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/service/s3/notify"
 	"github.com/sustinbebustin/understudy/internal/store"
@@ -36,46 +38,72 @@ type copySource struct {
 }
 
 // parseCopySource reads x-amz-copy-source: [/]bucket/key[?versionId=id],
-// percent-decoded before the bucket is split from the key, since
-// Terraform escapes the slash between them (tf-remaining.md 8,
-// wire-rest.md 3.3).
+// form-decoded before the bucket is split from the key, since Terraform
+// escapes the slash between them (tf-remaining.md 8, wire-rest.md 3.3).
+// The version id is taken as sent: S3's own ids need no escaping, and
+// botocore leaves the suffix alone. Everything that names the source, the
+// read, authorization and the call's resources, parses it here, so they
+// agree on the key.
 func parseCopySource(header string) (copySource, *awserr.Error) {
 	raw, version := header, (*string)(nil)
 	if i := strings.LastIndex(raw, "?versionId="); i >= 0 {
 		raw, version = raw[:i], new(raw[i+len("?versionId="):])
 	}
-	bucket, key, ok := strings.Cut(strings.TrimPrefix(percentDecode(raw), "/"), "/")
+	bucket, key, ok := strings.Cut(strings.TrimPrefix(formDecode(raw), "/"), "/")
 	if !ok || bucket == "" || key == "" {
 		return copySource{}, errInvalidArgument("Invalid copy source object key", "x-amz-copy-source", header)
 	}
 	return copySource{bucket: bucket, key: key, versionID: version}, nil
 }
 
-// percentDecode decodes every valid %XX in s and keeps any other '%' as
-// it is (wire-rest.md 3.3: "decode %XX leniently"), so an unencoded key
-// holding '%', which the Go SDK passes through untouched, still names its
-// object. '+' stays a '+': botocore escapes a key's '+' as %2B and the Go
-// SDK sends the key raw, so a literal '+' is the key's own. Terraform's
-// provider escapes the source with url.QueryEscape, which writes a space
-// as '+'; whether S3 reads that '+' as a space is UNVERIFIED, so such a
-// key, holding a space, is not found here.
-func percentDecode(s string) string {
-	if !strings.Contains(s, "%") {
+// copySourcePlusSwitches are switch s3.copy-source.plus: a raw '+' in
+// x-amz-copy-source is a space, so a key's own '+' must arrive as %2B.
+// CopyObject was seen to do both on S3 (s3.md 7); UploadPartCopy, which
+// takes the same header, follows it by inference, so the switch is listed
+// once per label. S3-19 in the recording queue would record both
+// operations (s3.md 15.7).
+func copySourcePlusSwitches() []fidelity.Entry {
+	entry := func(label evidence.Label, op string) fidelity.Entry {
+		return fidelity.Switch[string]{
+			Name:    "s3.copy-source.plus",
+			Value:   "space",
+			Label:   label,
+			Ref:     "docs/research/s3.md#7-copyobject-and-uploadpartcopy",
+			Record:  "S3-19",
+			Ops:     []string{op},
+			Settles: fidelity.NoScenario{Reason: "unrecorded: S3-19 waits in the recording queue (s3.md 15)"},
+		}.Entry()
+	}
+	return []fidelity.Entry{
+		entry(evidence.ThirdPartyRecorded, "s3.CopyObject"),
+		entry(evidence.Inferred, "s3.UploadPartCopy"),
+	}
+}
+
+// formDecode reads every '+' in s as a space (copySourcePlusSwitches) and
+// decodes every valid %XX. Any other '%' is kept as it is (wire-rest.md
+// 3.3: "decode %XX leniently"), so an unencoded key holding '%', which the
+// Go SDK passes through untouched, still names its object.
+func formDecode(s string) string {
+	if !strings.ContainsAny(s, "%+") {
 		return s
 	}
 	var b strings.Builder
 	b.Grow(len(s))
 	for i := 0; i < len(s); i++ {
-		if s[i] == '%' && i+2 < len(s) {
+		c := s[i]
+		switch {
+		case c == '+':
+			c = ' '
+		case c == '%' && i+2 < len(s):
 			hi, hok := unhex(s[i+1])
 			lo, lok := unhex(s[i+2])
 			if hok && lok {
-				b.WriteByte(hi<<4 | lo)
+				c = hi<<4 | lo
 				i += 2
-				continue
 			}
 		}
-		b.WriteByte(s[i])
+		b.WriteByte(c)
 	}
 	return b.String()
 }

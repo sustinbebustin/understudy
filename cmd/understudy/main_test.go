@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -122,51 +123,121 @@ func TestServeBinary(t *testing.T) {
 
 // TestSecondSignalForcesExit holds the graceful shutdown open with a
 // request whose body never finishes arriving, which drain waits
-// shutdownGrace (5 s) for, and checks a second SIGINT kills the process
-// at once instead of being swallowed.
+// shutdownGrace (5 s) for, and checks that the first SIGINT or SIGTERM
+// logs what a second one skips and that the second ends the process at
+// once instead of being swallowed: also a second SIGINT to a serve started
+// with SIGINT ignored, as a non-interactive shell starts a command with &,
+// which the default handling would ignore again.
 func TestSecondSignalForcesExit(t *testing.T) {
-	s := startServe(t)
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(t.Context(), "tcp", strings.TrimPrefix(s.endpoint, "http://"))
-	if err != nil {
+	bin := buildBinary(t)
+	// A file where the Docker socket should be has serve count on
+	// containers, so the line names them; nothing answers there, so none
+	// starts.
+	socket := filepath.Join(t.TempDir(), "docker.sock")
+	if err := os.WriteFile(socket, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = conn.Close() })
-	stalled := "POST / HTTP/1.1\r\nHost: localhost\r\n" +
-		"Content-Type: application/x-amz-json-1.0\r\nX-Amz-Target: AmazonSQS.SendMessage\r\n" +
-		"Authorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/us-east-1/sqs/aws4_request, SignedHeaders=host, Signature=0\r\n" +
-		"Content-Length: 1000\r\n\r\n{\"QueueUrl\":"
-	if _, err := io.WriteString(conn, stalled); err != nil {
-		t.Fatal(err)
+	for _, c := range []struct {
+		name  string
+		serve func(*testing.T, string, ...string) served
+		sig   syscall.Signal
+		cause string
+		// exit is the status the second signal ends serve with; 0 is death
+		// by the signal itself.
+		exit int
+	}{
+		{"SIGINT", serve, syscall.SIGINT, "interrupt signal received", 0},
+		{"SIGTERM", serve, syscall.SIGTERM, "terminated signal received", 0},
+		{"SIGINT, ignored at the start", serveIgnoringInterrupt, syscall.SIGINT, "interrupt signal received", 128 + int(syscall.SIGINT)},
+		{"SIGTERM, SIGINT ignored at the start", serveIgnoringInterrupt, syscall.SIGTERM, "terminated signal received", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			s := c.serve(t, bin, "--docker", "unix://"+socket, "--persist", dir)
+			var dialer net.Dialer
+			conn, err := dialer.DialContext(t.Context(), "tcp", strings.TrimPrefix(s.endpoint, "http://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			stalled := "POST / HTTP/1.1\r\nHost: localhost\r\n" +
+				"Content-Type: application/x-amz-json-1.0\r\nX-Amz-Target: AmazonSQS.SendMessage\r\n" +
+				"Authorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/us-east-1/sqs/aws4_request, SignedHeaders=host, Signature=0\r\n" +
+				"Content-Length: 1000\r\n\r\n{\"QueueUrl\":"
+			if _, err := io.WriteString(conn, stalled); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := healthy(t, &http.Client{Timeout: time.Second}, s.ready); !ok {
+				t.Fatal("health is not ready while the stalled request is in flight")
+			}
+			exited := make(chan error, 1)
+			go func() { exited <- s.cmd.Wait() }()
+			if err := s.cmd.Process.Signal(c.sig); err != nil {
+				t.Fatal(err)
+			}
+			waitListenerClosed(t, s.endpoint, exited)
+			if err := s.cmd.Process.Signal(c.sig); err != nil {
+				t.Fatalf("second %s: %v (the process exited before it; did the stalled request hold shutdown open?)\n%s", c.sig, err, s.logs.String())
+			}
+			// The wait is generous so that a loaded machine does not fail
+			// it. It outlasts the server's 5 s shutdown grace, which is
+			// safe: if the second signal were swallowed, the process would
+			// exit on its own once the grace ran out, with another status,
+			// and the check below would fail.
+			select {
+			case err := <-exited:
+				exit, ok := errors.AsType[*exec.ExitError](err)
+				if !ok {
+					t.Fatalf("serve after a second %s = %v, want %s\n%s", c.sig, err, forcedExit(c.sig, c.exit), s.logs.String())
+				}
+				ws, ok := exit.Sys().(syscall.WaitStatus)
+				killed := ok && ws.Signaled() && ws.Signal() == c.sig
+				status := ok && ws.Exited() && ws.ExitStatus() == c.exit
+				if (c.exit == 0 && !killed) || (c.exit != 0 && !status) {
+					t.Errorf("serve after a second %s = %v, want %s\n%s", c.sig, err, forcedExit(c.sig, c.exit), s.logs.String())
+				}
+			case <-time.After(readyTimeout):
+				t.Fatalf("serve was still running %s after a second %s, so the signal was swallowed\n%s", readyTimeout, c.sig, s.logs.String())
+			}
+			// The second signal leaves the containers and writes no last
+			// checkpoint, and nothing runs after it to say so: the line the
+			// first one logs is the only warning, so it names the signal,
+			// both losses and a command that removes this run's containers
+			// (docs/guide/getting-started.md, Start it). `understudy
+			// cleanup` with no flag would refuse this run, whose directory
+			// no configuration names.
+			stopping := logLine(s.logs.String(), "understudy shutting down")
+			for _, want := range []string{
+				`cause="` + c.cause + `"`,
+				` force="a second signal exits at once, before the containers are removed and the last checkpoint is written; `,
+				"the next understudy serve --persist " + dir + " removes containers left that way",
+				"understudy cleanup --persist " + dir + `"`,
+			} {
+				if !strings.Contains(stopping, want) {
+					t.Errorf("the line the first %s logged lacks %q: %q", c.sig, want, stopping)
+				}
+			}
+		})
 	}
-	if _, ok := healthy(t, &http.Client{Timeout: time.Second}, s.ready); !ok {
-		t.Fatal("health is not ready while the stalled request is in flight")
+}
+
+// forcedExit names how a second sig ends serve: with the exit status, or
+// killed by sig when status is 0.
+func forcedExit(sig syscall.Signal, status int) string {
+	if status == 0 {
+		return "death by " + sig.String()
 	}
-	exited := make(chan error, 1)
-	go func() { exited <- s.cmd.Wait() }()
-	if err := s.cmd.Process.Signal(syscall.SIGINT); err != nil {
-		t.Fatal(err)
-	}
-	waitListenerClosed(t, s.endpoint, exited)
-	if err := s.cmd.Process.Signal(syscall.SIGINT); err != nil {
-		t.Fatalf("second SIGINT: %v (the process exited before it; did the stalled request hold shutdown open?)\n%s", err, s.logs.String())
-	}
-	// The wait is generous so that a loaded machine does not fail it. It
-	// outlasts the server's 5 s shutdown grace, which is safe: if the
-	// second signal were swallowed, the process would exit on its own once
-	// the grace ran out, and the death-by-SIGINT check below would fail.
-	select {
-	case err := <-exited:
-		exit, ok := errors.AsType[*exec.ExitError](err)
-		if !ok {
-			t.Fatalf("serve after a second SIGINT = %v, want death by SIGINT\n%s", err, s.logs.String())
+	return fmt.Sprint("exit status ", status)
+}
+
+// logLine returns the first line of logs that contains msg, or "".
+func logLine(logs, msg string) string {
+	for line := range strings.Lines(logs) {
+		if strings.Contains(line, msg) {
+			return line
 		}
-		if ws, ok := exit.Sys().(syscall.WaitStatus); !ok || !ws.Signaled() || ws.Signal() != syscall.SIGINT {
-			t.Errorf("serve after a second SIGINT = %v, want death by SIGINT\n%s", err, s.logs.String())
-		}
-	case <-time.After(readyTimeout):
-		t.Fatalf("serve was still running %s after a second SIGINT, so the signal was swallowed\n%s", readyTimeout, s.logs.String())
 	}
+	return ""
 }
 
 // A serve killed between a put and the next checkpoint loses that put and
@@ -334,9 +405,31 @@ func buildBinary(t *testing.T) string {
 func serve(t *testing.T, bin string, flags ...string) served {
 	t.Helper()
 	ready := filepath.Join(t.TempDir(), "ready.json")
+	args := serveArgs(ready, flags)
+	return waitServed(t, exec.CommandContext(t.Context(), bin, args...), ready)
+}
+
+// serveIgnoringInterrupt is serve for a process that starts with SIGINT
+// ignored, as a non-interactive shell starts a command with &: a shell
+// ignores it and replaces itself with bin, which inherits that.
+func serveIgnoringInterrupt(t *testing.T, bin string, flags ...string) served {
+	t.Helper()
+	ready := filepath.Join(t.TempDir(), "ready.json")
+	args := slices.Concat([]string{"-c", `trap "" INT; exec "$@"`, "sh", bin}, serveArgs(ready, flags))
+	return waitServed(t, exec.CommandContext(t.Context(), "sh", args...), ready)
+}
+
+// serveArgs are the arguments of a serve on an ephemeral port that writes
+// the ready file, followed by flags.
+func serveArgs(ready string, flags []string) []string {
+	return slices.Concat([]string{"serve", "--listen", "127.0.0.1:0", "--ready-file", ready}, flags)
+}
+
+// waitServed starts cmd, a serve that writes the ready file, and waits
+// until health is ready.
+func waitServed(t *testing.T, cmd *exec.Cmd, ready string) served {
+	t.Helper()
 	logs := new(syncBuffer)
-	args := append([]string{"serve", "--listen", "127.0.0.1:0", "--ready-file", ready}, flags...)
-	cmd := exec.CommandContext(t.Context(), bin, args...)
 	cmd.Stderr = logs
 	started := time.Now()
 	if err := cmd.Start(); err != nil {

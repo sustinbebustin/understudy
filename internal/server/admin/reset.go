@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/sustinbebustin/understudy/admin"
 	"github.com/sustinbebustin/understudy/internal/aws"
@@ -20,9 +21,10 @@ import (
 // outside the gate; late data, which lives outside the cells, is dropped
 // next; the cells reset together under the gate's exclusive side, and the
 // blob references the dropped cells held are released once it is free;
-// then the scheduler is cleared and every service rearms from the state it
-// kept, so no timer of the dropped state survives it. The whole reset holds
-// the state lock, so no snapshot save or load interleaves with it.
+// then the scheduler is cleared, the drain is lifted and every service
+// rearms from the state it kept, so no timer of the dropped state survives
+// it. The whole reset holds the state lock, so no snapshot save or load
+// interleaves with it.
 func (h *Handler) reset(w http.ResponseWriter, r *http.Request, _ []string) {
 	var in admin.ResetRequest
 	if err := readJSON(w, r, &in, true); err != nil {
@@ -63,9 +65,10 @@ func (h *Handler) reset(w http.ResponseWriter, r *http.Request, _ []string) {
 // fault rules it removed. record reports whether the caller journals the
 // reset: always when it succeeded, and when a step failed after state was
 // dropped, since the state changed although the call answers aerr; res then
-// holds what was reset. It returns only once the drain is lifted, so the
-// answer never reaches a caller whose next invocation the drain would
-// still refuse.
+// holds what was reset. The drain is lifted before the services rearm, as
+// in loadState, and in any case before resetState returns, so the answer
+// never reaches a caller whose next invocation the drain would still
+// refuse.
 func (h *Handler) resetState(ctx context.Context, in admin.ResetRequest, selected []ref.ServiceID, scope kernel.ResetScope) (res admin.ResetResult, record bool, aerr *admin.Error) {
 	h.stateOps.Lock()
 	defer h.stateOps.Unlock()
@@ -81,7 +84,7 @@ func (h *Handler) resetState(ctx context.Context, in admin.ResetRequest, selecte
 	names, dropped, cellErr := h.resetCells(selected, scope)
 	releaseErr := h.releaseBlobs(dropped)
 	if cellErr != nil {
-		h.rebuildTimers()
+		h.rebuildTimers(undrain)
 		if releaseErr != nil {
 			cellErr.Message += "; also, " + releaseErr.Message
 		}
@@ -91,9 +94,9 @@ func (h *Handler) resetState(ctx context.Context, in admin.ResetRequest, selecte
 	res = admin.ResetResult{Services: names}
 	var clockErr *admin.Error
 	if in.Clock {
-		res.Clock, clockErr = h.restartClock(ctx)
+		res.Clock, clockErr = h.restartClock(ctx, undrain)
 	} else {
-		h.rebuildTimers()
+		h.rebuildTimers(undrain)
 	}
 	// The fault rules and the access record do not depend on the clock,
 	// so they are reset as asked even when restoring the clock failed.
@@ -315,22 +318,28 @@ func (h *Handler) parseScope(accounts, regions []string, fields scopeFields) (ke
 }
 
 // drain opens the bracket a reset or snapshot load replaces state in: it
-// stops the drainer's environments and pollers in scope when its service
-// is selected, and returns undrain, which reconciles the pollers with the
-// state left behind and so lifts the drain's block on invocations. The
-// caller defers undrain once it has rearmed the services, or replaced
-// nothing; the pollers follow the state whether or not the drain ran. A
-// drain that fails runs undrain itself, since it may have stopped part of
-// scope.
+// stops the drainer's environments in scope and holds its invocations when
+// its service is selected, and returns undrain, which reconciles the
+// pollers with the state left behind and so lifts the drain's hold on
+// invocations. Only the first call of undrain does anything: the caller
+// calls it once the state is replaced and before it rearms the services
+// (PollerRearmer), and defers it for the paths that end before that. The
+// pollers follow the state whether or not the drain ran. A drain that fails
+// runs undrain itself, since it may have stopped part of scope.
 func (h *Handler) drain(ctx context.Context, selected []ref.ServiceID, scope kernel.ResetScope) (undrain func(), aerr *admin.Error) {
+	undrain = sync.OnceFunc(func() {
+		if h.o.Pollers != nil {
+			h.o.Pollers.RearmPollers()
+		}
+	})
 	if h.o.Drainer == nil || !slices.Contains(selected, h.o.Drainer.Name()) {
-		return h.rearmPollers, nil
+		return undrain, nil
 	}
 	if err := h.o.Drainer.Drain(ctx, scope); err != nil {
-		h.rearmPollers()
+		undrain()
 		return nil, internal("draining "+string(h.o.Drainer.Name()), err)
 	}
-	return h.rearmPollers, nil
+	return undrain, nil
 }
 
 // whole reports whether scope selects every account and region.
@@ -391,42 +400,36 @@ func (h *Handler) resetLate(ctx context.Context, selected []ref.ServiceID, scope
 }
 
 // restartClock returns the clock to how serve started it, and returns the
-// mode it now runs in: the scheduler is cleared, the clock restored, and
-// every service rearms its timers from the state it kept.
-func (h *Handler) restartClock(ctx context.Context) (admin.ClockMode, *admin.Error) {
+// mode it now runs in: the scheduler is cleared, the clock restored, the
+// drain lifted, and every service rearms its timers from the state it kept.
+func (h *Handler) restartClock(ctx context.Context, undrain func()) (admin.ClockMode, *admin.Error) {
 	k := h.o.Kernel
 	at, mode := h.o.ClockStart()
 	k.Timers().Scheduler().Clear()
 	change, err := k.Clock().Restore(at, mode)
 	if err != nil {
+		undrain()
 		h.rearm()
 		return "", internal("restoring the clock", err)
 	}
 	h.journalClock(ctx, journal.ClockRestore, change.From, change.To)
+	undrain()
 	h.rearm()
 	return modeName(change.To), nil
 }
 
-// rebuildTimers clears the scheduler and rearms every service from its
-// state, dropping the timers of state that is gone.
-func (h *Handler) rebuildTimers() {
+// rebuildTimers clears the scheduler, lifts the drain and rearms every
+// service from its state, dropping the timers of state that is gone.
+func (h *Handler) rebuildTimers(undrain func()) {
 	h.o.Kernel.Timers().Scheduler().Clear()
+	undrain()
 	h.rearm()
 }
 
-// rearm rebuilds every service's timers from its state. The pollers follow
-// when the drain bracket closes.
+// rearm rebuilds every service's timers from its state.
 func (h *Handler) rearm() {
 	now := h.o.Kernel.Clock().Now()
 	for _, s := range h.o.Services {
 		s.Rearm(now)
-	}
-}
-
-// rearmPollers reconciles the pollers with the state every service has
-// rearmed from; drain hands it out as the bracket's undrain.
-func (h *Handler) rearmPollers() {
-	if h.o.Pollers != nil {
-		h.o.Pollers.RearmPollers()
 	}
 }

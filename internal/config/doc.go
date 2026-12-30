@@ -50,7 +50,7 @@
 //     A private LAN address still passes here: only the daemon's networks
 //     can tell a bridge gateway from one, and the server checks those
 //     before it opens the listener.
-//   - --tls enables the self-signed listener at the main address on port
+//   - --tls enables the TLS listener at the main address on port
 //     4567, or port 0 when the main port is 0, so parallel instances never
 //     collide; --tls-listen sets the address and implies --tls.
 //   - DynamoDB is DynamoDBEnabled unless the file's dynamodb.enabled is

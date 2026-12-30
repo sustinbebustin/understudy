@@ -381,9 +381,9 @@ func (c *Coordinator) WriteAfterCut(ctx context.Context, w io.Writer, cut *Cut, 
 // journal counter and the fault rules, resets every service, imports its
 // sections and retains each blob reference. With the gate released it rearms
 // every service, then releases the replaced state's references and its own
-// hold and prunes unreferenced blobs. The caller drains Lambda environments,
-// stops pollers and clears the scheduler first, and lifts the drain's hold
-// through LoadWith's LoadOptions.BeforeRearm.
+// hold and prunes unreferenced blobs. A caller that loads into a running
+// server drains Lambda and clears the scheduler first, and lifts the
+// drain's hold through LoadWith's LoadOptions.BeforeRearm.
 //
 // A failure after the blob import still releases what the load holds and
 // prunes. A failure from the first Late import on is a *LoadError: the
@@ -392,8 +392,8 @@ func (c *Coordinator) WriteAfterCut(ctx context.Context, w io.Writer, cut *Cut, 
 // While a cut is outstanding or another load runs, Load waits, and returns
 // ctx's error with the state unchanged if ctx ends first.
 //
-// Load is LoadWith with no options: for a load nothing was drained for, such
-// as the --persist startup.
+// Load is LoadWith with no options: for a load nothing was drained for, as
+// at start under --persist or --load-snapshot, where no poller runs yet.
 func (c *Coordinator) Load(ctx context.Context, a *Archive) error {
 	return c.LoadWith(ctx, a, LoadOptions{})
 }
@@ -402,11 +402,13 @@ func (c *Coordinator) Load(ctx context.Context, a *Archive) error {
 type LoadOptions struct {
 	// BeforeRearm, when set, runs once every service has imported the
 	// archive and the gate is released, before the first Rearm; it does not
-	// run when the load fails before that. A caller that drained work off
-	// the replaced state lifts the drain's hold here: a service's Rearm can
-	// fire work at once (a due asynchronous invocation, a wake of the queues
-	// an event source mapping polls), and that work must run against the
-	// loaded state, not be refused by a hold that outlives the load.
+	// run when the load fails before that, and the caller then rearms the
+	// services and lifts the hold itself. A caller that drained work off the
+	// replaced state lifts the drain's hold here: a service's Rearm can fire
+	// work at once (a due asynchronous invocation, a Step Functions task in
+	// flight, a wake of the queues an event source mapping polls), and that
+	// work must run against the loaded state, not be refused by a hold that
+	// outlives the load. The work it lets start runs beside the Rearms.
 	BeforeRearm func()
 }
 
