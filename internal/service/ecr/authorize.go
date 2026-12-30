@@ -27,7 +27,7 @@ func repositoriesOf(c *kernel.Call, registryID *string, names ...string) []aws.A
 	}
 	out := make([]aws.ARN, len(names))
 	for i, name := range names {
-		out[i] = repositoryARN(scope, name)
+		out[i] = repositoryRef{registry: scope, name: name}.arn()
 	}
 	return out
 }
@@ -40,7 +40,7 @@ func byARN[In any](of func(*In) string) kernel.BindOption {
 		if err != nil {
 			return nil
 		}
-		return []aws.ARN{repositoryARN(ref.registry, ref.name)}
+		return []aws.ARN{ref.arn()}
 	})
 }
 
@@ -53,11 +53,11 @@ func describedRepositories() []kernel.BindOption {
 			return repositoriesOf(c, in.RegistryId, in.RepositoryNames...)
 		}),
 		kernel.WithDenialResource(func(c *kernel.Call, in *ecrapi.DescribeRepositoriesInput) string {
-			scope, err := registryOf(c, in.RegistryId)
+			every, err := repositoryIn(c, in.RegistryId, "*")
 			if err != nil || len(in.RepositoryNames) > 0 {
 				return ""
 			}
-			return repositoryARN(scope, "*").String()
+			return every.arn().String()
 		}),
 	}
 }

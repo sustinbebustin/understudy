@@ -109,6 +109,20 @@ func TestTagTarget(t *testing.T) {
 			errOf(call(h, ecrapi.OpUntagResource, &ecrapi.UntagResourceInput{ResourceArn: arnPrefix + "gone", TagKeys: []string{"a"}})),
 			ecrapi.IdentityRepositoryNotFoundException(), "")
 		h.create("app")
+
+		// Another account's ARN names the repository in that account's
+		// registry, not the caller's of the same name.
+		const other = "arn:aws:ecr:us-east-1:123456789012:repository/app"
+		wantError(h, "ListTagsForResource of a repository another account does not have", errOf(call(h, ecrapi.OpListTagsForResource, list(other))),
+			ecrapi.IdentityRepositoryNotFoundException(), "The repository with name 'app' does not exist in the registry with id '123456789012'")
+		must(h, ecrapi.OpCreateRepository, &ecrapi.CreateRepositoryInput{RegistryId: new("123456789012"), RepositoryName: "app"})
+		must(h, ecrapi.OpTagResource, &ecrapi.TagResourceInput{ResourceArn: other, Tags: wire("env=prod", "tier=1")})
+		must(h, ecrapi.OpUntagResource, &ecrapi.UntagResourceInput{ResourceArn: other, TagKeys: []string{"tier"}})
+		if got := must(h, ecrapi.OpListTagsForResource, list(other)).Tags; !slices.Equal(got, wire("env=prod")) {
+			h.Errorf("tags of the other account's repository = %+v, want env=prod", got)
+		}
+		h.wantTags("app")
+
 		for _, arn := range []string{
 			"app", "arn:aws:sqs:us-east-1:000000000000:app", "arn:aws:ecr:us-east-1:000000000000:app", arnPrefix,
 			"arn:aws:ecr:eu-west-1:000000000000:repository/app",

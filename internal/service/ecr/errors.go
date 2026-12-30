@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/sustinbebustin/understudy/internal/api/ecrapi"
-	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awserr"
 )
 
@@ -12,24 +11,24 @@ import (
 // against AWS (ecr.md 2.3; switch ecr.error.not-found-text), so they are
 // kept here, where a capture changes them in one place.
 
-func errRepositoryNotFound(registry aws.Scope, name string) *awserr.Error {
+func errRepositoryNotFound(r repositoryRef) *awserr.Error {
 	return ecrapi.ErrRepositoryNotFoundException(fmt.Sprintf(
-		"The repository with name '%s' does not exist in the registry with id '%s'", name, registry.Account))
+		"The repository with name '%s' does not exist in the registry with id '%s'", r.name, r.registry.Account))
 }
 
-func errRepositoryExists(registry aws.Scope, name string) *awserr.Error {
+func errRepositoryExists(r repositoryRef) *awserr.Error {
 	return ecrapi.ErrRepositoryAlreadyExistsException(fmt.Sprintf(
-		"The repository with name '%s' already exists in the registry with id '%s'", name, registry.Account))
+		"The repository with name '%s' already exists in the registry with id '%s'", r.name, r.registry.Account))
 }
 
-func errNoRepositoryPolicy(registry aws.Scope, name string) *awserr.Error {
+func errNoRepositoryPolicy(r repositoryRef) *awserr.Error {
 	return ecrapi.ErrRepositoryPolicyNotFoundException(fmt.Sprintf(
-		"Repository policy does not exist for the repository with name '%s' in the registry with id '%s'", name, registry.Account))
+		"Repository policy does not exist for the repository with name '%s' in the registry with id '%s'", r.name, r.registry.Account))
 }
 
-func errNoLifecyclePolicy(registry aws.Scope, name string) *awserr.Error {
+func errNoLifecyclePolicy(r repositoryRef) *awserr.Error {
 	return ecrapi.ErrLifecyclePolicyNotFoundException(fmt.Sprintf(
-		"Lifecycle policy does not exist for the repository with name '%s' in the registry with id '%s'", name, registry.Account))
+		"Lifecycle policy does not exist for the repository with name '%s' in the registry with id '%s'", r.name, r.registry.Account))
 }
 
 // errTooManyTags and errInvalidTag state the limits as the model documents

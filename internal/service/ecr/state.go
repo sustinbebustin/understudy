@@ -63,21 +63,6 @@ type Tag struct {
 	Value string `json:"value"`
 }
 
-// repositoryARN is the ARN of the repository name in the registry of scope
-// (ecr.md 2.2).
-func repositoryARN(scope aws.Scope, name string) aws.ARN {
-	return scope.ARN("ecr", repositoryResource+name)
-}
-
-// repositoryResource starts the resource part of a repository's ARN.
-const repositoryResource = "repository/"
-
-// repositoryURI is the name an image of the repository is pushed to and run
-// by (ecr.md 2.2). Lambda resolves it in the local Docker image store.
-func repositoryURI(scope aws.Scope, name string) string {
-	return scope.Account.String() + ".dkr.ecr." + scope.Region.String() + ".amazonaws.com/" + name
-}
-
 // stateCodec is the snapshot codec of State.
 func stateCodec() store.Codec {
 	c := jsonx.NewCodec()

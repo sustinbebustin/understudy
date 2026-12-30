@@ -14,11 +14,11 @@ import (
 // images gets the empty list too, where AWS answers ImageNotFoundException
 // (ecr.md 11.1).
 func (s *Service) describeImages(_ context.Context, c *kernel.Call, in *ecrapi.DescribeImagesInput) (*ecrapi.DescribeImagesOutput, *awserr.Error) {
-	registry, err := registryOf(c, in.RegistryId)
+	ref, err := repositoryIn(c, in.RegistryId, in.RepositoryName)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.find(registry, in.RepositoryName); err != nil {
+	if _, err := s.find(ref); err != nil {
 		return nil, err
 	}
 	return &ecrapi.DescribeImagesOutput{ImageDetails: []ecrapi.ImageDetail{}}, nil

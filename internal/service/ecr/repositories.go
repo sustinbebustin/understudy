@@ -14,41 +14,27 @@ import (
 	"github.com/sustinbebustin/understudy/internal/store"
 )
 
-// registryOf is the registry a call addresses: the account registryId
-// names, by default the caller's, in the call's region (ecr.md 2.2).
-func registryOf(c *kernel.Call, registryID *string) (aws.Scope, *awserr.Error) {
-	scope := c.Scope()
-	if registryID == nil {
-		return scope, nil
-	}
-	account, err := aws.ParseAccountID(*registryID)
-	if err != nil {
-		return scope, errInvalidParameter("registryId", err.Error())
-	}
-	scope.Account = account
-	return scope, nil
-}
-
-// find reads the repository name of registry.
-func (s *Service) find(registry aws.Scope, name string) (Repository, *awserr.Error) {
-	r, ok := store.View2(s.cells, registry, func(st *State) (Repository, bool) {
-		r, ok := st.Repositories[name]
+// find reads the repository ref names.
+func (s *Service) find(ref repositoryRef) (Repository, *awserr.Error) {
+	r, ok := store.View2(s.cells, ref.registry, func(st *State) (Repository, bool) {
+		r, ok := st.Repositories[ref.name]
 		return r, ok
 	})
 	if !ok {
-		return Repository{}, errRepositoryNotFound(registry, name)
+		return Repository{}, errRepositoryNotFound(ref)
 	}
 	return r, nil
 }
 
-// wire is the repository as every operation answers it, defaults included
-// (ecr.md 3.2).
+// wire is the repository, stored in registry, as every operation answers
+// it, defaults included (ecr.md 3.2).
 func (r *Repository) wire(registry aws.Scope) ecrapi.Repository {
+	ref := repositoryRef{registry: registry, name: r.Name}
 	return ecrapi.Repository{
-		RepositoryArn:                      new(repositoryARN(registry, r.Name).String()),
+		RepositoryArn:                      new(ref.arn().String()),
 		RegistryId:                         new(registry.Account.String()),
 		RepositoryName:                     new(r.Name),
-		RepositoryUri:                      new(repositoryURI(registry, r.Name)),
+		RepositoryUri:                      new(ref.uri()),
 		CreatedAt:                          new(r.Created.Wire()),
 		ImageTagMutability:                 new(r.TagMutability.Setting),
 		ImageTagMutabilityExclusionFilters: r.TagMutability.wireFilters(),
@@ -81,12 +67,12 @@ func tagMutabilityOf(setting ecrapi.ImageTagMutability, filters []ecrapi.ImageTa
 // createRepository stores a repository with its settings, AWS's defaults
 // for the ones not sent (ecr.md 3.2).
 func (s *Service) createRepository(_ context.Context, c *kernel.Call, in *ecrapi.CreateRepositoryInput) (*ecrapi.CreateRepositoryOutput, *awserr.Error) {
-	registry, err := registryOf(c, in.RegistryId)
+	ref, err := repositoryIn(c, in.RegistryId, in.RepositoryName)
 	if err != nil {
 		return nil, err
 	}
 	repo := Repository{
-		Name:          in.RepositoryName,
+		Name:          ref.name,
 		TagMutability: tagMutabilityOf(ecrapi.ImageTagMutabilityMutable, in.ImageTagMutabilityExclusionFilters),
 		Encryption:    encryption{Type: ecrapi.EncryptionTypeAes256},
 	}
@@ -102,19 +88,19 @@ func (s *Service) createRepository(_ context.Context, c *kernel.Call, in *ecrapi
 	if e := in.EncryptionConfiguration; e != nil {
 		repo.Encryption = encryption{Type: e.EncryptionType, KMSKey: e.KmsKey}
 	}
-	repo, err = kernel.Write(c, s.cells, registry, func(st *State, now clock.Instant, tx *kernel.Tx) (Repository, *awserr.Error) {
-		if _, ok := st.Repositories[repo.Name]; ok {
+	repo, err = kernel.Write(c, s.cells, ref.registry, func(st *State, now clock.Instant, tx *kernel.Tx) (Repository, *awserr.Error) {
+		if _, ok := st.Repositories[ref.name]; ok {
 			tx.Unchanged()
-			return Repository{}, errRepositoryExists(registry, repo.Name)
+			return Repository{}, errRepositoryExists(ref)
 		}
 		repo.Created = now
-		st.Repositories[repo.Name] = repo
+		st.Repositories[ref.name] = repo
 		return repo, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &ecrapi.CreateRepositoryOutput{Repository: new(repo.wire(registry))}, nil
+	return &ecrapi.CreateRepositoryOutput{Repository: new(repo.wire(ref.registry))}, nil
 }
 
 const listingRepositories paging.Listing = "ecr.repositories"
@@ -138,7 +124,7 @@ func (s *Service) describeRepositories(_ context.Context, c *kernel.Call, in *ec
 	}
 	repos := make([]ecrapi.Repository, 0, len(in.RepositoryNames))
 	for _, name := range in.RepositoryNames {
-		r, err := s.find(registry, name)
+		r, err := s.find(repositoryRef{registry: registry, name: name})
 		if err != nil {
 			return nil, err
 		}
@@ -164,20 +150,20 @@ func (s *Service) listRepositories(registry aws.Scope, in *ecrapi.DescribeReposi
 	return &ecrapi.DescribeRepositoriesOutput{Repositories: repos, NextToken: page.Next}, nil
 }
 
-// update changes the repository name of registry and returns it as stored.
-// When change fails, nothing is written.
-func (s *Service) update(c *kernel.Call, registry aws.Scope, name string, change func(*Repository) *awserr.Error) (Repository, *awserr.Error) {
-	return kernel.Write(c, s.cells, registry, func(st *State, _ clock.Instant, tx *kernel.Tx) (Repository, *awserr.Error) {
-		r, ok := st.Repositories[name]
+// update changes the repository ref names and returns it as stored. When
+// change fails, nothing is written.
+func (s *Service) update(c *kernel.Call, ref repositoryRef, change func(*Repository) *awserr.Error) (Repository, *awserr.Error) {
+	return kernel.Write(c, s.cells, ref.registry, func(st *State, _ clock.Instant, tx *kernel.Tx) (Repository, *awserr.Error) {
+		r, ok := st.Repositories[ref.name]
 		if !ok {
 			tx.Unchanged()
-			return Repository{}, errRepositoryNotFound(registry, name)
+			return Repository{}, errRepositoryNotFound(ref)
 		}
 		if err := change(&r); err != nil {
 			tx.Unchanged()
 			return Repository{}, err
 		}
-		st.Repositories[name] = r
+		st.Repositories[ref.name] = r
 		return r, nil
 	})
 }
@@ -186,56 +172,56 @@ func (s *Service) update(c *kernel.Call, registry aws.Scope, name string, change
 // without force: a repository never holds an image, so
 // RepositoryNotEmptyException has no case (ecr.md 3.4, 11.1).
 func (s *Service) deleteRepository(_ context.Context, c *kernel.Call, in *ecrapi.DeleteRepositoryInput) (*ecrapi.DeleteRepositoryOutput, *awserr.Error) {
-	registry, err := registryOf(c, in.RegistryId)
+	ref, err := repositoryIn(c, in.RegistryId, in.RepositoryName)
 	if err != nil {
 		return nil, err
 	}
-	gone, err := kernel.Write(c, s.cells, registry, func(st *State, _ clock.Instant, tx *kernel.Tx) (Repository, *awserr.Error) {
-		r, ok := st.Repositories[in.RepositoryName]
+	gone, err := kernel.Write(c, s.cells, ref.registry, func(st *State, _ clock.Instant, tx *kernel.Tx) (Repository, *awserr.Error) {
+		r, ok := st.Repositories[ref.name]
 		if !ok {
 			tx.Unchanged()
-			return Repository{}, errRepositoryNotFound(registry, in.RepositoryName)
+			return Repository{}, errRepositoryNotFound(ref)
 		}
-		delete(st.Repositories, in.RepositoryName)
+		delete(st.Repositories, ref.name)
 		return r, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &ecrapi.DeleteRepositoryOutput{Repository: new(gone.wire(registry))}, nil
+	return &ecrapi.DeleteRepositoryOutput{Repository: new(gone.wire(ref.registry))}, nil
 }
 
 func (s *Service) putImageScanningConfiguration(_ context.Context, c *kernel.Call, in *ecrapi.PutImageScanningConfigurationInput) (*ecrapi.PutImageScanningConfigurationOutput, *awserr.Error) {
-	registry, err := registryOf(c, in.RegistryId)
+	ref, err := repositoryIn(c, in.RegistryId, in.RepositoryName)
 	if err != nil {
 		return nil, err
 	}
-	r, err := s.update(c, registry, in.RepositoryName, func(r *Repository) *awserr.Error {
+	r, err := s.update(c, ref, func(r *Repository) *awserr.Error {
 		r.ScanOnPush = in.ImageScanningConfiguration.ScanOnPush
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	w := r.wire(registry)
+	w := r.wire(ref.registry)
 	return &ecrapi.PutImageScanningConfigurationOutput{
 		RegistryId: w.RegistryId, RepositoryName: w.RepositoryName, ImageScanningConfiguration: w.ImageScanningConfiguration,
 	}, nil
 }
 
 func (s *Service) putImageTagMutability(_ context.Context, c *kernel.Call, in *ecrapi.PutImageTagMutabilityInput) (*ecrapi.PutImageTagMutabilityOutput, *awserr.Error) {
-	registry, err := registryOf(c, in.RegistryId)
+	ref, err := repositoryIn(c, in.RegistryId, in.RepositoryName)
 	if err != nil {
 		return nil, err
 	}
-	r, err := s.update(c, registry, in.RepositoryName, func(r *Repository) *awserr.Error {
+	r, err := s.update(c, ref, func(r *Repository) *awserr.Error {
 		r.TagMutability = tagMutabilityOf(in.ImageTagMutability, in.ImageTagMutabilityExclusionFilters)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	w := r.wire(registry)
+	w := r.wire(ref.registry)
 	return &ecrapi.PutImageTagMutabilityOutput{
 		RegistryId: w.RegistryId, RepositoryName: w.RepositoryName,
 		ImageTagMutability: w.ImageTagMutability, ImageTagMutabilityExclusionFilters: w.ImageTagMutabilityExclusionFilters,

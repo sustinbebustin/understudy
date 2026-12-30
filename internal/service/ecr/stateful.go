@@ -44,7 +44,7 @@ func (s *Service) Resources(scope aws.Scope) []kernel.Resource {
 		out := make([]kernel.Resource, 0, len(st.Repositories))
 		for _, name := range slices.Sorted(maps.Keys(st.Repositories)) {
 			out = append(out, kernel.Resource{
-				ARN:     repositoryARN(scope, name),
+				ARN:     repositoryRef{registry: scope, name: name}.arn(),
 				Summary: "image tags " + string(st.Repositories[name].TagMutability.Setting),
 			})
 		}
