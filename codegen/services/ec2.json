@@ -1,0 +1,24 @@
+{
+  "service": "com.amazonaws.ec2#AmazonEC2",
+  "package": "ec2api",
+  "model": "ec2",
+  "iamPrefix": "ec2",
+  "boundOperations": [
+    "AuthorizeSecurityGroupEgress",
+    "AuthorizeSecurityGroupIngress",
+    "CreateSecurityGroup",
+    "CreateTags",
+    "DeleteSecurityGroup",
+    "DeleteTags",
+    "DescribeAvailabilityZones",
+    "DescribeNetworkInterfaces",
+    "DescribeSecurityGroupRules",
+    "DescribeSecurityGroups",
+    "DescribeSubnets",
+    "DescribeVpcAttribute",
+    "DescribeVpcs",
+    "ModifySecurityGroupRules",
+    "RevokeSecurityGroupEgress",
+    "RevokeSecurityGroupIngress"
+  ]
+}

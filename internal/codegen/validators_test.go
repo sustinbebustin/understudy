@@ -124,6 +124,19 @@ func TestPatternValidatorsAgreeWithTheirLookarounds(t *testing.T) {
 		s3Object = "https://bucket.s3.amazonaws.com/"
 	)
 	tests := map[string]probes{
+		// ^(?=.{20,2048}$)arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:\d{12}:secret:[a-zA-Z0-9/_+=.@-]+$,
+		// whose lookahead the overlay leaves to the shape's @length, so no
+		// string runs outside it.
+		"com.amazonaws.ec2#SecretArn": {
+			accept: []string{
+				"arn:aws:secretsmanager:us-east-1:123456789012:secret:s",
+				"arn:aws-us-gov:secretsmanager:us-gov-west-1:123456789012:secret:a/b_c+d=e.f@g-h",
+			},
+			reject: []string{
+				"arn:aws:secretsmanager:us-east-1:123456789012:secret:", "arn:aws:secretsmanager:us-east-1:12345678901:secret:s",
+				"arn:aws:ssm:us-east-1:123456789012:parameter/s", "arn:aws:secretsmanager:us-east-1:123456789012:secret:a b",
+			},
+		},
 		"com.amazonaws.eventbridge#PathParameter": notBlank,
 		// ^[a-z0-9]([a-z0-9]|-(?!-)){1,61}[a-z0-9]$
 		"com.amazonaws.iam#accountAliasType": {
