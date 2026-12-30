@@ -98,8 +98,8 @@ An id is a prefix, `-`, and lower-case hexadecimal digits: `vpc-1a2b3c4d` and `s
 ### 4.4 Tags and IAM
 
 - A resource has at most 50 tags (model, `CreateTags`); a key has up to 127 characters and a value up to 256, and a key does not start with `aws:` (model, `Tag`). `DeleteTags` with a value removes the tag only if it has that value, with a key alone whatever its value, and without tags all of them (model).
-- A call that tags what it creates also needs `ec2:CreateTags` (inferred from the resource-level permissions in `third_party/aws-service-reference/actions.json`, which holds each action's resource types).
-- `CreateSecurityGroup` is authorized on `security-group/*` and the VPC, and the tags of new rules on `security-group-rule/*`, since neither has an id yet (inferred; the same table lists those resource types). A policy understudy renders names both types with `*`, so it holds for a run that mints other ids.
+- `CreateSecurityGroup` and the two authorize calls may also need `ec2:CreateTags` (`third_party/aws-service-reference/actions.json` lists it among the actions that authorize them). That they need it only when they tag what they create is inferred.
+- understudy authorizes `CreateSecurityGroup` on `security-group/*` and the VPC, and the tags of new rules on `security-group-rule/*`, since neither has an id yet. The resource types are inferred: no source here lists them. A policy understudy renders names both types with `*`, so it holds for a run that mints other ids.
 - Tags of a VPC or subnet come from the configuration, so changing them answers 501.
 
 ## 5. Error codes
