@@ -53,6 +53,8 @@ the archives are identical
 
 Loading replaces all state, stops running Lambda environments, and sets the clock to the snapshot's time, even if that is earlier. It leaves the journal as it is: the journal is history, not state (`docs/ARCHITECTURE.md` 10). DynamoDB tables are exported through DynamoDB Local when the snapshot is saved and re-created from the archive when it is loaded.
 
+Work the archive holds goes on as soon as it is loaded. A message visible in a queue with an event source mapping reaches its function, and a Lambda invocation that was running for a Step Functions task or an asynchronous invoke when the snapshot was saved runs again from its start; `understudy settle` after the load waits for them. A message that was in flight at the save returns to its queue when its visibility timeout ends, counted from its receive before the save.
+
 Text a request stored that is not UTF-8, such as a Latin-1 byte in a parameter value, is saved with U+FFFD in place of each invalid byte. Of two entries of one map, such as two tags, whose keys become equal that way, one is kept. A running Step Functions execution goes on after the load with the replaced text.
 
 An archive is capped at 1 GiB, counted decompressed. A save that would pass the cap is refused with nothing saved, and a larger archive is refused on load, at start or under `--persist`. Raise the cap up to 4 GiB with `serve --snapshot-max-bytes` (`UNDERSTUDY_SNAPSHOT_MAX_BYTES`, file key `snapshotMaxBytes`).

@@ -85,6 +85,9 @@ import (
 //   - One batch is in flight per mapping, so a FIFO queue's message groups
 //     are processed one batch at a time: stricter than AWS's one batch per
 //     group, and never out of order.
+//   - While a drain holds the function's invocations no step starts, so
+//     the messages stay in the queue and none spends a receive on an
+//     invocation the drain refuses.
 //   - After a reset or load, RearmPollers reconciles the pollers. A poller
 //     whose mapping's cell was replaced gives back what it held without
 //     invoking it, since those messages belong to the state before; a
@@ -194,9 +197,15 @@ func (x *Execution) StartPollers() {
 // poller whose mapping was replaced gives back the batch it held, which
 // came from the state before. It binds the hot-reload directories the
 // state's functions store as code again and ends the bindings of those no
-// version names any more (syncCode). It also ends the hold Drain put on
-// invocations, as the state is replaced by now. Call it after every
-// service's Rearm.
+// version names any more (syncCode), then ends the hold Drain put on
+// invocations, as the state is replaced by now.
+//
+// Call it once the state is replaced, the clock restored and the scheduler
+// cleared, and before any service's Rearm: Rearm starts work that invokes,
+// such as the poller of a queue SQS wakes, a Step Functions task or an
+// asynchronous event, which the hold would refuse. The pollers' first steps
+// may run beside the services' Rearm, as a client's calls may: they read
+// cells, which are whole by then, and Rearm only arms timers from them.
 func (x *Execution) RearmPollers() {
 	x.syncCode(func(aws.Scope) bool { return true })
 	x.running.resume()
@@ -429,12 +438,15 @@ func (p *pollers) arm(pl *poller, at clock.Instant) {
 // work. While one runs the timer can only come from a request, which the
 // step's finish sees and follows. A retired poller starts no step: the
 // request is recovered by the poller that replaces it, which retire has
-// the supervisor start when the mapping wants one.
+// the supervisor start when the mapping wants one. Nor does a poller whose
+// function a drain holds: what it received could not be invoked, and
+// RearmPollers asks every poller for a step after it has ended the hold,
+// so a request dropped here is made again.
 func (p *pollers) onPoll(c *kernel.Call, key clock.TimerKey, _ clock.Instant) {
 	p.mu.Lock()
 	pl := p.byID[key.ID]
 	p.mu.Unlock()
-	if pl == nil {
+	if pl == nil || p.x.running.holds(pl.scope) {
 		return
 	}
 	pl.mu.Lock()

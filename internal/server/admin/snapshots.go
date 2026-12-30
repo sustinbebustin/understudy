@@ -303,9 +303,15 @@ func (h *Handler) snapshotLoad(w http.ResponseWriter, r *http.Request, _ []strin
 // loadState replaces the state with a's inside the drain bracket. replaced
 // reports whether the state changed: the load succeeded, or failed after it
 // began replacing state (a *snapshot.LoadError), which the caller journals
-// although the call answers aerr. It returns only once the drain is lifted,
-// so the answer never reaches a caller whose next invocation the drain
-// would still refuse.
+// although the call answers aerr.
+//
+// The drain is lifted from the load's BeforeRearm, so what the services'
+// Rearm starts runs: a poller SQS wakes for a message the archive holds
+// would otherwise have its invocation refused, which spends one of the
+// message's receives. A load that fails before that rearms the state it
+// left, then lifts the drain. Either way loadState returns only once the
+// drain is lifted, so the answer never reaches a caller whose next
+// invocation the drain would still refuse.
 func (h *Handler) loadState(ctx context.Context, a *snapshot.Archive) (replaced bool, aerr *admin.Error) {
 	h.stateOps.Lock()
 	defer h.stateOps.Unlock()
@@ -315,7 +321,7 @@ func (h *Handler) loadState(ctx context.Context, a *snapshot.Archive) (replaced 
 	}
 	defer undrain()
 	h.o.Kernel.Timers().Scheduler().Clear()
-	err := h.o.Snapshots.Load(ctx, a)
+	err := h.o.Snapshots.LoadWith(ctx, a, snapshot.LoadOptions{BeforeRearm: undrain})
 	if released, ok := errors.AsType[*snapshot.BlobReleaseError](err); ok {
 		// The state is loaded and Load rearmed it; only blobs of the
 		// replaced state stay stored, which the caller cannot act on.

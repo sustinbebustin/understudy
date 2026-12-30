@@ -145,7 +145,7 @@ func (c *concurrency) acquire(t *target) (release func(), err *awserr.Error) {
 	switch {
 	case c.shut:
 		return nil, errShuttingDown()
-	case slices.ContainsFunc(c.held, func(rs kernel.ResetScope) bool { return rs.Covers(scope) }):
+	case c.holdsLocked(scope):
 		return nil, errStateReplacing(scope)
 	}
 	var uncount func()
@@ -189,6 +189,18 @@ func (c *concurrency) hold(rs kernel.ResetScope) (running []uint64) {
 		}
 	}
 	return running
+}
+
+// holds reports whether a drain keeps invocations of scope from starting.
+func (c *concurrency) holds(scope aws.Scope) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.holdsLocked(scope)
+}
+
+// holdsLocked is holds with c.mu held.
+func (c *concurrency) holdsLocked(scope aws.Scope) bool {
+	return slices.ContainsFunc(c.held, func(rs kernel.ResetScope) bool { return rs.Covers(scope) })
 }
 
 // resume lets invocations of every held scope start again.
