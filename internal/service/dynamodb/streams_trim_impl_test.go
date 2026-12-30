@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
 	"github.com/sustinbebustin/understudy/internal/service/dynamodb"
@@ -281,6 +282,26 @@ func TestLoadReadsATrimmedLocalStreamAsEmpty(t *testing.T) {
 	})
 }
 
+// warnings sends the server log's warnings to logs.
+func warnings(logs *bytes.Buffer) kerneltest.Option {
+	return kerneltest.Log(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+}
+
+// wantLossWarnings fails unless logs holds want warnings that Local trimmed
+// records the feed had not copied, each naming the stream arn.
+func (h *streamsHarness) wantLossWarnings(logs *bytes.Buffer, arn string, want int) {
+	h.Helper()
+	n := 0
+	for line := range strings.Lines(logs.String()) {
+		if strings.Contains(line, "DynamoDB Local trimmed") && strings.Contains(line, "stream="+arn) {
+			n++
+		}
+	}
+	if n != want {
+		h.Errorf("%d warnings of trimmed records naming %s, want %d; the log:\n%s", n, arn, want, logs.String())
+	}
+}
+
 // A drain that kept failing until its records were a day old cannot be
 // made good: Local has trimmed them, and understudy invents none
 // (dynamodb-streams.md 11.8). The drain then ends, so the stream is usable
@@ -301,11 +322,109 @@ func TestTrimmedFailedDrainIsLogged(t *testing.T) {
 		if got, want := h.stateChanges(arn), []string{"Draining->DrainFailed", "DrainFailed->Draining"}; !slices.Equal(got, want) {
 			h.Errorf("journaled changes %v, want %v", got, want)
 		}
-		if n := strings.Count(logs.String(), "DynamoDB Local trimmed"); n != 1 {
-			h.Errorf("%d warnings of trimmed records, want 1; the log:\n%s", n, logs.String())
+		h.wantLossWarnings(&logs, arn, 1)
+	}, warnings(&logs))
+}
+
+// A stream no record of which was copied yet is read from TRIM_HORIZON,
+// which Local answers from its oldest record under 24 hours old without a
+// word about older ones (dynamodb-streams.md 8.4). A drain of it that kept
+// failing for a day has lost its first records all the same, and the server
+// log says so.
+func TestDayLongFailedDrainOfANewStreamIsLogged(t *testing.T) {
+	var logs bytes.Buffer
+	runStreams(t, dynamodb.Options{}, func(h *streamsHarness) {
+		arn, _ := latest(h.createStreamTable("Orders", "KEYS_ONLY"))
+		h.ls.setFail(true)
+		h.put("Orders", "lost")
+		h.ls.age()
+		h.put("Orders", "young")
+		h.ls.setFail(false)
+		h.put("Orders", "next")
+		if got, want := h.streamIDs(arn), []string{"young", "next"}; !slices.Equal(got, want) {
+			h.Errorf("stream holds %v, want %v", got, want)
 		}
-		if !strings.Contains(logs.String(), "stream="+arn) {
-			h.Errorf("the warning does not name the stream %s:\n%s", arn, logs.String())
+		h.wantLossWarnings(&logs, arn, 1)
+	}, warnings(&logs))
+}
+
+// Local trims a record by that record's own age, so a drain that failed for
+// less than 24 hours of wall clock has lost nothing, however old the last
+// record copied before it is. That age gets the feed's position refused as
+// trimmed once another table took a number (dynamodb-streams.md 8.4), which
+// is not a loss and is not logged as one.
+func TestShortFailedDrainAtATrimmedPositionIsNoLoss(t *testing.T) {
+	for _, failing := range []time.Duration{0, 23 * time.Hour} {
+		t.Run("failing for "+failing.String(), func(t *testing.T) {
+			var logs bytes.Buffer
+			runStreams(t, dynamodb.Options{}, func(h *streamsHarness) {
+				arn, _ := latest(h.createStreamTable("Orders", "KEYS_ONLY"))
+				h.createStreamTable("Other", "KEYS_ONLY")
+				h.put("Orders", "day1")
+				h.ls.age()
+				h.put("Other", "day2")
+				h.ls.setFail(true)
+				h.put("Orders", "day2")
+				time.Sleep(failing)
+				h.ls.setFail(false)
+				h.put("Orders", "day2-b")
+				if got, want := h.streamIDs(arn), []string{"day1", "day2", "day2-b"}; !slices.Equal(got, want) {
+					h.Errorf("stream holds %v, want %v", got, want)
+				}
+				if got, want := h.stateChanges(arn), []string{"Draining->DrainFailed", "DrainFailed->Draining"}; !slices.Equal(got, want) {
+					h.Errorf("journaled changes %v, want %v", got, want)
+				}
+				h.wantLossWarnings(&logs, arn, 0)
+			}, warnings(&logs))
+		})
+	}
+}
+
+// A position Local still serves has every record after it, so a drain made
+// good there lost nothing, however long it had been failing: here it first
+// failed after a write that changed nothing, and the one record owed is
+// last + 1 and under 24 hours old (dynamodb-streams.md 8.4).
+func TestDayLongFailedDrainAtAServedPositionIsNoLoss(t *testing.T) {
+	var logs bytes.Buffer
+	runStreams(t, dynamodb.Options{}, func(h *streamsHarness) {
+		arn, _ := latest(h.createStreamTable("Orders", "KEYS_ONLY"))
+		h.put("Orders", "day1")
+		h.ls.setFail(true)
+		h.put("Orders", "day1")
+		h.ls.age()
+		h.put("Orders", "day2")
+		h.ls.setFail(false)
+		h.put("Orders", "day2-b")
+		if got, want := h.streamIDs(arn), []string{"day1", "day2", "day2-b"}; !slices.Equal(got, want) {
+			h.Errorf("stream holds %v, want %v", got, want)
 		}
-	}, kerneltest.Log(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))))
+		h.wantLossWarnings(&logs, arn, 0)
+	}, warnings(&logs))
+}
+
+// Local issues a TRIM_HORIZON iterator at its oldest record under 24 hours
+// old and refuses the read when that record has passed 24 hours by then,
+// although younger records follow it (dynamodb-streams.md 8.4). Only a drain
+// that has been failing for a day leaves a record uncopied that long; it
+// asks again and reads the younger records, so a call that closes the stream
+// does not leave them in Local, and the record that aged out is logged as
+// lost.
+func TestDrainReadsPastARecordThatAgesOutMidRead(t *testing.T) {
+	var logs bytes.Buffer
+	runStreams(t, dynamodb.Options{}, func(h *streamsHarness) {
+		arn, _ := latest(h.createStreamTable("Orders", "KEYS_ONLY"))
+		h.ls.setFail(true)
+		h.put("Orders", "aged")
+		time.Sleep(24*time.Hour - time.Second)
+		h.put("Orders", "young")
+		h.ls.setFail(false)
+		h.ls.mu.Lock()
+		h.ls.agesAtHorizon = true
+		h.ls.mu.Unlock()
+		h.mustCall("UpdateTable", `{"TableName":"Orders","StreamSpecification":{"StreamEnabled":false}}`)
+		if got, want := h.streamIDs(arn), []string{"young"}; !slices.Equal(got, want) {
+			h.Errorf("closed stream holds %v, want %v", got, want)
+		}
+		h.wantLossWarnings(&logs, arn, 1)
+	}, warnings(&logs))
 }

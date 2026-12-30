@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sustinbebustin/understudy/internal/api/dynamodbapi"
 	"github.com/sustinbebustin/understudy/internal/api/dynamodbstreamsapi"
@@ -48,6 +49,10 @@ type localStreams struct {
 	// back inside the retention, as Local's wall clock set back a day
 	// between two reads does.
 	clockStepsBack bool
+	// agesAtHorizon makes the record the next TRIM_HORIZON iterator is
+	// issued at pass the retention before the read, as a record 24 hours
+	// old to the millisecond does.
+	agesAtHorizon bool
 	// statement is what an ExecuteStatement writes: the fake does not parse
 	// PartiQL, the test says which table and item a statement puts.
 	statement func(stmt string) (table string, it item)
@@ -302,12 +307,14 @@ func (s *localStream) oldestYoung() (int, bool) {
 	return 0, false
 }
 
-// age puts every record Local holds past its retention, as 24 hours of
-// wall clock do.
+// age is a day of wall clock: every record Local holds passes its
+// retention, and the bubble's wall clock, which understudy reads, is 25
+// hours on, as Local and understudy share the host's.
 func (l *localStreams) age() {
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	l.setOld(true)
+	l.mu.Unlock()
+	time.Sleep(25 * time.Hour)
 }
 
 func (l *localStreams) setOld(old bool) {
@@ -371,6 +378,12 @@ func (l *localStreams) serveStreams(op, body string) reply {
 			}
 			if n, held := s.oldestYoung(); held {
 				from = n
+				if l.agesAtHorizon {
+					l.agesAtHorizon = false
+					for i := range s.records {
+						s.records[i].old = s.records[i].old || s.records[i].num == n
+					}
+				}
 			}
 		case "LATEST":
 			if n := len(s.records); n > 0 {

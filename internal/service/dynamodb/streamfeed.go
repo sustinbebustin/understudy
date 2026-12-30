@@ -269,9 +269,11 @@ func (st *State) enabledLog(table string, label clock.Instant) (*streamLog, bool
 // table or drainRetry later (dynamodb-streams.md 11.1 item 3); the write's
 // answer stays as it was. While a failed drain is pending, every drain
 // stamps with the failed write's stamp: Local's records carry nothing that
-// tells which of several writes made them. drain reports whether the log
-// caught up: false only for a failed drain, true when it appended, or when
-// the table has no enabled stream.
+// tells which of several writes made them. A failed drain made good after
+// Local's retention has passed is logged once more, as the records it owed
+// may be gone (trimmedOwed). drain reports whether the log caught up: false
+// only for a failed drain, true when it appended, or when the table has no
+// enabled stream.
 func (s *Service) drain(ctx context.Context, c *kernel.Call, scope aws.Scope, table string, stamp writeStamp) (caughtUp bool) {
 	t, ok := s.enabledStream(scope, table)
 	if !ok {
@@ -298,12 +300,9 @@ func (s *Service) drain(ctx context.Context, c *kernel.Call, scope aws.Scope, ta
 	}
 	if t.feed.failed != nil {
 		c.Record(ctx, scope, journal.StateChange{Resource: t.arn, From: "DrainFailed", To: "Draining"})
-		if p.trimmed {
-			// Only a pending failed drain says records were owed. A
-			// position trimmed with none pending is a table quiet for a
-			// day, which loses nothing.
-			s.kernel.Log().LogAttrs(ctx, slog.LevelWarn, "DynamoDB Local trimmed its stream while a drain of it kept failing; records Local made more than 24 hours ago that understudy had not copied are gone and missing from the stream, and later records are unaffected",
-				slog.String("stream", t.arn.String()))
+		if trimmedOwed(t.feed, p, s.localWall()) {
+			s.kernel.Log().LogAttrs(ctx, slog.LevelWarn, "DynamoDB Local trimmed its stream while a drain of it had been failing for 24 hours; any record Local made that long ago that understudy had not copied is gone and missing from the stream, and later records are unaffected",
+				slog.String("stream", t.arn.String()), slog.Time("failing_since", t.feed.failedSince))
 		}
 	}
 	return true
@@ -359,7 +358,7 @@ func (s *Service) failDrain(c *kernel.Call, scope aws.Scope, table string, label
 	_, _ = kernel.Write(c, s.cells, scope, func(state *State, _ clock.Instant, tx *kernel.Tx) (struct{}, *awserr.Error) {
 		tx.Unchanged()
 		if log, ok := state.enabledLog(table, label); ok && log.feed.failed == nil {
-			log.feed.failed = &stamp
+			log.feed.failed, log.feed.failedSince = &stamp, s.localWall()
 		}
 		return struct{}{}, nil
 	})
@@ -425,6 +424,14 @@ type localStreamCall func(op *registry.Operation, in, out any) error
 // TRIM_HORIZON read refused the same way is a stream with nothing to
 // read, not a failure. Records Local trimmed before any read reached them
 // are gone.
+//
+// One refusal of a TRIM_HORIZON read is not that: Local issues the iterator
+// at its oldest record under 24 hours old, and refuses the read when that
+// record has passed 24 hours by then, although younger ones follow (8.4).
+// Only a failed drain pending for a day leaves a record uncopied that long,
+// so with one pending the read is asked once more, and the drain does not
+// end with records still in Local. Without one the position stays where it
+// was and the next drain reads them.
 func (s *Service) pullEach(ctx context.Context, at clock.Instant, scope aws.Scope, localARN string, feed localFeed, each func(*localPageRecord) error) (shard string, trimmed bool, err error) {
 	endpoint, ok := s.local.Endpoint()
 	if !ok {
@@ -461,6 +468,11 @@ func (s *Service) pullEach(ctx context.Context, at clock.Instant, scope aws.Scop
 		if shard, err = localShard(call, localARN); err != nil {
 			return "", false, err
 		}
+		if err = readLocalShard(call, localARN, shard, "", above); !isLocalTrimmed(err) {
+			return shard, true, err
+		}
+	}
+	if feed.failed != nil {
 		if err = readLocalShard(call, localARN, shard, "", above); !isLocalTrimmed(err) {
 			return shard, true, err
 		}
@@ -533,6 +545,37 @@ func readLocalShard(call localStreamCall, localARN, shard, after string, each fu
 func isLocalTrimmed(err error) bool {
 	refused, ok := errors.AsType[*LocalError](err)
 	return ok && refused.is("TrimmedDataAccessException")
+}
+
+// localRetention is how long Local keeps a stream record, on its wall clock
+// (dynamodb-streams.md 8.4).
+const localRetention = 24 * time.Hour
+
+// drainFailMargin allows for the wall time between Local making a record
+// and the drain of it being marked failed, which a slow Local stretches. It
+// is a guess at an upper bound, not something Local states.
+const drainFailMargin = 5 * time.Minute
+
+// localWall is the wall time to compare with Local's, which stamps and
+// trims its stream records on the host's wall clock: without the monotonic
+// reading, which stops while the machine sleeps and Local's clock does not.
+func (s *Service) localWall() time.Time { return s.kernel.Clock().Wall().Round(0) }
+
+// trimmedOwed reports whether Local may have trimmed a record owed to feed,
+// whose pending failed drain the read p made good at the wall time now. A
+// record is trimmed by its own age, so that takes a drain failing for
+// localRetention, less drainFailMargin: a failed drain alone, or a position
+// refused because the last record copied is old, loses nothing. The read
+// must also have started behind Local's retention or at TRIM_HORIZON, which
+// Local answers from its oldest young record without saying what it
+// dropped; a position Local still serves has every record after it. The
+// answer is "may": a write that made no record can have failed the drain,
+// and Local's shared numbers do not show a gap to be this table's (8.4).
+func trimmedOwed(feed localFeed, p pulled, now time.Time) bool {
+	if feed.failed == nil || now.Sub(feed.failedSince) < localRetention-drainFailMargin {
+		return false
+	}
+	return p.trimmed || feed.last == ""
 }
 
 // localSeqAbove reports whether Local's sequence number a is above b. Both
