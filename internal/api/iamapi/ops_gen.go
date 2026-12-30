@@ -2174,6 +2174,7 @@ var descUpdateDelegationRequest = registry.Operation{
 	Input:       &schemaUpdateDelegationRequestInput,
 	Output:      &schemaSmithyUnit,
 	Errors:      []awserr.Identity{IdentityConcurrentModificationException(), IdentityInvalidInputException(), IdentityNoSuchEntityException(), IdentityServiceFailureException(), IdentityValidationException()},
+	IAM:         []registry.IAMAction{{Prefix: "iam", Name: "UpdateDelegationRequest"}},
 	SuccessCode: 200,
 }
 

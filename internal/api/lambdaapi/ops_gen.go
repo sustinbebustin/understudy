@@ -118,7 +118,7 @@ var descCreateFunction = registry.Operation{
 	Input:           &schemaCreateFunctionInput,
 	Output:          &schemaFunctionConfiguration,
 	Errors:          []awserr.Identity{IdentityCodeSigningConfigNotFoundException(), IdentityCodeStorageExceededException(), IdentityCodeVerificationFailedException(), IdentityFunctionVersionsPerCapacityProviderLimitExceededException(), IdentityInvalidCodeSignatureException(), IdentityInvalidParameterValueException(), IdentityResourceConflictException(), IdentityResourceNotFoundException(), IdentityServiceException(), IdentityTooManyRequestsException(), IdentityValidationException()},
-	IAM:             []registry.IAMAction{{Prefix: "lambda", Name: "CreateFunction"}, {Prefix: "lambda", Name: "GetLayerVersion"}, {Prefix: "lambda", Name: "PassCapacityProvider"}, {Prefix: "iam", Name: "PassRole"}, {Prefix: "lambda", Name: "TagResource"}},
+	IAM:             []registry.IAMAction{{Prefix: "lambda", Name: "CreateFunction"}, {Prefix: "lambda", Name: "AssociateRuntimeAlias"}, {Prefix: "lambda", Name: "AssociateRuntimeVersion"}, {Prefix: "lambda", Name: "GetLayerVersion"}, {Prefix: "lambda", Name: "PassCapacityProvider"}, {Prefix: "iam", Name: "PassRole"}, {Prefix: "lambda", Name: "TagResource"}},
 	HTTP:            &registry.HTTPBinding{Method: "POST", Path: []registry.Segment{registry.Literal{Value: "2015-03-31"}, registry.Literal{Value: "functions"}}},
 	SuccessCode:     201,
 	MaxRequestBytes: 70167211,
@@ -694,7 +694,7 @@ var descInvokeAsync = registry.Operation{
 	Input:       &schemaInvokeAsyncInput,
 	Output:      &schemaInvokeAsyncOutput,
 	Errors:      []awserr.Identity{IdentityEC2AccessDeniedException(), IdentityEC2ThrottledException(), IdentityEC2UnexpectedException(), IdentityEFSIOException(), IdentityEFSMountConnectivityException(), IdentityEFSMountFailureException(), IdentityEFSMountTimeoutException(), IdentityENILimitReachedException(), IdentityInvalidRequestContentException(), IdentityInvalidRuntimeException(), IdentityInvalidSecurityGroupIDException(), IdentityInvalidSubnetIDException(), IdentityKMSAccessDeniedException(), IdentityKMSDisabledException(), IdentityKMSInvalidStateException(), IdentityKMSNotFoundException(), IdentityModeNotSupportedException(), IdentityResourceConflictException(), IdentityResourceNotFoundException(), IdentityS3FilesMountConnectivityException(), IdentityS3FilesMountFailureException(), IdentityS3FilesMountTimeoutException(), IdentityServiceException(), IdentityServiceQuotaExceededException(), IdentitySnapStartException(), IdentitySnapStartNotReadyException(), IdentitySnapStartRegenerationFailureException(), IdentitySnapStartTimeoutException(), IdentitySubnetIPAddressLimitReachedException(), IdentityValidationException()},
-	IAM:         []registry.IAMAction{{Prefix: "lambda", Name: "InvokeAsync"}},
+	IAM:         []registry.IAMAction{{Prefix: "lambda", Name: "InvokeAsync"}, {Prefix: "lambda", Name: "InvokeFunction"}},
 	HTTP:        &registry.HTTPBinding{Method: "POST", Path: []registry.Segment{registry.Literal{Value: "2014-11-13"}, registry.Literal{Value: "functions"}, registry.Label{Name: "FunctionName"}, registry.Literal{Value: "invoke-async"}}},
 	SuccessCode: 202,
 }
@@ -1088,7 +1088,7 @@ var descPutRuntimeManagementConfig = registry.Operation{
 	Input:       &schemaPutRuntimeManagementConfigInput,
 	Output:      &schemaPutRuntimeManagementConfigOutput,
 	Errors:      []awserr.Identity{IdentityInvalidParameterValueException(), IdentityResourceConflictException(), IdentityResourceNotFoundException(), IdentityServiceException(), IdentityTooManyRequestsException(), IdentityValidationException()},
-	IAM:         []registry.IAMAction{{Prefix: "lambda", Name: "PutRuntimeManagementConfig"}},
+	IAM:         []registry.IAMAction{{Prefix: "lambda", Name: "PutRuntimeManagementConfig"}, {Prefix: "lambda", Name: "AssociateRuntimeVersion"}},
 	HTTP:        &registry.HTTPBinding{Method: "PUT", Path: []registry.Segment{registry.Literal{Value: "2021-07-20"}, registry.Literal{Value: "functions"}, registry.Label{Name: "FunctionName"}, registry.Literal{Value: "runtime-management-config"}}},
 	SuccessCode: 200,
 }
@@ -1284,7 +1284,7 @@ var descUpdateFunctionConfiguration = registry.Operation{
 	Input:       &schemaUpdateFunctionConfigurationInput,
 	Output:      &schemaFunctionConfiguration,
 	Errors:      []awserr.Identity{IdentityCodeSigningConfigNotFoundException(), IdentityCodeVerificationFailedException(), IdentityInvalidCodeSignatureException(), IdentityInvalidParameterValueException(), IdentityPreconditionFailedException(), IdentityResourceConflictException(), IdentityResourceNotFoundException(), IdentityServiceException(), IdentityTooManyRequestsException(), IdentityValidationException()},
-	IAM:         []registry.IAMAction{{Prefix: "lambda", Name: "UpdateFunctionConfiguration"}, {Prefix: "lambda", Name: "GetLayerVersion"}, {Prefix: "lambda", Name: "PassCapacityProvider"}, {Prefix: "iam", Name: "PassRole"}},
+	IAM:         []registry.IAMAction{{Prefix: "lambda", Name: "UpdateFunctionConfiguration"}, {Prefix: "lambda", Name: "AssociateRuntimeAlias"}, {Prefix: "lambda", Name: "AssociateRuntimeVersion"}, {Prefix: "lambda", Name: "GetLayerVersion"}, {Prefix: "lambda", Name: "PassCapacityProvider"}, {Prefix: "iam", Name: "PassRole"}},
 	HTTP:        &registry.HTTPBinding{Method: "PUT", Path: []registry.Segment{registry.Literal{Value: "2015-03-31"}, registry.Literal{Value: "functions"}, registry.Label{Name: "FunctionName"}, registry.Literal{Value: "configuration"}}},
 	SuccessCode: 200,
 }

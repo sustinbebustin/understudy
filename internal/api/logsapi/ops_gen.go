@@ -1225,7 +1225,7 @@ var descPutIntegration = registry.Operation{
 	Input:       &schemaPutIntegrationInput,
 	Output:      &schemaPutIntegrationOutput,
 	Errors:      []awserr.Identity{IdentityInvalidParameterException(), IdentityLimitExceededException(), IdentityServiceUnavailableException(), IdentityValidationException()},
-	IAM:         []registry.IAMAction{{Prefix: "logs", Name: "PutIntegration"}},
+	IAM:         []registry.IAMAction{{Prefix: "logs", Name: "PutIntegration"}, {Prefix: "iam", Name: "PassRole"}},
 	SuccessCode: 200,
 }
 
@@ -1393,7 +1393,7 @@ var descStartQuery = registry.Operation{
 	Input:       &schemaStartQueryInput,
 	Output:      &schemaStartQueryOutput,
 	Errors:      []awserr.Identity{IdentityInvalidParameterException(), IdentityLimitExceededException(), IdentityMalformedQueryException(), IdentityResourceNotFoundException(), IdentityServiceUnavailableException()},
-	IAM:         []registry.IAMAction{{Prefix: "logs", Name: "StartQuery"}, {Prefix: "logs", Name: "DescribeLogGroups"}, {Prefix: "logs", Name: "DescribeQueryDefinitions"}, {Prefix: "logs", Name: "FilterLogEvents"}, {Prefix: "logs", Name: "Unmask"}},
+	IAM:         []registry.IAMAction{{Prefix: "logs", Name: "StartQuery"}, {Prefix: "logs", Name: "DescribeLogGroups"}, {Prefix: "logs", Name: "DescribeQueryDefinitions"}, {Prefix: "logs", Name: "FilterLogEvents"}, {Prefix: "iam", Name: "PassRole"}, {Prefix: "logs", Name: "Unmask"}},
 	SuccessCode: 200,
 }
 

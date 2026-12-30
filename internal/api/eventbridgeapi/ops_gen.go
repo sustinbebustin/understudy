@@ -56,7 +56,7 @@ var descCreateArchive = registry.Operation{
 	Input:       &schemaCreateArchiveInput,
 	Output:      &schemaCreateArchiveOutput,
 	Errors:      []awserr.Identity{IdentityConcurrentModificationException(), IdentityInternalException(), IdentityInvalidEventPatternException(), IdentityLimitExceededException(), IdentityResourceAlreadyExistsException(), IdentityResourceNotFoundException(), IdentityValidationException()},
-	IAM:         []registry.IAMAction{{Prefix: "events", Name: "CreateArchive"}},
+	IAM:         []registry.IAMAction{{Prefix: "events", Name: "CreateArchive"}, {Prefix: "events", Name: "TagResource"}},
 	SuccessCode: 200,
 }
 
@@ -82,7 +82,7 @@ var descCreateEndpoint = registry.Operation{
 	Input:       &schemaCreateEndpointInput,
 	Output:      &schemaCreateEndpointOutput,
 	Errors:      []awserr.Identity{IdentityInternalException(), IdentityLimitExceededException(), IdentityResourceAlreadyExistsException(), IdentityValidationException()},
-	IAM:         []registry.IAMAction{{Prefix: "events", Name: "CreateEndpoint"}, {Prefix: "iam", Name: "PassRole"}},
+	IAM:         []registry.IAMAction{{Prefix: "events", Name: "CreateEndpoint"}, {Prefix: "iam", Name: "PassRole"}, {Prefix: "events", Name: "TagResource"}},
 	SuccessCode: 200,
 }
 
@@ -653,7 +653,7 @@ var descStartReplay = registry.Operation{
 	Input:       &schemaStartReplayInput,
 	Output:      &schemaStartReplayOutput,
 	Errors:      []awserr.Identity{IdentityInternalException(), IdentityInvalidEventPatternException(), IdentityLimitExceededException(), IdentityResourceAlreadyExistsException(), IdentityResourceNotFoundException(), IdentityValidationException()},
-	IAM:         []registry.IAMAction{{Prefix: "events", Name: "StartReplay"}},
+	IAM:         []registry.IAMAction{{Prefix: "events", Name: "StartReplay"}, {Prefix: "events", Name: "TagResource"}},
 	SuccessCode: 200,
 }
 

@@ -43,7 +43,7 @@ var descCreateSecret = registry.Operation{
 	Input:       &schemaCreateSecretInput,
 	Output:      &schemaCreateSecretOutput,
 	Errors:      []awserr.Identity{IdentityDecryptionFailure(), IdentityEncryptionFailure(), IdentityInternalServiceError(), IdentityInvalidParameterException(), IdentityInvalidRequestException(), IdentityLimitExceededException(), IdentityMalformedPolicyDocumentException(), IdentityPreconditionNotMetException(), IdentityResourceExistsException(), IdentityResourceNotFoundException(), IdentityValidationException()},
-	IAM:         []registry.IAMAction{{Prefix: "secretsmanager", Name: "CreateSecret"}, {Prefix: "secretsmanager", Name: "ReplicateSecretToRegions"}, {Prefix: "secretsmanager", Name: "TagResource"}},
+	IAM:         []registry.IAMAction{{Prefix: "secretsmanager", Name: "CreateSecret"}, {Prefix: "secretsmanager", Name: "PutResourcePolicy"}, {Prefix: "secretsmanager", Name: "ReplicateSecretToRegions"}, {Prefix: "secretsmanager", Name: "TagResource"}},
 	SuccessCode: 200,
 }
 
@@ -238,7 +238,7 @@ var descStopReplicationToReplica = registry.Operation{
 	Input:       &schemaStopReplicationToReplicaInput,
 	Output:      &schemaStopReplicationToReplicaOutput,
 	Errors:      []awserr.Identity{IdentityInternalServiceError(), IdentityInvalidParameterException(), IdentityInvalidRequestException(), IdentityResourceNotFoundException(), IdentityValidationException()},
-	IAM:         []registry.IAMAction{{Prefix: "secretsmanager", Name: "StopReplicationToReplica"}},
+	IAM:         []registry.IAMAction{{Prefix: "secretsmanager", Name: "StopReplicationToReplica"}, {Prefix: "secretsmanager", Name: "DeleteResourcePolicy"}},
 	SuccessCode: 200,
 }
 
