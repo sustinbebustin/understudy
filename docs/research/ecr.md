@@ -14,7 +14,7 @@ Evidence tags, strongest first. Every claim carries its source inline.
 | [A] | The AWS Service Reference document of `ecr`, version `v1.5`, as derived in `third_party/aws-service-reference/actions.json` (sha256 of the document `9c5761b91b43f57bc03a3cc0dd839fef467e70c771724e5faa7568216803b6b7`). | `aws-doc` |
 | [P] | AWS managed policy documents, vendored in `third_party/aws-managed-policies/policies.json`. | `aws-doc` |
 | [B] | botocore's ECR model `service-2.json`, in older releases that carry another pattern for repository names. | `sdk-source` |
-| [T] | `hashicorp/aws` provider v6.75.0: a string in the released linux_amd64 binary, or the calls it made against understudy, read from the journal. What the provider sends is a fact about the provider. | `sdk-source` |
+| [T] | `hashicorp/aws` provider v6.75.0, or v6.68.0 where section 10 says so: a string in the released linux_amd64 binary, or the calls it made against understudy, read from the journal. What the provider sends is a fact about the provider. | `sdk-source` |
 | [I] | The triage of [issue 48](https://github.com/sustinbebustin/understudy/issues/48), which read the provider's v6.75.0 source. | `sdk-source` |
 | [N] | Inference. The reasoning is given. | `inferred` |
 | [K] | The author's recollection of what AWS answers, with no document or recording at hand. It is inference with a more specific guess, never proof. | `inferred` |
@@ -157,6 +157,13 @@ Every operation in scope declares `InvalidParameterException`, "The specified pa
 
 - `data "aws_ecr_repository"` calls `DescribeRepositories`, then always `DescribeImages`, whose failure fails the read [I].
 - `BatchGetImage` is not called by the repository, repository policy and lifecycle policy resources or by the data source [I].
+
+What v6.68.0, the version the conformance suite pins, sent while `conformance/terraform/ecr.tf`'s ECR resources were applied, planned, updated and destroyed, read from understudy's journal on 2026-12-30 [T]:
+
+- `aws_ecr_repository` creates with `CreateRepository`, tags included, and reads with `DescribeRepositories` by name, then `ListTagsForResource`. An update calls `TagResource`, `PutImageTagMutability` and `PutImageScanningConfiguration`, the last two with the `registryId` it read back. A destroy calls `DeleteRepository` with `registryId` and `force_delete` as `force`, then `DescribeRepositories` until it answers `RepositoryNotFoundException`.
+- `aws_ecr_repository_policy` uses `SetRepositoryPolicy`, `GetRepositoryPolicy` and `DeleteRepositoryPolicy`.
+- `aws_ecr_lifecycle_policy` uses `PutLifecyclePolicy`, `GetLifecyclePolicy` and `DeleteLifecyclePolicy`, and replaces the policy on a change: delete, then put.
+- `data "aws_ecr_repository"` calls `DescribeRepositories`, `DescribeImages` with neither `imageIds` nor a filter, and `ListTagsForResource`, as section 8 needs.
 
 ## 11. What understudy does
 
