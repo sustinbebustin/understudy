@@ -43,12 +43,17 @@ func (o oneRule) refuseOnEgress() *awserr.Error {
 }
 
 func (s *Service) authorizeSecurityGroupIngress(_ context.Context, c *kernel.Call, in *ec2api.AuthorizeSecurityGroupIngressInput) (*ec2api.AuthorizeSecurityGroupIngressOutput, *awserr.Error) {
-	permissions, err := oneRule{in.IpProtocol, in.CidrIp, in.SourceSecurityGroupName, in.SourceSecurityGroupOwnerId, in.FromPort, in.ToPort}.
-		permissions(in.IpPermissions, "AuthorizeSecurityGroupIngress")
+	single := oneRule{
+		protocol: in.IpProtocol, from: in.FromPort, to: in.ToPort, block: in.CidrIp,
+		sourceName: in.SourceSecurityGroupName, sourceOwner: in.SourceSecurityGroupOwnerId,
+	}
+	permissions, err := single.permissions(in.IpPermissions, "AuthorizeSecurityGroupIngress")
 	if err != nil {
 		return nil, err
 	}
-	rules, err := s.authorize(c, groupRef{in.GroupId, in.GroupName}, permissions, false, in.TagSpecifications, in.DryRun)
+	rules, err := s.authorize(c, authorization{
+		group: groupRef{in.GroupId, in.GroupName}, direction: ingress, permissions: permissions, tags: in.TagSpecifications, dryRun: in.DryRun,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -56,41 +61,55 @@ func (s *Service) authorizeSecurityGroupIngress(_ context.Context, c *kernel.Cal
 }
 
 func (s *Service) authorizeSecurityGroupEgress(_ context.Context, c *kernel.Call, in *ec2api.AuthorizeSecurityGroupEgressInput) (*ec2api.AuthorizeSecurityGroupEgressOutput, *awserr.Error) {
-	if err := (oneRule{in.IpProtocol, in.CidrIp, in.SourceSecurityGroupName, in.SourceSecurityGroupOwnerId, in.FromPort, in.ToPort}).refuseOnEgress(); err != nil {
+	single := oneRule{
+		protocol: in.IpProtocol, from: in.FromPort, to: in.ToPort, block: in.CidrIp,
+		sourceName: in.SourceSecurityGroupName, sourceOwner: in.SourceSecurityGroupOwnerId,
+	}
+	if err := single.refuseOnEgress(); err != nil {
 		return nil, err
 	}
-	rules, err := s.authorize(c, groupRef{id: &in.GroupId}, in.IpPermissions, true, in.TagSpecifications, in.DryRun)
+	rules, err := s.authorize(c, authorization{
+		group: groupRef{id: &in.GroupId}, direction: egress, permissions: in.IpPermissions, tags: in.TagSpecifications, dryRun: in.DryRun,
+	})
 	if err != nil {
 		return nil, err
 	}
 	return &ec2api.AuthorizeSecurityGroupEgressOutput{Return: new(true), SecurityGroupRules: rules}, nil
 }
 
-// authorize adds the rules permissions ask for to the group r names, all
-// of them or none.
-func (s *Service) authorize(c *kernel.Call, r groupRef, permissions []ec2api.IpPermission, egress bool, specs []ec2api.TagSpecification, dry *bool) ([]ec2api.SecurityGroupRule, *awserr.Error) {
-	tags, err := tagsFor(ec2api.ResourceTypeSecurityGroupRule, specs)
+// authorization is what an authorize call of either direction asks for.
+type authorization struct {
+	group       groupRef
+	direction   direction
+	permissions []ec2api.IpPermission
+	tags        []ec2api.TagSpecification
+	dryRun      *bool
+}
+
+// authorize adds the rules a asks for to its group, all of them or none.
+func (s *Service) authorize(c *kernel.Call, a authorization) ([]ec2api.SecurityGroupRule, *awserr.Error) {
+	tags, err := tagsFor(ec2api.ResourceTypeSecurityGroupRule, a.tags)
 	if err != nil {
 		return nil, err
 	}
 	return writeGroups(s, c, func(v view, st *State) ([]ec2api.SecurityGroupRule, *awserr.Error) {
-		g, err := r.find(v)
+		g, err := a.group.find(v)
 		if err != nil {
 			return nil, err
 		}
-		added, err := expand(permissions, egress, v.existingPeer(c, g))
+		added, err := expand(a.permissions, a.direction, v.existingPeer(c, g))
 		if err != nil {
 			return nil, err
 		}
-		for i, a := range added {
-			if slices.ContainsFunc(added[:i], func(b rule) bool { return b.Traffic == a.Traffic }) {
+		for i, r := range added {
+			if slices.ContainsFunc(added[:i], func(other rule) bool { return other.Traffic == r.Traffic }) {
 				return nil, errInvalidValue("The same permission must not appear multiple times")
 			}
-			if g.allows(a.Traffic, "") {
-				return nil, errPermissionDuplicate(a.Traffic)
+			if g.allows(r.Traffic, "") {
+				return nil, errPermissionDuplicate(r.Traffic)
 			}
 		}
-		if err := dryRun(dry); err != nil {
+		if err := dryRun(a.dryRun); err != nil {
 			return nil, err
 		}
 		out := make([]ec2api.SecurityGroupRule, 0, len(added))
@@ -112,11 +131,13 @@ func (g group) allows(t traffic, except string) bool {
 
 // existingPeer resolves the peer group of a rule of g, which must exist in
 // g's VPC (ec2.md 4.2). A group of another account, or over a peering
-// connection, needs networking understudy does not model.
+// connection, needs networking understudy does not model. What AWS answers
+// for a group of another VPC of the account is unrecorded (switch
+// ec2.rule.other-vpc-group).
 func (v view) existingPeer(c *kernel.Call, g group) peerOf {
 	return func(p ec2api.UserIdGroupPair) (peer, *awserr.Error) {
 		if deref(p.VpcPeeringConnectionId) != "" || (deref(p.UserId) != "" && *p.UserId != c.Scope().Account.String()) {
-			return peer{}, errNotImplemented("a rule for a security group of another account or VPC", c.Op().ID.Name)
+			return peer{}, errNotImplemented("a rule for a security group of another account or over a peering connection", c.Op().ID.Name)
 		}
 		at, err := v.namedPeer(g)(p)
 		if err != nil {
@@ -151,12 +172,17 @@ func (v view) namedPeer(g group) peerOf {
 }
 
 func (s *Service) revokeSecurityGroupIngress(_ context.Context, c *kernel.Call, in *ec2api.RevokeSecurityGroupIngressInput) (*ec2api.RevokeSecurityGroupIngressOutput, *awserr.Error) {
-	permissions, err := oneRule{in.IpProtocol, in.CidrIp, in.SourceSecurityGroupName, in.SourceSecurityGroupOwnerId, in.FromPort, in.ToPort}.
-		permissions(in.IpPermissions, "RevokeSecurityGroupIngress")
+	single := oneRule{
+		protocol: in.IpProtocol, from: in.FromPort, to: in.ToPort, block: in.CidrIp,
+		sourceName: in.SourceSecurityGroupName, sourceOwner: in.SourceSecurityGroupOwnerId,
+	}
+	permissions, err := single.permissions(in.IpPermissions, "RevokeSecurityGroupIngress")
 	if err != nil {
 		return nil, err
 	}
-	out, err := s.revoke(c, groupRef{in.GroupId, in.GroupName}, permissions, in.SecurityGroupRuleIds, false, in.DryRun)
+	out, err := s.revoke(c, revocation{
+		group: groupRef{in.GroupId, in.GroupName}, direction: ingress, permissions: permissions, ruleIDs: in.SecurityGroupRuleIds, dryRun: in.DryRun,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -164,14 +190,30 @@ func (s *Service) revokeSecurityGroupIngress(_ context.Context, c *kernel.Call, 
 }
 
 func (s *Service) revokeSecurityGroupEgress(_ context.Context, c *kernel.Call, in *ec2api.RevokeSecurityGroupEgressInput) (*ec2api.RevokeSecurityGroupEgressOutput, *awserr.Error) {
-	if err := (oneRule{in.IpProtocol, in.CidrIp, in.SourceSecurityGroupName, in.SourceSecurityGroupOwnerId, in.FromPort, in.ToPort}).refuseOnEgress(); err != nil {
+	single := oneRule{
+		protocol: in.IpProtocol, from: in.FromPort, to: in.ToPort, block: in.CidrIp,
+		sourceName: in.SourceSecurityGroupName, sourceOwner: in.SourceSecurityGroupOwnerId,
+	}
+	if err := single.refuseOnEgress(); err != nil {
 		return nil, err
 	}
-	out, err := s.revoke(c, groupRef{id: &in.GroupId}, in.IpPermissions, in.SecurityGroupRuleIds, true, in.DryRun)
+	out, err := s.revoke(c, revocation{
+		group: groupRef{id: &in.GroupId}, direction: egress, permissions: in.IpPermissions, ruleIDs: in.SecurityGroupRuleIds, dryRun: in.DryRun,
+	})
 	if err != nil {
 		return nil, err
 	}
 	return &ec2api.RevokeSecurityGroupEgressOutput{Return: new(true), RevokedSecurityGroupRules: out.rules, UnknownIpPermissions: out.unknown}, nil
+}
+
+// revocation is what a revoke call of either direction asks for: rules by
+// id or, without ids, by what they allow.
+type revocation struct {
+	group       groupRef
+	direction   direction
+	permissions []ec2api.IpPermission
+	ruleIDs     []string
+	dryRun      *bool
 }
 
 // revoked is what a revoke did: the rules it removed, and in the default
@@ -181,22 +223,21 @@ type revoked struct {
 	unknown []ec2api.IpPermission
 }
 
-// revoke removes rules of one direction from the group r names, by rule id
-// or by what they allow. A permission the group does not have is an error
-// that revokes nothing, except in the default VPC, where it is reported and
-// the others are revoked (ec2.md 4.2).
-func (s *Service) revoke(c *kernel.Call, r groupRef, permissions []ec2api.IpPermission, ruleIDs []string, egress bool, dry *bool) (revoked, *awserr.Error) {
+// revoke removes the rules r names from its group. A permission the group
+// does not have is an error that revokes nothing, except in the default
+// VPC, where it is reported and the others are revoked (ec2.md 4.2).
+func (s *Service) revoke(c *kernel.Call, r revocation) (revoked, *awserr.Error) {
 	return writeGroups(s, c, func(v view, st *State) (revoked, *awserr.Error) {
-		g, err := r.find(v)
+		g, err := r.group.find(v)
 		if err != nil {
 			return revoked{}, err
 		}
 		var drop []string
 		var unknown []rule
-		if len(ruleIDs) > 0 {
-			drop, err = g.ruleIDs(ruleIDs, egress)
+		if len(r.ruleIDs) > 0 {
+			drop, err = g.checkRuleIDs(r.ruleIDs, r.direction)
 		} else {
-			drop, unknown, err = g.match(permissions, egress, v.namedPeer(g))
+			drop, unknown, err = g.match(r.permissions, r.direction, v.namedPeer(g))
 		}
 		if err != nil {
 			return revoked{}, err
@@ -204,10 +245,10 @@ func (s *Service) revoke(c *kernel.Call, r groupRef, permissions []ec2api.IpPerm
 		if len(unknown) > 0 && g.VPC != v.defaultVPC().ID {
 			return revoked{}, errPermissionMissing()
 		}
-		if err := dryRun(dry); err != nil {
+		if err := dryRun(r.dryRun); err != nil {
 			return revoked{}, err
 		}
-		out := revoked{unknown: permissionsOf(c.Scope().Account.String(), unknown, egress)}
+		out := revoked{unknown: permissionsOf(c.Scope().Account.String(), unknown, r.direction)}
 		var kept []rule
 		for _, held := range g.Rules {
 			if slices.Contains(drop, held.ID) {
@@ -224,10 +265,11 @@ func (s *Service) revoke(c *kernel.Call, r groupRef, permissions []ec2api.IpPerm
 	})
 }
 
-// ruleIDs checks that each of ids is a rule of g in the direction.
-func (g group) ruleIDs(ids []string, egress bool) ([]string, *awserr.Error) {
+// checkRuleIDs returns ids, each of which must be a rule of g in the
+// direction d.
+func (g group) checkRuleIDs(ids []string, d direction) ([]string, *awserr.Error) {
 	for _, id := range ids {
-		if !slices.ContainsFunc(g.Rules, func(r rule) bool { return r.ID == id && r.Traffic.Egress == egress }) {
+		if !slices.ContainsFunc(g.Rules, func(r rule) bool { return r.ID == id && r.Traffic.Direction == d }) {
 			return nil, errRuleMissing(id)
 		}
 	}
@@ -235,9 +277,11 @@ func (g group) ruleIDs(ids []string, egress bool) ([]string, *awserr.Error) {
 }
 
 // match returns the ids of g's rules that allow what permissions name, and
-// what of them no rule allows. A description is not compared.
-func (g group) match(permissions []ec2api.IpPermission, egress bool, groupPeer peerOf) (ids []string, unknown []rule, refused *awserr.Error) {
-	asked, err := expand(permissions, egress, groupPeer)
+// what of them no rule allows. A description is not compared, and neither
+// are ports sent with a protocol that has none, such as -1: expand drops
+// them (switch ec2.revoke.all-protocols-ports).
+func (g group) match(permissions []ec2api.IpPermission, d direction, groupPeer peerOf) (ids []string, unknown []rule, refused *awserr.Error) {
+	asked, err := expand(permissions, d, groupPeer)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -267,7 +311,7 @@ func (s *Service) modifySecurityGroupRules(_ context.Context, c *kernel.Call, in
 			if i < 0 {
 				return struct{}{}, errRuleMissing(u.SecurityGroupRuleId)
 			}
-			to, err := replacement(u.SecurityGroupRule, g.Rules[i].Traffic.Egress, v.existingPeer(c, g))
+			to, err := replacement(u.SecurityGroupRule, g.Rules[i].Traffic.Direction, v.existingPeer(c, g))
 			if err != nil {
 				return struct{}{}, err
 			}
@@ -292,7 +336,7 @@ func (s *Service) modifySecurityGroupRules(_ context.Context, c *kernel.Call, in
 
 // replacement is the rule r asks for: the permission it writes in the
 // single-peer form.
-func replacement(r *ec2api.SecurityGroupRuleRequest, egress bool, groupPeer peerOf) (rule, *awserr.Error) {
+func replacement(r *ec2api.SecurityGroupRuleRequest, d direction, groupPeer peerOf) (rule, *awserr.Error) {
 	if r == nil {
 		return rule{}, errMissing("SecurityGroupRule")
 	}
@@ -309,7 +353,7 @@ func replacement(r *ec2api.SecurityGroupRuleRequest, egress bool, groupPeer peer
 	if r.ReferencedGroupId != nil {
 		p.UserIdGroupPairs = []ec2api.UserIdGroupPair{{GroupId: r.ReferencedGroupId, Description: r.Description}}
 	}
-	rules, err := expandOne(&p, egress, groupPeer)
+	rules, err := expandOne(&p, d, groupPeer)
 	if err != nil {
 		return rule{}, err
 	}
@@ -328,42 +372,44 @@ type placedRule struct {
 
 func placedRuleID(r placedRule) string { return r.ID }
 
+// peerMembers are the members a rule's one peer is written in; the member
+// of its kind is set.
+type peerMembers struct{ ipv4, ipv6, prefixList, group *string }
+
+func (p peer) members() peerMembers {
+	switch p.Kind {
+	case peerIPv4:
+		return peerMembers{ipv4: &p.Value}
+	case peerIPv6:
+		return peerMembers{ipv6: &p.Value}
+	case peerPrefixList:
+		return peerMembers{prefixList: &p.Value}
+	case peerGroup:
+		return peerMembers{group: &p.Value}
+	}
+	return peerMembers{}
+}
+
 func (r placedRule) wire(scope aws.Scope) ec2api.SecurityGroupRule {
-	t := r.Traffic
+	t, at := r.Traffic, r.Traffic.Peer.members()
 	out := ec2api.SecurityGroupRule{
 		SecurityGroupRuleId: new(r.ID), SecurityGroupRuleArn: new(ruleARN(scope, r.ID).String()), GroupId: new(r.group), GroupOwnerId: new(scope.Account.String()),
-		IsEgress: new(t.Egress), IpProtocol: new(t.Protocol), FromPort: new(t.FromPort), ToPort: new(t.ToPort), Description: optional(r.Description), Tags: tagList(r.Tags),
+		IsEgress: new(t.Direction == egress), IpProtocol: new(t.Protocol), FromPort: new(t.FromPort), ToPort: new(t.ToPort),
+		CidrIpv4: at.ipv4, CidrIpv6: at.ipv6, PrefixListId: at.prefixList, Description: optional(r.Description), Tags: tagList(r.Tags),
 	}
-	switch t.Peer.Kind {
-	case peerIPv4:
-		out.CidrIpv4 = new(t.Peer.Value)
-	case peerIPv6:
-		out.CidrIpv6 = new(t.Peer.Value)
-	case peerPrefixList:
-		out.PrefixListId = new(t.Peer.Value)
-	case peerGroup:
-		out.ReferencedGroupInfo = &ec2api.ReferencedSecurityGroup{GroupId: new(t.Peer.Value), UserId: new(scope.Account.String())}
+	if at.group != nil {
+		out.ReferencedGroupInfo = &ec2api.ReferencedSecurityGroup{GroupId: at.group, UserId: new(scope.Account.String())}
 	}
 	return out
 }
 
 func (r placedRule) revoked() ec2api.RevokedSecurityGroupRule {
-	t := r.Traffic
-	out := ec2api.RevokedSecurityGroupRule{
-		SecurityGroupRuleId: new(r.ID), GroupId: new(r.group), IsEgress: new(t.Egress), IpProtocol: new(t.Protocol),
-		FromPort: new(t.FromPort), ToPort: new(t.ToPort), Description: optional(r.Description),
+	t, at := r.Traffic, r.Traffic.Peer.members()
+	return ec2api.RevokedSecurityGroupRule{
+		SecurityGroupRuleId: new(r.ID), GroupId: new(r.group), IsEgress: new(t.Direction == egress), IpProtocol: new(t.Protocol),
+		FromPort: new(t.FromPort), ToPort: new(t.ToPort), CidrIpv4: at.ipv4, CidrIpv6: at.ipv6, PrefixListId: at.prefixList, ReferencedGroupId: at.group,
+		Description: optional(r.Description),
 	}
-	switch t.Peer.Kind {
-	case peerIPv4:
-		out.CidrIpv4 = new(t.Peer.Value)
-	case peerIPv6:
-		out.CidrIpv6 = new(t.Peer.Value)
-	case peerPrefixList:
-		out.PrefixListId = new(t.Peer.Value)
-	case peerGroup:
-		out.ReferencedGroupId = new(t.Peer.Value)
-	}
-	return out
 }
 
 func ruleFilters() attributes[placedRule] {

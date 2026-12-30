@@ -33,26 +33,12 @@ func (s *Service) declareAccess(b *kernel.Binder) {
 	kernel.Declare(b, ec2api.OpDeleteSecurityGroup, kernel.WithResources(func(c *kernel.Call, in *ec2api.DeleteSecurityGroupInput) []aws.ARN {
 		return s.groupOf(c, groupRef{in.GroupId, in.GroupName})
 	}))
-	kernel.Declare(b, ec2api.OpAuthorizeSecurityGroupIngress,
-		kernel.WithActions(func(_ *kernel.Call, in *ec2api.AuthorizeSecurityGroupIngressInput) []registry.IAMAction {
-			return taggingAction(in.TagSpecifications)
-		}),
-		kernel.WithResourcesFor([]registry.IAMAction{action("AuthorizeSecurityGroupIngress")}, func(c *kernel.Call, in *ec2api.AuthorizeSecurityGroupIngressInput) []aws.ARN {
-			return s.groupOf(c, groupRef{in.GroupId, in.GroupName})
-		}),
-		kernel.WithResourcesFor([]registry.IAMAction{action("CreateTags")}, func(c *kernel.Call, _ *ec2api.AuthorizeSecurityGroupIngressInput) []aws.ARN {
-			return []aws.ARN{ruleARN(c.Scope(), anyNew)}
-		}))
-	kernel.Declare(b, ec2api.OpAuthorizeSecurityGroupEgress,
-		kernel.WithActions(func(_ *kernel.Call, in *ec2api.AuthorizeSecurityGroupEgressInput) []registry.IAMAction {
-			return taggingAction(in.TagSpecifications)
-		}),
-		kernel.WithResourcesFor([]registry.IAMAction{action("AuthorizeSecurityGroupEgress")}, func(c *kernel.Call, in *ec2api.AuthorizeSecurityGroupEgressInput) []aws.ARN {
-			return s.groupOf(c, groupRef{id: &in.GroupId})
-		}),
-		kernel.WithResourcesFor([]registry.IAMAction{action("CreateTags")}, func(c *kernel.Call, _ *ec2api.AuthorizeSecurityGroupEgressInput) []aws.ARN {
-			return []aws.ARN{ruleARN(c.Scope(), anyNew)}
-		}))
+	declareAuthorize(s, b, ec2api.OpAuthorizeSecurityGroupIngress, func(in *ec2api.AuthorizeSecurityGroupIngressInput) (groupRef, []ec2api.TagSpecification) {
+		return groupRef{in.GroupId, in.GroupName}, in.TagSpecifications
+	})
+	declareAuthorize(s, b, ec2api.OpAuthorizeSecurityGroupEgress, func(in *ec2api.AuthorizeSecurityGroupEgressInput) (groupRef, []ec2api.TagSpecification) {
+		return groupRef{id: &in.GroupId}, in.TagSpecifications
+	})
 	kernel.Declare(b, ec2api.OpRevokeSecurityGroupIngress, kernel.WithResources(func(c *kernel.Call, in *ec2api.RevokeSecurityGroupIngressInput) []aws.ARN {
 		return s.groupOf(c, groupRef{in.GroupId, in.GroupName})
 	}))
@@ -68,6 +54,23 @@ func (s *Service) declareAccess(b *kernel.Binder) {
 	kernel.Declare(b, ec2api.OpDeleteTags, kernel.WithResources(func(c *kernel.Call, in *ec2api.DeleteTagsInput) []aws.ARN {
 		return tagged(c.Scope(), in.Resources)
 	}))
+}
+
+// declareAuthorize declares an authorize call: its own action on the group
+// it adds rules to, and ec2:CreateTags on new rules when it tags them.
+func declareAuthorize[In, Out any](s *Service, b *kernel.Binder, op kernel.Op[In, Out], asks func(*In) (groupRef, []ec2api.TagSpecification)) {
+	kernel.Declare(b, op,
+		kernel.WithActions(func(_ *kernel.Call, in *In) []registry.IAMAction {
+			_, tags := asks(in)
+			return taggingAction(tags)
+		}),
+		kernel.WithResourcesFor([]registry.IAMAction{action(op.Descriptor().ID.Name)}, func(c *kernel.Call, in *In) []aws.ARN {
+			group, _ := asks(in)
+			return s.groupOf(c, group)
+		}),
+		kernel.WithResourcesFor([]registry.IAMAction{action("CreateTags")}, func(c *kernel.Call, _ *In) []aws.ARN {
+			return []aws.ARN{ruleARN(c.Scope(), "*")}
+		}))
 }
 
 func action(name string) registry.IAMAction { return registry.IAMAction{Prefix: "ec2", Name: name} }

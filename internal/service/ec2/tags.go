@@ -127,20 +127,16 @@ func tagged(scope aws.Scope, ids []string) []aws.ARN {
 
 // retag replaces the tags of every resource with what change makes of
 // them, all of the resources or none.
-func (s *Service) retag(c *kernel.Call, resources []string, dry *bool, change func(map[string]string) (map[string]string, *awserr.Error)) *awserr.Error {
+func (s *Service) retag(c *kernel.Call, resources []string, dry *bool, change tagChange) *awserr.Error {
 	_, err := writeGroups(s, c, func(v view, st *State) (struct{}, *awserr.Error) {
 		changed := map[string]group{}
 		for _, id := range resources {
-			g, at, err := s.taggable(c, v, changed, id)
+			target, err := s.taggable(c, v, changed, id)
 			if err != nil {
 				return struct{}{}, err
 			}
-			held := &g.Tags
-			if at >= 0 {
-				g.Rules = slices.Clone(g.Rules)
-				held = &g.Rules[at].Tags
-			}
-			if *held, err = change(*held); err != nil {
+			g, err := target.retagged(change)
+			if err != nil {
 				return struct{}{}, err
 			}
 			changed[g.ID] = g
@@ -154,11 +150,43 @@ func (s *Service) retag(c *kernel.Call, resources []string, dry *bool, change fu
 	return err
 }
 
-// taggable finds the resource id names: a group, with at -1, or the rule
-// of a group at index at. A group already in changed is read from there. A
-// VPC or subnet has the tags the configuration gives it, which no call
-// changes.
-func (s *Service) taggable(c *kernel.Call, v view, changed map[string]group, id string) (g group, at int, refused *awserr.Error) {
+// tagChange makes a resource's new tags of those it holds.
+type tagChange func(held map[string]string) (map[string]string, *awserr.Error)
+
+// tagTarget is a resource a tag call changes: a taggedGroup or a
+// taggedRule.
+type tagTarget interface {
+	// retagged is the group that holds the target, the target's tags
+	// changed.
+	retagged(tagChange) (group, *awserr.Error)
+}
+
+// taggedGroup is a security group itself.
+type taggedGroup struct{ group group }
+
+func (t taggedGroup) retagged(change tagChange) (group, *awserr.Error) {
+	tags, err := change(t.group.Tags)
+	t.group.Tags = tags
+	return t.group, err
+}
+
+// taggedRule is the rule of group at index at.
+type taggedRule struct {
+	group group
+	at    int
+}
+
+func (t taggedRule) retagged(change tagChange) (group, *awserr.Error) {
+	t.group.Rules = slices.Clone(t.group.Rules)
+	tags, err := change(t.group.Rules[t.at].Tags)
+	t.group.Rules[t.at].Tags = tags
+	return t.group, err
+}
+
+// taggable finds the resource id names. A group already in changed is read
+// from there. A VPC or subnet has the tags the configuration gives it,
+// which no call changes.
+func (s *Service) taggable(c *kernel.Call, v view, changed map[string]group, id string) (tagTarget, *awserr.Error) {
 	current := func(g group) group {
 		if c, ok := changed[g.ID]; ok {
 			return c
@@ -169,21 +197,21 @@ func (s *Service) taggable(c *kernel.Call, v view, changed map[string]group, id 
 	case strings.HasPrefix(id, "sg-"):
 		g, ok := v.group(id)
 		if !ok {
-			return group{}, -1, errGroupMissing(id)
+			return nil, errGroupMissing(id)
 		}
-		return current(g), -1, nil
+		return taggedGroup{current(g)}, nil
 	case strings.HasPrefix(id, "sgr-"):
 		for _, g := range v.groups() {
 			if i := slices.IndexFunc(g.Rules, func(r rule) bool { return r.ID == id }); i >= 0 {
-				return current(g), i, nil
+				return taggedRule{group: current(g), at: i}, nil
 			}
 		}
-		return group{}, -1, errRuleMissing(id)
+		return nil, errRuleMissing(id)
 	}
 	_, isVPC := s.vpc(c.Scope(), id)
 	_, isSubnet := s.SubnetVPC(c.Scope(), id)
 	if isVPC || isSubnet {
-		return group{}, -1, errNotImplemented("tagging a VPC or subnet; "+id+" has the tags ec2.vpcs in the configuration file gives it", c.Op().ID.Name)
+		return nil, errNotImplemented("tagging a VPC or subnet; "+id+" has the tags ec2.vpcs in the configuration file gives it", c.Op().ID.Name)
 	}
-	return group{}, -1, ec2api.ErrInvalidID("The ID '" + id + "' is not valid")
+	return nil, ec2api.ErrInvalidID("The ID '" + id + "' is not valid")
 }

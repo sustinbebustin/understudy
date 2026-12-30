@@ -83,7 +83,7 @@ func (s *Service) createSecurityGroup(_ context.Context, c *kernel.Call, in *ec2
 		}
 		g := group{
 			ID: string(s.ids.SecurityGroupID()), Name: in.GroupName, Description: in.Description, VPC: vpc.ID, Tags: tags,
-			Rules: []rule{{ID: string(s.ids.SecurityGroupRuleID()), Traffic: allTraffic(true, anyIPv4())}},
+			Rules: []rule{{ID: string(s.ids.SecurityGroupRuleID()), Traffic: allTraffic(egress, anyIPv4())}},
 		}
 		st.Groups[g.ID] = g
 		return g, nil
@@ -157,13 +157,13 @@ func groupFilters(scope aws.Scope, names map[string]string) attributes[group] {
 		"owner-id":    always[group](scope.Account.String()),
 		"vpc-id":      one(func(g group) string { return g.VPC }),
 	}
-	for prefix, egress := range map[string]bool{"ip-permission.": false, "egress.ip-permission.": true} {
+	for prefix, side := range map[string]direction{"ip-permission.": ingress, "egress.ip-permission.": egress} {
 		// over lists what of gives for each rule of the direction it holds of.
 		over := func(of func(traffic) (string, bool)) func(group) []string {
 			return func(g group) []string {
 				var values []string
 				for _, r := range g.Rules {
-					if v, ok := of(r.Traffic); ok && r.Traffic.Egress == egress {
+					if v, ok := of(r.Traffic); ok && r.Traffic.Direction == side {
 						values = append(values, v)
 					}
 				}
@@ -233,6 +233,6 @@ func (g group) wire(scope aws.Scope) ec2api.SecurityGroup {
 	return ec2api.SecurityGroup{
 		GroupId: new(g.ID), GroupName: new(g.Name), Description: new(g.Description), VpcId: new(g.VPC), OwnerId: &account,
 		SecurityGroupArn: new(groupARN(scope, g.ID).String()), Tags: tagList(g.Tags),
-		IpPermissions: permissionsOf(account, g.Rules, false), IpPermissionsEgress: permissionsOf(account, g.Rules, true),
+		IpPermissions: permissionsOf(account, g.Rules, ingress), IpPermissionsEgress: permissionsOf(account, g.Rules, egress),
 	}
 }

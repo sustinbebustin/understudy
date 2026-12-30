@@ -111,13 +111,13 @@ func inCharset(s string) bool {
 type peerOf func(p ec2api.UserIdGroupPair) (peer, *awserr.Error)
 
 // expand turns permissions into one rule per peer, without ids or tags.
-func expand(permissions []ec2api.IpPermission, egress bool, groupPeer peerOf) ([]rule, *awserr.Error) {
+func expand(permissions []ec2api.IpPermission, d direction, groupPeer peerOf) ([]rule, *awserr.Error) {
 	if len(permissions) == 0 {
 		return nil, errMissing("ipPermissions")
 	}
 	var out []rule
 	for i := range permissions {
-		rules, err := expandOne(&permissions[i], egress, groupPeer)
+		rules, err := expandOne(&permissions[i], d, groupPeer)
 		if err != nil {
 			return nil, err
 		}
@@ -126,7 +126,7 @@ func expand(permissions []ec2api.IpPermission, egress bool, groupPeer peerOf) ([
 	return out, nil
 }
 
-func expandOne(p *ec2api.IpPermission, egress bool, groupPeer peerOf) ([]rule, *awserr.Error) {
+func expandOne(p *ec2api.IpPermission, d direction, groupPeer peerOf) ([]rule, *awserr.Error) {
 	protocol, err := protocolOf(p.IpProtocol)
 	if err != nil {
 		return nil, err
@@ -144,7 +144,7 @@ func expandOne(p *ec2api.IpPermission, egress bool, groupPeer peerOf) ([]rule, *
 		if err != nil {
 			return err
 		}
-		out = append(out, rule{Traffic: traffic{Egress: egress, Protocol: protocol, FromPort: from, ToPort: to, Peer: at}, Description: text})
+		out = append(out, rule{Traffic: traffic{Direction: d, Protocol: protocol, FromPort: from, ToPort: to, Peer: at}, Description: text})
 		return nil
 	}
 	for _, r := range p.IpRanges {
@@ -178,7 +178,7 @@ func expandOne(p *ec2api.IpPermission, egress bool, groupPeer peerOf) ([]rule, *
 
 // permissionsOf renders the rules of one direction as AWS lists them: one
 // permission per protocol and port range, its peers by kind.
-func permissionsOf(scopeAccount string, rules []rule, egress bool) []ec2api.IpPermission {
+func permissionsOf(scopeAccount string, rules []rule, d direction) []ec2api.IpPermission {
 	type span struct {
 		protocol string
 		from, to int32
@@ -187,7 +187,7 @@ func permissionsOf(scopeAccount string, rules []rule, egress bool) []ec2api.IpPe
 	bySpan := map[span]*ec2api.IpPermission{}
 	for _, r := range rules {
 		t := r.Traffic
-		if t.Egress != egress {
+		if t.Direction != d {
 			continue
 		}
 		at := span{t.Protocol, t.FromPort, t.ToPort}

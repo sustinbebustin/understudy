@@ -22,8 +22,8 @@ type State struct {
 
 func newState(aws.Scope) State { return State{Groups: map[string]group{}} }
 
-// IsZero reports a scope whose groups are the predefined ones, which
-// snapshots skip.
+// IsZero reports whether the scope's groups are the predefined ones alone;
+// snapshots skip such a scope.
 func (s *State) IsZero() bool { return len(s.Groups) == 0 }
 
 // Partitioned finds IsZero by a type assertion; this keeps a rename from
@@ -57,7 +57,7 @@ type rule struct {
 // traffic is what a rule allows. A group holds no two rules with one
 // traffic, whatever their descriptions (ec2.md 4.2), so it is comparable.
 type traffic struct {
-	Egress bool `json:"egress,omitempty"`
+	Direction direction `json:"direction"`
 	// Protocol is tcp, udp, icmp, icmpv6, the number of another protocol,
 	// or -1 for all.
 	Protocol string `json:"protocol"`
@@ -67,6 +67,15 @@ type traffic struct {
 	ToPort   int32 `json:"toPort"`
 	Peer     peer  `json:"peer"`
 }
+
+// direction is which way the traffic of a rule goes, seen from the group's
+// members.
+type direction string
+
+const (
+	ingress direction = "ingress"
+	egress  direction = "egress"
+)
 
 // anyPort is the port of a rule for a protocol without ports, and the ICMP
 // type or code that stands for all.
@@ -97,8 +106,8 @@ func (g group) isDefault() bool { return g.Name == defaultGroupName }
 
 // allTraffic is the rule traffic a new group's one egress rule and a
 // default group's two rules allow.
-func allTraffic(egress bool, p peer) traffic {
-	return traffic{Egress: egress, Protocol: allProtocols, FromPort: anyPort, ToPort: anyPort, Peer: p}
+func allTraffic(d direction, p peer) traffic {
+	return traffic{Direction: d, Protocol: allProtocols, FromPort: anyPort, ToPort: anyPort, Peer: p}
 }
 
 func anyIPv4() peer { return peer{Kind: peerIPv4, Value: "0.0.0.0/0"} }
@@ -111,8 +120,8 @@ func (v VPC) defaultGroup() group {
 	return group{
 		ID: id, Name: defaultGroupName, Description: "default VPC security group", VPC: v.ID,
 		Rules: []rule{
-			{ID: predefinedID(v.Scope, "sgr", v.ID+"/ingress"), Traffic: allTraffic(false, peer{Kind: peerGroup, Value: id})},
-			{ID: predefinedID(v.Scope, "sgr", v.ID+"/egress"), Traffic: allTraffic(true, anyIPv4())},
+			{ID: predefinedID(v.Scope, "sgr", v.ID+"/ingress"), Traffic: allTraffic(ingress, peer{Kind: peerGroup, Value: id})},
+			{ID: predefinedID(v.Scope, "sgr", v.ID+"/egress"), Traffic: allTraffic(egress, anyIPv4())},
 		},
 	}
 }
