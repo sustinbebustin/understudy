@@ -64,3 +64,9 @@ The closed normalizer set of `snapshot diff --normalize` (`internal/snapshot` pa
 
 - The closed normalizer set gains one wall-domain field: the manifest's `cutWall`, the wall instant at which a `--persist` checkpoint's cut was taken (ADR 0009 amendment 2026-11-11). It is a wall reading in every clock mode, so it is masked whatever the mode, unlike the clock's own time, which is masked only for a Running or Scaled clock. Two checkpoints of one state written at different wall instants then compare equal.
 - Only a value is masked. An archive that records `cutWall` still differs from one that does not, such as a checkpoint against an explicit `snapshot save`, which never records it; that difference says how each archive was written, not when.
+
+## Amendment 2026-12-30: EC2 ids, minted and derived
+
+- Two kinds join the streams: EC2 security group ids (`sg-`) and security group rule ids (`sgr-`). Nothing else in EC2 is created through the API, so nothing else draws.
+- Objects that exist without being created have derived ids: the default VPC of each account and Region, its subnets, and the default security group, default rules and CIDR association of every VPC, declared ones included. Such an id is a prefix and digits of the SHA-256 of the account, the Region and the object's name (`ids.PredefinedEC2ID`). It draws from no stream, so it is the same in every run, with or without `--seed`, and a configuration may hold it as a literal.
+- A minted id would not do: it would be drawn on first use, so it would differ between unseeded runs and depend on call order in seeded ones. KMS's AWS managed keys, the earlier objects of this sort, mint theirs on first use, as AWS creates the key then; a default VPC exists before any call.

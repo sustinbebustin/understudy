@@ -102,4 +102,6 @@ export const idKinds = [
   "scheduler-execution-id",
   "scheduler-role-session",
   "scheduler-flex-offset",
+  "ec2-security-group-id",
+  "ec2-security-group-rule-id",
 ] as const;

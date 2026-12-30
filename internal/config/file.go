@@ -29,6 +29,7 @@ type fileSections struct {
 	SQS      *fileSQS          `json:"sqs"`
 	SNS      *fileSNS          `json:"sns"`
 	SES      *fileSES          `json:"ses"`
+	EC2      *fileEC2          `json:"ec2"`
 	IAM      *fileIAM          `json:"iam"`
 	DynamoDB *fileDynamoDB     `json:"dynamodb"`
 	Journal  *fileJournal      `json:"journal"`
@@ -89,6 +90,26 @@ type fileSES struct {
 	// ProductionAccess is a bool or a list of {account, region}, read by
 	// applySES.
 	ProductionAccess json.RawMessage `json:"productionAccess"`
+}
+
+type fileEC2 struct {
+	VPCs []fileVPC `json:"vpcs"`
+}
+
+type fileVPC struct {
+	ID      string            `json:"id"`
+	CIDR    string            `json:"cidr"`
+	Account string            `json:"account"`
+	Region  string            `json:"region"`
+	Tags    map[string]string `json:"tags"`
+	Subnets []fileSubnet      `json:"subnets"`
+}
+
+type fileSubnet struct {
+	ID               string            `json:"id"`
+	CIDR             string            `json:"cidr"`
+	AvailabilityZone string            `json:"availabilityZone"`
+	Tags             map[string]string `json:"tags"`
 }
 
 // fileIAM holds the scalar settings iam.assumeRole and iam.enforce, each
