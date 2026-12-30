@@ -16,7 +16,7 @@ Lambda functions and DynamoDB need a Docker Engine: `DOCKER_HOST`, a unix socket
 understudy serve
 ```
 
-The banner names the endpoint (`http://127.0.0.1:4566`), the admin API, the services and anything that needs attention, such as Docker not answering. State lives in memory until the process ends; see [snapshots and persistence](snapshots.md) to keep it. Stop it with Ctrl-C: it removes every container it started.
+The banner names the endpoint (`http://127.0.0.1:4566`), the admin API, the services and anything that needs attention, such as Docker not answering. State lives in memory until the process ends; see [snapshots and persistence](snapshots.md) to keep it. Stop it with Ctrl-C: it removes every container it started. A second Ctrl-C or SIGTERM while it is stopping ends it at once instead, before it has removed them or, under `--persist`, written the last checkpoint. The `understudy shutting down` line it logs at the first signal says so and names what removes the containers left that way, unless `--log-level warn` or `error` hides it; [self-hosted runners](ci.md#self-hosted-runners) has every case.
 
 ## Point a client at it
 

@@ -414,16 +414,48 @@ func closeListeners(lns ...net.Listener) error {
 	return errors.Join(errs...)
 }
 
+// secondSignal says what a second signal during the graceful shutdown
+// skips in this serve, and what then removes the containers it leaves. It
+// names only what this serve can lose, and only a removal that works for
+// it:
+//
+//   - Under persistence the data directory names the containers' owner, so
+//     the next serve on it sweeps them and so does `understudy cleanup
+//     --persist` with it. `understudy cleanup` alone refuses unless a
+//     configuration names the directory.
+//   - Without persistence a later serve sweeps them once it can judge this
+//     process gone (runs.go): never where there is no procfs, and never
+//     after PID 1, whose PID namespace ends with it, as in the container
+//     image. `understudy cleanup --all` is then the only way.
+func (w *wiring) secondSignal() string {
+	const exits = "a second signal exits at once"
+	const all = "understudy cleanup --all, with those of every other understudy on the Docker daemon"
+	containers := w.host.missing() == ""
+	switch {
+	case containers && w.data != nil:
+		return exits + ", before the containers are removed and the last checkpoint is written; the next understudy serve --persist " + w.data.path +
+			" removes containers left that way, and so does understudy cleanup --persist " + w.data.path
+	case containers && w.runs != nil && w.runs.self.pid != 1:
+		return exits + ", before the containers are removed; a later understudy serve in this PID namespace, before a reboot, removes containers left that way, and so does " + all
+	case containers:
+		return exits + ", before the containers are removed; no later understudy serve removes containers left that way, only " + all
+	case w.data != nil:
+		return exits + ", before the last checkpoint is written, so the changes since the one before it are lost"
+	}
+	return exits
+}
+
 // logStopping logs once that the graceful shutdown has begun. A context
 // ended with a cause other than plain cancellation or a deadline was ended
-// by a signal (signal.NotifyContext's cause), and the understudy command
-// restores the default signal handling then, so the line says that a
-// second signal ends the process at once.
+// by a signal: the understudy command cancels with the signal as the cause
+// and restores the default signal handling first (cmd/understudy), so a
+// second signal ends the process at once, and the line says what that
+// skips (secondSignal). Nothing runs after the second signal to say it.
 func (s *Server) logStopping(ctx context.Context) {
 	cause := context.Cause(ctx)
 	attrs := []slog.Attr{slog.String("cause", cause.Error())}
 	if !errors.Is(cause, context.Canceled) && !errors.Is(cause, context.DeadlineExceeded) {
-		attrs = append(attrs, slog.String("force", "send the signal again to exit at once, skipping the cleanup"))
+		attrs = append(attrs, slog.String("force", s.wired.secondSignal()))
 	}
 	s.log.LogAttrs(ctx, slog.LevelInfo, "understudy shutting down", attrs...)
 }
