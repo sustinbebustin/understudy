@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"maps"
 	"net/netip"
 	"regexp"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sustinbebustin/understudy/internal/aws"
+	"github.com/sustinbebustin/understudy/internal/ec2tag"
 )
 
 // The ids AWS gives VPCs and subnets: 17 hex digits, or 8 for one made
@@ -92,7 +94,7 @@ func (v VPC) subnet(s fileSubnet, at string) (Subnet, *Error) {
 		region = aws.DefaultRegion()
 	}
 	if zone, ok := strings.CutPrefix(s.AvailabilityZone, region.String()); !ok || !zoneSuffix.MatchString(zone) {
-		return Subnet{}, &Error{Where: at + ".availabilityZone", Reason: quote(s.AvailabilityZone) + " is not a zone of " + region.String(), Hint: "write the Region and a letter, such as " + region.String() + "a"}
+		return Subnet{}, &Error{Where: at + ".availabilityZone", Reason: quote(s.AvailabilityZone) + " is not a zone of " + region.String(), Hint: "write the Region and a letter, such as " + region.String() + "a, or the full name of a Local or Wavelength Zone"}
 	}
 	if err := checkDeclaredTags(s.Tags, at); err != nil {
 		return Subnet{}, err
@@ -100,9 +102,12 @@ func (v VPC) subnet(s fileSubnet, at string) (Subnet, *Error) {
 	return Subnet{ID: s.ID, CIDR: block, Zone: s.AvailabilityZone, Tags: s.Tags}, nil
 }
 
-// zoneSuffix is what follows the Region in a zone name: a letter, after a
-// location for a Local or Wavelength Zone (us-west-2-lax-1a).
-var zoneSuffix = regexp.MustCompile(`^(-[a-z0-9-]+-\d+)?[a-z]$`)
+// zoneSuffix is what follows the Region in a zone name: a letter
+// (us-east-1a); a location, a number and a letter for a Local Zone
+// (us-west-2-lax-1a); or a location, -wlz- and a number for a Wavelength
+// Zone (us-east-1-wl1-bos-wlz-1). The three forms are inferred from the
+// names AWS's documentation shows (ec2.md 3.2).
+var zoneSuffix = regexp.MustCompile(`^([a-z]|(-[a-z0-9]+)+-\d+[a-z]|(-[a-z0-9]+)+-wlz-\d+)$`)
 
 // declareID refuses an id that is not of the form re, prefix and hex
 // digits, or that an earlier entry declared, and records it under entry.
@@ -130,10 +135,24 @@ func blockOf(text, at string) (netip.Prefix, *Error) {
 	return block, nil
 }
 
+// checkDeclaredTags refuses the tags of the entry at that EC2 could not
+// hold.
 func checkDeclaredTags(tags map[string]string, at string) *Error {
+	refuse := func(reason, hint string) *Error { return &Error{Where: at + ".tags", Reason: reason, Hint: hint} }
+	if len(tags) > ec2tag.MaxPerResource {
+		return refuse(fmt.Sprintf("holds %d tags; a resource has at most %d tags", len(tags), ec2tag.MaxPerResource), "leave out those your configuration does not look up")
+	}
 	for _, key := range slices.Sorted(maps.Keys(tags)) {
-		if key == "" || strings.HasPrefix(strings.ToLower(key), "aws:") {
-			return &Error{Where: at + ".tags", Reason: "has the key " + quote(key) + "; a tag key is not empty and does not start with aws:"}
+		switch ec2tag.Check(key, tags[key]) {
+		case ec2tag.None:
+		case ec2tag.EmptyKey:
+			return refuse("has an empty key", "name every tag")
+		case ec2tag.ReservedKey:
+			return refuse("has the key "+quote(key)+"; keys that start with "+ec2tag.ReservedPrefix+" are AWS's own", "leave the tag out")
+		case ec2tag.KeyTooLong:
+			return refuse(fmt.Sprintf("has the key %s; a key has at most %d characters", quote(key), ec2tag.MaxKey), "shorten the key")
+		case ec2tag.ValueTooLong:
+			return refuse(fmt.Sprintf("has too long a value for the key %s; a value has at most %d characters", quote(key), ec2tag.MaxValue), "shorten the value")
 		}
 	}
 	return nil

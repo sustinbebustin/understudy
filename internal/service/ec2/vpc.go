@@ -129,7 +129,7 @@ func (s *Service) SubnetVPC(scope aws.Scope, id string) (string, bool) {
 // zoneID is the AZ ID of the zone name: the Region's short form and the
 // letter's place in the alphabet, use1-az1 for us-east-1a. AWS maps letters
 // to AZ IDs differently in each account, so this mapping is understudy's
-// (ec2.md 3.2). A Local Zone's name gives no such id.
+// (ec2.md 3.2). The name of a Local or Wavelength Zone gives no such id.
 func zoneID(region aws.Region, zone string) (string, bool) {
 	letter, ok := strings.CutPrefix(zone, region.String())
 	if !ok || len(letter) != 1 {

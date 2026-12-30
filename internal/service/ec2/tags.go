@@ -2,22 +2,16 @@ package ec2
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/sustinbebustin/understudy/internal/api/ec2api"
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awserr"
+	"github.com/sustinbebustin/understudy/internal/ec2tag"
 	"github.com/sustinbebustin/understudy/internal/kernel"
-)
-
-// The documented limits of a resource's tags (ec2.md 4.4).
-const (
-	maxTags     = 50
-	maxTagKey   = 127
-	maxTagValue = 256
 )
 
 // withTags returns held with add over it, both unchanged.
@@ -28,19 +22,20 @@ func withTags(held map[string]string, add []ec2api.Tag) (map[string]string, *aws
 	}
 	for _, t := range add {
 		key, value := deref(t.Key), deref(t.Value)
-		switch {
-		case key == "":
+		switch ec2tag.Check(key, value) {
+		case ec2tag.None:
+		case ec2tag.EmptyKey:
 			return nil, errMissing("Tag.Key")
-		case strings.HasPrefix(strings.ToLower(key), "aws:"):
-			return nil, errInvalidValue("Tag keys starting with 'aws:' are reserved for internal use")
-		case utf8.RuneCountInString(key) > maxTagKey:
-			return nil, errInvalidValue("Tag key exceeds the maximum length of 127 characters")
-		case utf8.RuneCountInString(value) > maxTagValue:
-			return nil, errInvalidValue("Tag value exceeds the maximum length of 256 characters")
+		case ec2tag.ReservedKey:
+			return nil, errInvalidValue("Tag keys starting with '" + ec2tag.ReservedPrefix + "' are reserved for internal use")
+		case ec2tag.KeyTooLong:
+			return nil, errInvalidValue(fmt.Sprintf("Tag key exceeds the maximum length of %d characters", ec2tag.MaxKey))
+		case ec2tag.ValueTooLong:
+			return nil, errInvalidValue(fmt.Sprintf("Tag value exceeds the maximum length of %d characters", ec2tag.MaxValue))
 		}
 		out[key] = value
 	}
-	if len(out) > maxTags {
+	if len(out) > ec2tag.MaxPerResource {
 		return nil, errTagLimit()
 	}
 	return out, nil

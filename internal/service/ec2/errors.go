@@ -5,6 +5,7 @@ import (
 
 	"github.com/sustinbebustin/understudy/internal/api/ec2api"
 	"github.com/sustinbebustin/understudy/internal/awserr"
+	"github.com/sustinbebustin/understudy/internal/ec2tag"
 )
 
 // The codes are AWS's; no recording holds the texts or statuses, which
@@ -88,5 +89,5 @@ func errPermissionDuplicate(t traffic) *awserr.Error {
 }
 
 func errTagLimit() *awserr.Error {
-	return ec2api.ErrTagLimitExceeded(fmt.Sprintf("The maximum number of Tags for a resource has been reached. (max: %d)", maxTags))
+	return ec2api.ErrTagLimitExceeded(fmt.Sprintf("The maximum number of Tags for a resource has been reached. (max: %d)", ec2tag.MaxPerResource))
 }

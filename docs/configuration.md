@@ -116,6 +116,8 @@ Every account and Region has a default VPC (`172.31.0.0/16`, a subnet in each of
 - `id` and `cidr` are required, and a subnet's `availabilityZone`. `account` defaults to `accounts.default` and `region` to `us-east-1`.
 - An id is written as AWS writes it: `vpc-` or `subnet-` and 8 or 17 lower-case hex digits. It is declared once in the file.
 - A CIDR block is an IPv4 `/16` to `/28` without host bits; a subnet's lies inside its VPC's and overlaps no other subnet's.
+- A zone is one of the VPC's Region, by name: `us-east-1a`, a Local Zone such as `us-west-2-lax-1a`, or a Wavelength Zone such as `us-east-1-wl1-bos-wlz-1`.
+- Tags are what EC2 could hold: at most 50, with keys of 1 to 127 characters that do not start with `aws:` and values of at most 256.
 - Anything else stops `serve` with exit code 2 and the entry at fault, such as `ec2.vpcs[0].id: "vpc-prod" is not vpc- and 8 or 17 lower-case hex digits`.
 
 A declared VPC gets a default security group of its own. No call changes or deletes a declared or default VPC or subnet, and all of them are there again after a reset. None of them carries traffic: see [Where understudy differs](guide/differences.md).

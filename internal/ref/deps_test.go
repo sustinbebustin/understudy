@@ -90,6 +90,9 @@ func importRules() []importRule {
 		// The configuration classifies base domains for the edge, which
 		// never imports config (ADR 0013).
 		{"internal/basedomain", nil},
+		// The configuration checks the tags of declared VPCs by the rules EC2
+		// checks a call's by, and never imports a service.
+		{"internal/ec2tag", nil},
 		{"internal/clock", nil},
 		{"internal/blob", nil},
 		{"internal/checksum", nil},
@@ -247,7 +250,7 @@ func importRules() []importRule {
 		// EC2 holds VPCs, subnets and security groups and calls no other
 		// service; Lambda asks it for a subnet's VPC through an interface of
 		// its own that the server binds.
-		{"internal/service/ec2", service},
+		{"internal/service/ec2", append(slices.Clone(service), "internal/ec2tag")},
 
 		// The AWS managed policy catalogue: the embedded data files import
 		// nothing, and the typed catalogue reads them and checks names and
@@ -296,7 +299,7 @@ func importRules() []importRule {
 		// carries the fault rules to preload as fault.Rule, and parses
 		// sns.httpDelivery.allow with egress at load, so a bad entry stops
 		// serve (ADR 0015 amendment).
-		{"internal/config", []string{"internal/aws", "internal/basedomain", "internal/fault", "internal/egress", "internal/containermarker"}},
+		{"internal/config", []string{"internal/aws", "internal/basedomain", "internal/ec2tag", "internal/fault", "internal/egress", "internal/containermarker"}},
 		// Docker-tagged tests reach the daemon serve would use, resolved by
 		// config; only test files import it.
 		{"internal/config/configtest", []string{"internal/config", "internal/docker"}},
