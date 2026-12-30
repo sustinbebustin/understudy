@@ -100,19 +100,21 @@
 //     re-run against the then-current version.
 //     Extracted function code lives in <dir>/code, or in the run's
 //     temporary directory without persistence.
-//   - The TLS listener's certificate (ECDSA P-256, its own CA, SANs
-//     localhost, *.localhost, 127.0.0.1, with critical name constraints to
-//     localhost, names under it and loopback addresses, so as a trust root
-//     it vouches for nothing else) is generated at every start without
-//     persistence, and nothing is written. With persistence the key (mode
-//     0600) and certificate are stored in the data directory as tls.key and
-//     tls.crt and reused at the next start, unless they do not parse or
-//     match, the certificate is not exactly what this build issues, or it
-//     is not valid for at least another day of wall time; then a new pair
-//     replaces them with a Warn log line naming why. A pair that cannot be
-//     stored is logged and the new certificate served. Its URL is the
-//     ready file's tlsEndpoint; a client trusts it by reading it from the
-//     handshake.
+//   - The TLS listener presents a certificate for localhost, 127.0.0.1 and
+//     ::1, or one for *.localhost to a client that asks for such a name,
+//     followed by the authority that issued both, which a client trusts
+//     (ECDSA P-256; ADR 0013, amendment 2026-12-30). issueTLS drops the
+//     authority's key once it has signed, and its critical name constraint
+//     permits no DNS name outside localhost. They are generated at every
+//     start without persistence, and nothing is written. With persistence
+//     the listener's key (mode 0600) and the three certificates are stored
+//     in the data directory as tls.key and tls.crt and reused at the next
+//     start, unless they do not parse or match, are not exactly what this
+//     build issues, or are not valid for at least another day of wall time;
+//     then new ones replace them with a Warn log line naming why. Ones that
+//     cannot be stored are logged and served all the same. The listener's
+//     URL is the ready file's tlsEndpoint; a client reads the authority
+//     from the end of the chain in the handshake.
 //   - Each service is one row of the wiring table, wiredServices: its
 //     generated API and its constructor. The registry, the constructed
 //     services, the collected Stateful views and the checks all read the

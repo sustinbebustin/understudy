@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sustinbebustin/understudy/admin"
@@ -70,9 +71,9 @@ func envCmd() *command {
 			fs.StringVar(&f.format, "format", "sh", "sh, fish, dotenv, or github for $GITHUB_ENV")
 			fs.StringVar(&f.region, "region", "us-east-1", "the region the clients sign for")
 			fs.StringVar(&f.account, "account", "", "the 12-digit account the clients act in, which their access key id names (default the server's default account, 000000000000 unless accounts.default sets another)")
-			fs.BoolVar(&f.tls, "tls", false, "point the clients at the TLS listener of 'serve --tls', trusting its self-signed certificate through AWS_CA_BUNDLE (and NODE_EXTRA_CA_CERTS for JS)")
+			fs.BoolVar(&f.tls, "tls", false, "point the clients at the TLS listener of 'serve --tls', trusting the local CA behind its certificate through AWS_CA_BUNDLE (and NODE_EXTRA_CA_CERTS for JS)")
 			fs.StringVar(&f.tlsEndpoint, "tls-endpoint", "", "the TLS listener's URL, as the banner and the ready file's tlsEndpoint name it; implies --tls (default the URL the server's health names, else the endpoint's host at port 4567, serve --tls's default)")
-			fs.StringVar(&f.caFile, "ca-file", "", "where to write the TLS listener's certificate (default understudy/ca-<port>.pem in the user cache directory)")
+			fs.StringVar(&f.caFile, "ca-file", "", "where to write the TLS listener's CA certificate (default understudy/ca-<port>.pem in the user cache directory)")
 			return func(ctx context.Context, r *runner, args []string) error {
 				if err := wantArgs(args, 0, "no arguments"); err != nil {
 					return err
@@ -137,14 +138,14 @@ func (r *runner) emitEnv(ctx context.Context, res envResult, format string, note
 	return r.emit(res, func(w io.Writer) error { return r.writeEnv(w, res, format) })
 }
 
-// tlsTrust is a TLS listener and the file holding the certificate that
+// tlsTrust is a TLS listener and the file holding the authority that
 // trusts it.
 type tlsTrust struct {
 	endpoint string
 	caFile   string
 }
 
-// trust adds the variables that trust the TLS listener's certificate in
+// trust adds the variables that trust the TLS listener's authority in
 // caFile: AWS_CA_BUNDLE, which the Go and Python SDKs, the AWS CLI and
 // Terraform read, and NODE_EXTRA_CA_CERTS for JS, whose SDK does not read
 // AWS_CA_BUNDLE.
@@ -157,9 +158,9 @@ func (res *envResult) trust(caFile, sdk string) {
 	}
 }
 
-// trustTLS fetches the certificate the TLS listener presents, checks that
-// it is a self-signed certificate valid for the listener's host, as serve
-// --tls generates, and writes it as PEM.
+// trustTLS fetches the authority the TLS listener presents, checks that it
+// is of the shape serve --tls issues and vouches for the listener's host
+// (peerAuthority), and writes it as PEM.
 func (r *runner) trustTLS(ctx context.Context, f envFlags) (tlsTrust, error) {
 	endpoint := f.tlsEndpoint
 	if endpoint == "" {
@@ -176,7 +177,7 @@ func (r *runner) trustTLS(ctx context.Context, f envFlags) (tlsTrust, error) {
 	if port == "" {
 		port = "443"
 	}
-	cert, err := peerCertificate(ctx, u.Hostname(), port)
+	authority, err := peerAuthority(ctx, u.Hostname(), port)
 	if err != nil {
 		return tlsTrust{}, err
 	}
@@ -193,7 +194,7 @@ func (r *runner) trustTLS(ctx context.Context, f envFlags) (tlsTrust, error) {
 		}
 		caFile = filepath.Join(cache, "understudy", "ca-"+port+".pem")
 	}
-	data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
+	data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: authority.Raw})
 	if err := os.WriteFile(caFile, data, 0o600); err != nil {
 		return tlsTrust{}, &localError{op: "writing the certificate to " + caFile, err: err, next: "pass a writable path with --ca-file"}
 	}
@@ -215,15 +216,25 @@ func (r *runner) defaultTLSEndpoint(ctx context.Context) (string, error) {
 	return "https://" + net.JoinHostPort(u.Hostname(), strconv.Itoa(config.DefaultTLSPort)), nil
 }
 
-// peerCertificate is the certificate the TLS listener at host:port
-// presents, when it is self-signed and valid for host. It is read without
-// verification, since trusting it is the point; nothing is sent.
-func peerCertificate(ctx context.Context, host, port string) (*x509.Certificate, error) {
+// peerAuthority is the authority behind the certificate the TLS listener
+// at host:port presents, when understudyAuthority finds it to be of the
+// shape serve --tls issues. The chain is read without verification, since
+// trusting it is the point; nothing is sent. Only a loopback address is
+// connected to, whatever host resolves to (loopbackOnly): a listener there
+// is one the user or another process of this machine started.
+func peerAuthority(ctx context.Context, host, port string) (*x509.Certificate, error) {
+	addr := net.JoinHostPort(host, port)
 	quick, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	d := tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}} //nolint:gosec // the certificate is checked below: env trusts only a self-signed one valid for host
-	addr := net.JoinHostPort(host, port)
+	d := tls.Dialer{
+		NetDialer: &net.Dialer{Control: loopbackOnly},
+		Config:    &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}, //nolint:gosec // understudyAuthority checks the chain
+	}
 	conn, err := d.DialContext(quick, "tcp", addr)
+	if remote, ok := errors.AsType[*notLoopbackError](err); ok {
+		return nil, fmt.Errorf("the TLS listener's host %s is at %s, not on this machine's loopback, and understudy's certificate covers only localhost, names under it, 127.0.0.1 and ::1; "+
+			"env did not connect and wrote no CA file. Name one of those in --tls-endpoint", host, remote.addr)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("no TLS listener answers at %s; start understudy with 'understudy serve --tls', or pass the listener's URL with --tls-endpoint: %w",
 			addr, &admin.UnreachableError{Endpoint: "https://" + addr, Err: err})
@@ -236,37 +247,84 @@ func peerCertificate(ctx context.Context, host, port string) (*x509.Certificate,
 	if err := conn.Close(); err != nil {
 		return nil, fmt.Errorf("closing the connection to the TLS listener at %s: %w", addr, err)
 	}
-	if len(state.PeerCertificates) == 0 {
-		return nil, fmt.Errorf("the TLS listener at %s:%s presented no certificate", host, port)
+	authority, err := understudyAuthority(state.PeerCertificates, host)
+	if err != nil {
+		return nil, fmt.Errorf("the TLS listener at %s %w; env wrote no CA file. Check --tls-endpoint, and that the server is no older than this understudy", addr, err)
 	}
-	cert := state.PeerCertificates[0]
-	if !cert.IsCA || cert.CheckSignatureFrom(cert) != nil {
-		return nil, fmt.Errorf("the TLS listener at %s:%s presents a certificate that is not self-signed, so it is not understudy's; check --tls-endpoint", host, port)
-	}
-	if err := cert.VerifyHostname(host); err != nil {
-		return nil, fmt.Errorf("the certificate of the TLS listener at %s:%s does not cover %s (%w); use localhost or 127.0.0.1 in --tls-endpoint", host, port, host, err)
-	}
-	if !constrainedToLoopback(cert) {
-		return nil, fmt.Errorf("the TLS listener at %s:%s presents a self-signed certificate without understudy's name constraints (critical, localhost and loopback addresses only), "+
-			"so installing it as a root could let its key vouch for any site; env wrote no CA file. Check --tls-endpoint", host, port)
-	}
-	return cert, nil
+	return authority, nil
 }
 
-// constrainedToLoopback reports whether cert carries exactly the critical
-// name constraints of understudy's self-signed certificate: DNS names
-// under localhost, and the loopback addresses 127.0.0.0/8 and ::1.
-func constrainedToLoopback(cert *x509.Certificate) bool {
-	if !cert.PermittedDNSDomainsCritical || !slices.Equal(cert.PermittedDNSDomains, []string{"localhost"}) ||
-		len(cert.ExcludedDNSDomains) > 0 || len(cert.ExcludedIPRanges) > 0 {
-		return false
+// understudyAuthority is the authority at the end of chain, the
+// certificates a listener presented to a client that dialed host, or an
+// error completing "the TLS listener ..." when they are not of the shape
+// serve --tls issues. Installing a root lets its key vouch for whatever it
+// may sign, so the authority must be self-signed, issue no further
+// authorities and be constrained to localhost (constrainedToLocalhost),
+// and the listener's own certificate must be one it issued for host.
+//
+// Two things the check cannot see. That serve dropped the authority's key
+// does not show in a certificate. And the constraint leaves IP addresses
+// open, since clients on BoringSSL refuse one that names any (ADR 0013,
+// amendment 2026-12-30), so a listener of this machine that is not
+// understudy but copies its certificates could vouch for an address. That
+// is why only a loopback address is asked (peerAuthority).
+func understudyAuthority(chain []*x509.Certificate, host string) (*x509.Certificate, error) {
+	if len(chain) < 2 {
+		return nil, fmt.Errorf("presents %d certificate(s), not its own and the authority that issued it as understudy's does", len(chain))
 	}
-	ranges := make([]string, len(cert.PermittedIPRanges))
-	for i, r := range cert.PermittedIPRanges {
-		ranges[i] = r.String()
+	leaf, authority := chain[0], chain[len(chain)-1]
+	if !authority.IsCA || authority.CheckSignatureFrom(authority) != nil {
+		return nil, errors.New("presents no self-signed authority, so it is not understudy's")
 	}
-	slices.Sort(ranges)
-	return slices.Equal(ranges, []string{"127.0.0.0/8", "::1/128"})
+	if !constrainedToLocalhost(authority) {
+		return nil, errors.New("presents an authority without understudy's constraints (no DNS name outside localhost, critical, and no further authorities), " +
+			"so installing it as a root could let its key vouch for any site")
+	}
+	if leaf.IsCA {
+		return nil, errors.New("presents a CA certificate as its own, so it is not understudy's")
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(authority)
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: host}); err != nil {
+		return nil, fmt.Errorf("presents a certificate that does not verify for %s through the authority it names: %w", host, err)
+	}
+	return authority, nil
+}
+
+// constrainedToLocalhost reports whether authority carries exactly the
+// constraints of the one serve --tls issues: it signs certificates and
+// nothing else, none of them an authority's, and its only name constraint
+// is a critical one that permits DNS names at and under localhost.
+func constrainedToLocalhost(authority *x509.Certificate) bool {
+	otherConstraints := len(authority.ExcludedDNSDomains) + len(authority.PermittedIPRanges) + len(authority.ExcludedIPRanges) +
+		len(authority.PermittedEmailAddresses) + len(authority.ExcludedEmailAddresses) +
+		len(authority.PermittedURIDomains) + len(authority.ExcludedURIDomains)
+	return authority.KeyUsage == x509.KeyUsageCertSign && authority.MaxPathLenZero &&
+		authority.PermittedDNSDomainsCritical && slices.Equal(authority.PermittedDNSDomains, []string{"localhost"}) &&
+		otherConstraints == 0
+}
+
+// notLoopbackError is a connection refused before it was made, to an
+// address that is not this machine's loopback.
+type notLoopbackError struct{ addr netip.Addr }
+
+func (e *notLoopbackError) Error() string {
+	return e.addr.String() + " is not a loopback address"
+}
+
+// loopbackOnly is a net.Dialer Control that refuses to connect to an
+// address that is not loopback. The dialer passes it each address the host
+// resolved to, so a name under localhost that a resolver sends elsewhere is
+// refused as well.
+func loopbackOnly(_, address string, _ syscall.RawConn) error {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return fmt.Errorf("the address to connect to, %q, does not parse: %w", address, err)
+	}
+	if !ap.Addr().IsLoopback() {
+		return &notLoopbackError{addr: ap.Addr()}
+	}
+	return nil
 }
 
 // isIPLiteral reports whether endpoint is a URL whose host is an IP

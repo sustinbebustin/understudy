@@ -62,7 +62,7 @@ func (s *Server) banner(ctx context.Context, eps Endpoints, bound net.Addr) {
 	fmt.Fprintf(&b, "\nunderstudy %s is serving\n\n", s.cfg.Version)
 	fmt.Fprintf(&b, "  endpoint  %s\n", eps.Main)
 	if eps.TLS != "" {
-		fmt.Fprintf(&b, "  tls       %s (self-signed for localhost, *.localhost and 127.0.0.1)\n", eps.TLS)
+		fmt.Fprintf(&b, "  tls       %s (local CA, for localhost, *.localhost, 127.0.0.1 and ::1)\n", eps.TLS)
 	}
 	fmt.Fprintf(&b, "  admin     %s/_understudy/v1/\n", eps.Main)
 	fmt.Fprintf(&b, "  ui        %s\n", page)

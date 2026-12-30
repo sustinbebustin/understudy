@@ -2,12 +2,14 @@ package server
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"log/slog"
 	"math/big"
@@ -38,7 +40,7 @@ func openTestDataDir(t *testing.T) *dataDir {
 	return d
 }
 
-// logRecord is one JSON log line listenerCertificate writes.
+// logRecord is one JSON log line listenerIdentity writes.
 type logRecord struct {
 	Level  string `json:"level"`
 	Msg    string `json:"msg"`
@@ -46,12 +48,12 @@ type logRecord struct {
 	Error  string `json:"error"`
 }
 
-// certificateAt runs listenerCertificate on d at now and returns the
-// certificate with the log lines it wrote.
-func certificateAt(t *testing.T, d *dataDir, now time.Time) (tls.Certificate, []logRecord) {
+// identityAt runs listenerIdentity on d at now and returns the identity
+// with the log lines it wrote.
+func identityAt(t *testing.T, d *dataDir, now time.Time) (tlsIdentity, []logRecord) {
 	t.Helper()
 	var out bytes.Buffer
-	cert, err := listenerCertificate(t.Context(), d, now, slog.New(slog.NewJSONHandler(&out, nil)))
+	id, err := listenerIdentity(t.Context(), d, now, slog.New(slog.NewJSONHandler(&out, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,31 +65,48 @@ func certificateAt(t *testing.T, d *dataDir, now time.Time) (tls.Certificate, []
 		}
 		records = append(records, r)
 	}
-	return cert, records
+	return id, records
 }
 
-// signedLike signs a certificate this build would issue at now, changed
-// by edit, with a new ECDSA P-256 key.
-func signedLike(t *testing.T, now time.Time, edit func(*x509.Certificate)) tls.Certificate {
+// sameIdentity reports whether a and b hold the same certificates.
+func sameIdentity(a, b tlsIdentity) bool {
+	return a.host.Equal(b.host) && a.names.Equal(b.names) && a.authority.Equal(b.authority)
+}
+
+func testKey(t *testing.T) *ecdsa.PrivateKey {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := certTemplate(now, big.NewInt(1))
-	edit(template)
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+	return key
 }
 
-// Under --persist the first start stores the pair it generates, the key
-// readable by its owner only, and logs nothing; a later start reuses it.
+// issuedLike issues what this build would at now, its templates changed by
+// edit, and returns it with the authority's key, which issueTLS drops.
+func issuedLike(t *testing.T, now time.Time, edit func(host, names, authority *x509.Certificate)) (tlsIdentity, *ecdsa.PrivateKey) {
+	t.Helper()
+	host, names, authority := tlsTemplates(now)
+	edit(host, names, authority)
+	key, authorityKey := testKey(t), testKey(t)
+	sign := func(template, parent *x509.Certificate, pub *ecdsa.PublicKey) *x509.Certificate {
+		cert, err := signCertificate(template, parent, pub, authorityKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert
+	}
+	id := tlsIdentity{key: key, authority: sign(authority, authority, &authorityKey.PublicKey)}
+	id.host, id.names = sign(host, id.authority, &key.PublicKey), sign(names, id.authority, &key.PublicKey)
+	return id, authorityKey
+}
+
+// Under --persist the first start stores the identity it generates, the
+// key readable by its owner only, and logs nothing; a later start reuses
+// it.
 func TestListenerCertificateIsStoredAndReused(t *testing.T) {
 	d := openTestDataDir(t)
-	first, logs := certificateAt(t, d, certNow)
+	first, logs := identityAt(t, d, certNow)
 	if len(logs) != 0 {
 		t.Errorf("the first start logged %+v, want nothing", logs)
 	}
@@ -98,23 +117,23 @@ func TestListenerCertificateIsStoredAndReused(t *testing.T) {
 	if mode := info.Mode().Perm(); mode != 0o600 {
 		t.Errorf("%s has mode %o, want 0600", tlsKeyFile, mode)
 	}
-	// A start late in the certificate's life, but more than a day before
-	// its expiry, still reuses it.
+	// A start late in the certificates' life, but more than a day before
+	// their expiry, still reuses them.
 	later := certNow.Add(certValidity - 2*certRenewBefore)
-	again, logs := certificateAt(t, d, later)
+	again, logs := identityAt(t, d, later)
 	if len(logs) != 0 {
 		t.Errorf("the second start logged %+v, want nothing", logs)
 	}
-	if !again.Leaf.Equal(first.Leaf) {
-		t.Error("the second start presents a new certificate, want the stored one")
+	if !sameIdentity(again, first) {
+		t.Error("the second start presents new certificates, want the stored ones")
 	}
 }
 
-// Without a data directory every start generates a new certificate.
+// Without a data directory every start generates new certificates.
 func TestListenerCertificateWithoutPersistenceIsNew(t *testing.T) {
-	first, logs := certificateAt(t, nil, certNow)
-	second, more := certificateAt(t, nil, certNow)
-	if first.Leaf.Equal(second.Leaf) {
+	first, logs := identityAt(t, nil, certNow)
+	second, more := identityAt(t, nil, certNow)
+	if first.authority.Equal(second.authority) || first.host.Equal(second.host) || first.names.Equal(second.names) {
 		t.Error("two starts without persistence presented the same certificate")
 	}
 	if len(logs)+len(more) != 0 {
@@ -122,14 +141,14 @@ func TestListenerCertificateWithoutPersistenceIsNew(t *testing.T) {
 	}
 }
 
-// A stored pair that is unreadable, mismatched, issued for other names or
-// constraints, or not valid for at least another day is replaced: the
-// start serves a new certificate, stores it, and logs at Warn why.
+// A stored identity that is unreadable, mismatched, issued for other names,
+// usages or constraints, or not valid for at least another day is replaced:
+// the start serves a new one, stores it, and logs at Warn why.
 func TestListenerCertificateReplacesAStoredOneThatDoesNotFit(t *testing.T) {
-	store := func(cert tls.Certificate) func(*testing.T, *dataDir) {
+	store := func(id tlsIdentity) func(*testing.T, *dataDir) {
 		return func(t *testing.T, d *dataDir) {
 			t.Helper()
-			if err := d.storeCertificate(cert); err != nil {
+			if err := d.storeIdentity(id); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -142,13 +161,17 @@ func TestListenerCertificateReplacesAStoredOneThatDoesNotFit(t *testing.T) {
 			}
 		}
 	}
-	generated := func(t *testing.T, now time.Time) tls.Certificate {
+	generated := func(t *testing.T, now time.Time) tlsIdentity {
 		t.Helper()
-		cert, err := selfSigned(now)
+		id, err := issueTLS(now)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return cert
+		return id
+	}
+	like := func(edit func(host, names, authority *x509.Certificate)) func(*testing.T, *dataDir) {
+		id, _ := issuedLike(t, certNow, edit)
+		return store(id)
 	}
 	a, b := generated(t, certNow), generated(t, certNow)
 	for _, tc := range []struct {
@@ -171,32 +194,84 @@ func TestListenerCertificateReplacesAStoredOneThatDoesNotFit(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "reading " + tlsKeyFile},
-		{"key of another certificate", store(tls.Certificate{Certificate: a.Certificate, PrivateKey: b.PrivateKey}), "private key does not match public key"},
-		{"other DNS names", store(signedLike(t, certNow, func(c *x509.Certificate) { c.DNSNames = []string{"localhost"} })), "DNS names"},
-		{"other IP addresses", store(signedLike(t, certNow, func(c *x509.Certificate) { c.IPAddresses = nil })), "IP addresses"},
-		{"name constraints not critical", store(signedLike(t, certNow, func(c *x509.Certificate) { c.PermittedDNSDomainsCritical = false })), "critical name constraints"},
-		{"no IP range constraint", store(signedLike(t, certNow, func(c *x509.Certificate) { c.PermittedIPRanges = nil })), "permitted IP ranges"},
+		{"one certificate that is its own CA, as earlier builds stored", storeEarlierBuilds, "holds 1 certificate(s), not 3"},
+		{"key of another certificate", store(tlsIdentity{key: b.key, host: a.host, names: a.names, authority: a.authority}), "private key does not match public key"},
+		{"authority of another start", store(tlsIdentity{key: a.key, host: a.host, names: a.names, authority: b.authority}), "the localhost certificate is not signed by the authority"},
+		{"*.localhost of another start", store(tlsIdentity{key: a.key, host: a.host, names: b.names, authority: a.authority}), "the *.localhost certificate is not signed by the authority"},
+		{"other DNS names", like(func(host, _, _ *x509.Certificate) { host.DNSNames = []string{"localhost", "*.localhost"} }), "the localhost certificate: its DNS names"},
+		{"other IP addresses", like(func(host, _, _ *x509.Certificate) { host.IPAddresses = host.IPAddresses[:1] }), "IP addresses"},
+		{"a CA as the listener's own", like(func(_, names, _ *x509.Certificate) { names.IsCA = true }), "the *.localhost certificate: its CA flag"},
+		{"name constraint not critical", like(func(_, _, authority *x509.Certificate) { authority.PermittedDNSDomainsCritical = false }), "critical name constraints"},
+		{"no name constraint", like(func(_, _, authority *x509.Certificate) {
+			authority.PermittedDNSDomains, authority.PermittedDNSDomainsCritical = nil, false
+		}), "the authority: its permitted DNS domains"},
+		{"an authority that may issue authorities", like(func(_, _, authority *x509.Certificate) { authority.MaxPathLenZero = false }), "zero path length"},
+		{"an IP range constraint", like(func(_, _, authority *x509.Certificate) {
+			authority.PermittedIPRanges = []*net.IPNet{{IP: net.IPv4(127, 0, 0, 0).To4(), Mask: net.CIDRMask(8, 32)}}
+		}), "count of other name constraints"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := openTestDataDir(t)
 			tc.stored(t, d)
-			cert, logs := certificateAt(t, d, certNow)
+			id, logs := identityAt(t, d, certNow)
 			if len(logs) != 1 || logs[0].Level != "WARN" || !strings.Contains(logs[0].Reason, tc.reason) || !strings.Contains(logs[0].Msg, "env --tls") {
 				t.Fatalf("logs = %+v, want one Warn line whose reason names %q", logs, tc.reason)
 			}
-			if !certNow.After(cert.Leaf.NotBefore) || cert.Leaf.NotAfter.Sub(certNow) != certValidity {
-				t.Errorf("the replacement is valid %s to %s, want a new certificate from %s", cert.Leaf.NotBefore, cert.Leaf.NotAfter, certNow)
+			if !certNow.After(id.host.NotBefore) || id.host.NotAfter.Sub(certNow) != certValidity {
+				t.Errorf("the replacement is valid %s to %s, want a new certificate from %s", id.host.NotBefore, id.host.NotAfter, certNow)
 			}
-			again, logs := certificateAt(t, d, certNow)
-			if len(logs) != 0 || !again.Leaf.Equal(cert.Leaf) {
-				t.Errorf("the next start logged %+v and reused the replacement: %t, want it stored", logs, again.Leaf.Equal(cert.Leaf))
+			again, logs := identityAt(t, d, certNow)
+			if len(logs) != 0 || !sameIdentity(again, id) {
+				t.Errorf("the next start logged %+v and reused the replacement: %t, want it stored", logs, sameIdentity(again, id))
 			}
 		})
 	}
 }
 
-// A pair that cannot be stored is logged, saying an earlier CA bundle is
-// stale, and the new certificate is still served.
+// storeEarlierBuilds stores in d what understudy 0.2.1 stored: one
+// self-signed certificate, both the authority a client trusts and the
+// listener's own.
+func storeEarlierBuilds(t *testing.T, d *dataDir) {
+	t.Helper()
+	key := testKey(t)
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "understudy local endpoint", Organization: []string{"understudy"}},
+		DNSNames:              []string{"localhost", "*.localhost"},
+		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1)},
+		NotBefore:             certNow.Add(-time.Hour),
+		NotAfter:              certNow.Add(certValidity),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		PermittedDNSDomains:   []string{"localhost"},
+		PermittedIPRanges: []*net.IPNet{
+			{IP: net.IPv4(127, 0, 0, 0).To4(), Mask: net.CIDRMask(8, 32)},
+			{IP: net.IPv6loopback, Mask: net.CIDRMask(128, 128)},
+		},
+		PermittedDNSDomainsCritical: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, block := range map[string]*pem.Block{
+		tlsKeyFile:  {Type: "PRIVATE KEY", Bytes: pkcs8},
+		tlsCertFile: {Type: "CERTIFICATE", Bytes: der},
+	} {
+		if err := os.WriteFile(filepath.Join(d.path, name), pem.EncodeToMemory(block), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// An identity that cannot be stored is logged, saying an earlier CA bundle
+// is stale, and is still served.
 func TestListenerCertificateServesWhenItCannotBeStored(t *testing.T) {
 	d := openTestDataDir(t)
 	// A non-empty directory where the key goes can be neither read nor
@@ -204,9 +279,9 @@ func TestListenerCertificateServesWhenItCannotBeStored(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(d.path, tlsKeyFile, "blocked"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	cert, logs := certificateAt(t, d, certNow)
-	if cert.Leaf == nil || cert.Leaf.NotAfter.Sub(certNow) != certValidity {
-		t.Fatalf("certificate = %+v, want a new one", cert.Leaf)
+	id, logs := identityAt(t, d, certNow)
+	if id.host == nil || id.host.NotAfter.Sub(certNow) != certValidity {
+		t.Fatalf("certificate = %+v, want a new one", id.host)
 	}
 	var stored bool
 	for _, r := range logs {
@@ -222,78 +297,87 @@ func TestListenerCertificateServesWhenItCannotBeStored(t *testing.T) {
 	}
 }
 
-// The self-signed certificate is installed as a trust root, so its key must
-// not be able to vouch for any name beyond localhost and loopback: a
-// certificate it signs for another name fails verification.
-func TestSelfSignedRootCannotVouchForOtherNames(t *testing.T) {
-	now := time.Date(2026, time.October, 13, 0, 0, 0, 0, time.UTC)
-	root, err := selfSigned(now)
+// The key understudy keeps is not the authority's, which a client installs
+// as a root, and signs for nobody: the certificates it belongs to are not
+// CAs, so one it signs does not verify, for localhost included.
+func TestKeptKeyCannotVouch(t *testing.T) {
+	id, err := issueTLS(certNow)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !root.Leaf.PermittedDNSDomainsCritical {
-		t.Error("the name constraints are not critical, so a client that does not know them would ignore them")
+	key, ok := id.key.(*ecdsa.PrivateKey)
+	if !ok {
+		t.Fatalf("the key is a %T, want ECDSA", id.key)
 	}
-	roots := x509.NewCertPool()
-	roots.AddCert(root.Leaf)
-	signed := func(t *testing.T, dns string, ip net.IP) *x509.Certificate {
-		t.Helper()
-		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		template := &x509.Certificate{
-			SerialNumber: big.NewInt(2),
-			NotBefore:    now.Add(-time.Hour),
-			NotAfter:     now.Add(time.Hour),
-			KeyUsage:     x509.KeyUsageDigitalSignature,
-			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		}
-		if dns != "" {
-			template.DNSNames = []string{dns}
-		}
-		if ip != nil {
-			template.IPAddresses = []net.IP{ip}
-		}
-		der, err := x509.CreateCertificate(rand.Reader, template, root.Leaf, &key.PublicKey, root.PrivateKey)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cert, err := x509.ParseCertificate(der)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return cert
+	if key.PublicKey.Equal(id.authority.PublicKey) {
+		t.Fatal("understudy keeps the authority's key, so its holder can vouch for other names")
 	}
-	verify := func(cert *x509.Certificate, name string) error {
-		_, err := cert.Verify(x509.VerifyOptions{Roots: roots, DNSName: name, CurrentTime: now})
-		return err
+	for _, name := range []string{"example.com", "localhost"} {
+		for _, issuer := range []*x509.Certificate{id.host, id.authority} {
+			forged := serverCertificate(t, issuer, key, name)
+			if err := verifyAt(certNow, id.authority, forged, name, id.host, id.names); err == nil {
+				t.Errorf("a certificate for %s that the kept key signed as %s verifies", name, issuer.Subject)
+			}
+		}
 	}
-	for _, tc := range []struct {
-		name string
-		dns  string
-		ip   net.IP
-	}{
-		{"example.com", "example.com", nil},
-		{"localhost.example.com", "localhost.example.com", nil},
-		{"10.0.0.1", "", net.IPv4(10, 0, 0, 1)},
+}
+
+// Whoever held the authority's key could still not vouch for a DNS name
+// outside localhost: its name constraint is critical, so a client that
+// does not know the extension refuses the authority. It names no IP range
+// (tlsTemplates), so for addresses only the dropped key protects.
+func TestAuthorityIsConstrainedToLocalhost(t *testing.T) {
+	id, authorityKey := issuedLike(t, certNow, func(_, _, _ *x509.Certificate) {})
+	for name, want := range map[string]bool{
+		"example.com": false, "localhost.example.com": false, "notlocalhost": false,
+		"localhost": true, "bucket.localhost": true,
 	} {
-		err := verify(signed(t, tc.dns, tc.ip), tc.name)
+		err := verifyAt(certNow, id.authority, serverCertificate(t, id.authority, authorityKey, name), name)
+		if want {
+			if err != nil {
+				t.Errorf("a certificate the authority signed for %s does not verify: %v", name, err)
+			}
+			continue
+		}
 		if invalid, ok := errors.AsType[x509.CertificateInvalidError](err); !ok || invalid.Reason != x509.CANotAuthorizedForThisName {
-			t.Errorf("a certificate the root signed for %s verifies with %v, want CANotAuthorizedForThisName", tc.name, err)
+			t.Errorf("a certificate the authority signed for %s verifies with %v, want CANotAuthorizedForThisName", name, err)
 		}
 	}
-	for _, tc := range []struct {
-		name string
-		dns  string
-		ip   net.IP
-	}{
-		{"bucket.localhost", "bucket.localhost", nil},
-		{"127.0.0.2", "", net.IPv4(127, 0, 0, 2)},
-		{"::1", "", net.IPv6loopback},
-	} {
-		if err := verify(signed(t, tc.dns, tc.ip), tc.name); err != nil {
-			t.Errorf("a certificate the root signed for %s does not verify: %v", tc.name, err)
-		}
+}
+
+// serverCertificate is a server certificate for the DNS name name, signed
+// as issuer with key.
+func serverCertificate(t *testing.T, issuer *x509.Certificate, key crypto.Signer, name string) *x509.Certificate {
+	t.Helper()
+	// CreateCertificate refuses a key that is not the parent's, which is
+	// what a forger does not mind.
+	parent := &x509.Certificate{RawSubject: issuer.RawSubject, SubjectKeyId: issuer.SubjectKeyId}
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		DNSNames:     []string{name},
+		NotBefore:    certNow.Add(-time.Hour),
+		NotAfter:     certNow.Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}, parent, testKey(t).Public(), key)
+	if err != nil {
+		t.Fatal(err)
 	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
+}
+
+// verifyAt verifies cert for name at now as a client that trusts only root
+// does, given the intermediates.
+func verifyAt(now time.Time, root, cert *x509.Certificate, name string, intermediates ...*x509.Certificate) error {
+	opts := x509.VerifyOptions{Roots: x509.NewCertPool(), Intermediates: x509.NewCertPool(), DNSName: name, CurrentTime: now}
+	opts.Roots.AddCert(root)
+	for _, c := range intermediates {
+		opts.Intermediates.AddCert(c)
+	}
+	_, err := cert.Verify(opts)
+	return err
 }

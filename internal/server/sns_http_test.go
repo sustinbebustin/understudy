@@ -114,12 +114,12 @@ func snsHTTPServer(t *testing.T, delivery server.SNSHTTPDelivery) (c *admin.Clie
 	return c, r.endpoint, doc.TLSEndpoint
 }
 
-// trustingClient returns a client that trusts the TLS listener's
-// self-signed certificate, as a receiver given understudy env --tls's
-// bundle does.
+// trustingClient returns a client that trusts the authority the TLS
+// listener presents last in its chain, as a receiver given understudy env
+// --tls's bundle does.
 func trustingClient(t *testing.T, tlsEndpoint string) *http.Client {
 	t.Helper()
-	dialer := &tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec // reads the certificate to trust it below
+	dialer := &tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec // reads the authority to trust it below
 	conn, err := dialer.DialContext(t.Context(), "tcp", strings.TrimPrefix(tlsEndpoint, "https://"))
 	if err != nil {
 		t.Fatal(err)
@@ -128,8 +128,9 @@ func trustingClient(t *testing.T, tlsEndpoint string) *http.Client {
 	if !ok {
 		t.Fatalf("tls.Dialer returned %T", conn)
 	}
+	chain := tc.ConnectionState().PeerCertificates
 	roots := x509.NewCertPool()
-	roots.AddCert(tc.ConnectionState().PeerCertificates[0])
+	roots.AddCert(chain[len(chain)-1])
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
