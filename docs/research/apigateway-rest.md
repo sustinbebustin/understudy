@@ -26,7 +26,7 @@ A claim with no AWS document or recording behind it is marked UNVERIFIED with th
 7. **The VTL dialect renders nulls as empty and Java maps as `{k=v}`.** `$input.path("$.json")` on `{"foo":"bar"}` renders `{foo=bar}` while a list renders `[{"foo":"bar"}]`; a null reference renders nothing (not its own source text), and `null == ""` is true ([R] localstack@8b9a79f tests/aws/services/apigateway/test_apigateway_common.snapshot.json:L1380-L1397, 2025-06-18). This is not stock Velocity output; the engine has to be written to these recordings (section 7.2).
 8. **`$input.body` of an empty request is `{}`.** An empty POST rendered `Action=SendMessage&MessageBody={}` and SQS received body `{}` (MD5 `99914b932bd37a50b983c5e7c90ae93b`) ([R] localstack@8b9a79f tests/aws/services/apigateway/test_apigateway_common.snapshot.json:L1398-L1432, 2025-03-19; test_apigateway_sqs.snapshot.json:L39-L64, 2025-03-19).
 9. **AWS integrations with Query services ask for JSON.** An SQS `SendMessage` integration's response template reads `$input.path('$.SendMessageResponse.ResponseMetadata.RequestId')` and works; overriding `integration.request.header.Accept` to `'application/xml'` returns XML ([R] localstack@8b9a79f tests/aws/services/apigateway/test_apigateway_sqs.snapshot.json:L2-L10, 2024-07-12; test code test_apigateway_sqs.py:L176-L260). The SNS tutorial shows the same JSON rendering of `ListTopicsResponse` ([D] [getting-started-aws-proxy](https://docs.aws.amazon.com/apigateway/latest/developerguide/getting-started-aws-proxy.html)). understudy's Query codecs must render JSON for `Accept: application/json` before SQS and SNS integrations work (section 6.4).
-10. **Lambda proxy errors are 502, configuration errors 500.** A function error or a malformed proxy result returns 502 `{"message":"Internal server error"}`; an AWS_PROXY integration with `integrationHttpMethod GET` returns 500 with the same body, although `INTEGRATION_FAILURE` defaults to 504 in `GetGatewayResponses` ([R] localstack@8b9a79f tests/aws/services/apigateway/test_apigateway_lambda.snapshot.json:L1516-L1523 and L1669-L1797; status codes from the test asserts, test_apigateway_lambda.py:L455 and L1128-L1186).
+10. **Lambda proxy errors are 502, configuration errors 500.** A function error or a malformed proxy result returns 502 `{"message":"Internal server error"}`; an invocation Lambda refuses, so that the function never runs, returns 500 (section 5.3); an AWS_PROXY integration with `integrationHttpMethod GET` returns 500 with the same body, although `INTEGRATION_FAILURE` defaults to 504 in `GetGatewayResponses` ([R] localstack@8b9a79f tests/aws/services/apigateway/test_apigateway_lambda.snapshot.json:L1516-L1523 and L1669-L1797; status codes from the test asserts, test_apigateway_lambda.py:L455 and L1128-L1186).
 11. **Terraform's `invoke_url` and `execution_arn` are computed client-side** from the region and the DNS suffix (`https://<id>.execute-api.<region>.amazonaws.com/<stage>`), never read from the API (internal/conns/awsclient.go:L306-L308, internal/service/apigateway/stage.go:L286). understudy cannot make `invoke_url` point at itself; it must serve a host-routed execute-api name and document how to build the local URL (section 4.1).
 12. **Deployments are snapshots and deleting a live one fails.** "Every time you update an API, you must redeploy" ([D] [how-to-deploy-api](https://docs.aws.amazon.com/apigateway/latest/developerguide/how-to-deploy-api.html)); `DeleteDeployment` while a stage points at it answers 400 `Active stages pointing to this deployment must be moved or deleted` ([R] localstack@8b9a79f tests/aws/services/apigateway/test_apigateway_common.snapshot.json:L633-L643, 2023-09-07). Terraform's `create_before_destroy` redeployment pattern depends on this ordering (section 9.4).
 13. **Control-plane validation answers `ValidationException`, a shape the model does not have.** Enum and pattern failures answer 400 `ValidationException` with the Coral text `1 validation error detected: Value 'wrong' at 'statusCode' failed to satisfy constraint: Member must satisfy regular expression pattern: [1-5]\d\d`; type errors answer `SerializationException` ([R] localstack@8b9a79f tests/aws/services/apigateway/test_apigateway_api.snapshot.json:L4062-L4086 and L3822-L3869). The model declares only `BadRequestException`, `ConflictException`, `LimitExceededException`, `NotFoundException`, `ServiceUnavailableException`, `TooManyRequestsException` and `UnauthorizedException` ([S]).
@@ -344,6 +344,7 @@ Every error API Gateway generates itself is a gateway response: status from the 
 | `UNSUPPORTED_MEDIA_TYPE` | 415 | `{"message": "Unsupported Media Type"}` (space after the colon), `BadRequestException` (APIGW1-09, recorded 2026-11-03) |
 | `INTEGRATION_TIMEOUT` | 504 | `{"message": "Endpoint request timed out"}`, `InternalServerErrorException` (APIGW1-10, recorded 2026-11-03) |
 | Lambda without invoke permission | 500 | `{"message": "Internal server error"}`, `InternalServerErrorException` (APIGW1-15, recorded 2026-11-03) |
+| Lambda refuses the invocation (throttled, for example) | 500 | `{"message": "Internal server error"}` documented, not recorded; `InternalServerErrorException` inferred (section 5.3; APIGW1-34) |
 | `REQUEST_TOO_LARGE` | 413 | `HTTP content length exceeded 10485760 bytes` ([D]); "Customizing the default gateway response for `413 REQUEST_TOO_LARGE` isn't currently supported" ([D] api-gateway-known-issues) |
 | Unknown stage, or no stage (`/`) | 403 | `{"message":"Forbidden"}`, `ForbiddenException` (APIGW1-07, recorded 2026-11-03) |
 
@@ -418,6 +419,11 @@ The documented merge rule covers an identical key-value pair in both maps: "If t
 - A function error (unhandled exception) answers 502 `{"message": "Internal server error"}` (the `invoke-api-empty-response` case is a `TypeError` in the function, L1714-L1718).
 - `integrationHttpMethod GET` on AWS_PROXY answers 500 with the same body (section 1 finding 10). That test had first put an `INTEGRATION_FAILURE` gateway response with no status code; its comment reads "when the user does not update the status code, it returns 500, unlike what the documentation and APIGW returns when calling `GetGatewayResponse`" (test_apigateway_lambda.py:L427-L437).
 - Integration timeout: 504 `{"message": "Endpoint request timed out"}`, `x-amzn-ErrorType: InternalServerErrorException` (APIGW1-10, recorded 2026-11-03). A function without invoke permission: 500 `{"message": "Internal server error"}`, `x-amzn-ErrorType: InternalServerErrorException` (APIGW1-15, recorded 2026-11-03); the execution-log text "Invalid permissions on Lambda function" was not captured.
+- An invocation Lambda refuses: 500 `{"message": "Internal server error"}` (pages read 2026-12-30).
+  - Documented: "If the Lambda API rejects the invocation request, API Gateway returns a 500 error code. If the Event Function runs but returns an error, or returns a response in the wrong format, API Gateway returns a 502. In both cases, the body of the response from API Gateway is `{"message": "Internal server error"}`" ([D] Lambda Developer Guide, [services-apigateway-errors](https://docs.aws.amazon.com/lambda/latest/dg/services-apigateway-errors.html)).
+  - For a throttled function, AWS's re:Post article shows the execution log "Lambda invocation failed with status: 429. ... Execution failed due to configuration error: Rate Exceeded. ... Method completed with status: 500" ([Troubleshoot API Gateway integration issues for Lambda functions](https://repost.aws/knowledge-center/api-gateway-lambda-integration-errors)). A blog's run on AWS in May 2025, a REST API on a function with reserved concurrency 1 and a second request during the first, got status 500, that body, and `500 36` in the access log: 36 bytes, the body with the space ([DevelopersIO](https://dev.classmethod.jp/articles/amazon-api-gateway-lambda-proxy-integration-throttling-error-response-verification/)).
+  - Inferred: `x-amzn-ErrorType: InternalServerErrorException`, from the missing permission of APIGW1-15, which has the same status and body; neither source shows headers. For refusals other than a throttle, such as a function that is not `Active`, the 500 rests on the guide's general sentence alone. Switch `apigateway.lambda.refused-invocation` (12.3); APIGW1-34 records both.
+  - An event over Lambda's 6 MB is not covered. No source says what a REST API answers, and an HTTP API was recorded answering 413 for it (APIGW2-10), which is not its answer to a refusal. understudy answers 502 (inferred; APIGW1-35).
 
 ### 5.4 How API Gateway invokes the function
 
@@ -771,13 +777,14 @@ Unbound (501) in the first slice: PutRestApi and ImportRestApi (the second slice
 
 ### 12.3 Fidelity switches
 
-Five switches, one per recording case or group of related cases, each struct-valued; every other unknown is a code comment plus a Partial coverage note naming its case (12.2). Each is a `fidelity.Switch` (`internal/fidelity/switch.go`), listed by the service's `Switches()`; `Ref` points at the first section of its grounds, `Record` at the cases. The last column names the switches an earlier draft of this section listed one per unknown (21 in all; the per-unit cap of five comes from the roadmap plan's "Process per unit", which settles the count conflict with this note).
+Six switches, one per recording case or group of related cases, each struct-valued; every other unknown is a code comment plus a Partial coverage note naming its case (12.2). Each is a `fidelity.Switch` (`internal/fidelity/switch.go`), listed by the service's `Switches()`; `Ref` points at the first section of its grounds, `Record` at the cases. The last column names the switches an earlier draft of this section listed one per unknown (21 in all; the per-unit cap of five comes from the roadmap plan's "Process per unit", which settles the count conflict with this note; `apigateway.lambda.refused-invocation` was added on 2026-12-30, after that unit).
 
 | Name | Value | Label | Grounds | Record | Replaces |
 |---|---|---|---|---|---|
 | `apigateway.restapi.api-status` | `apiStatus` is `AVAILABLE` at once after CreateRestApi and UpdateRestApi | aws-recorded (APIGW1-03, 2026-11-03) | 3.1, finding 2 | APIGW1-03 | (unchanged) |
 | `apigateway.invoke.routing` | an unknown stage, or none, answers `403` `{"message":"Forbidden"}` with `x-amzn-ErrorType: ForbiddenException`; an explicit method is served before `ANY` on the same resource; `GET` does not serve `HEAD` | inferred: APIGW1-07 and APIGW1-08 (2026-11-03) recorded each listed part; the answer to an unknown API id cannot be recorded (its host does not resolve) | 4.7, 4.4 | APIGW1-07, APIGW1-08 | `invoke.unknown-stage`, `invoke.method-precedence` |
 | `apigateway.lambda.permission` | on under every `iam.enforce` mode: an AWS_PROXY invoke without `credentials` runs only when the function's resource policy allows `apigateway.amazonaws.com` with the source ARN `<api-id>/<stage>/<METHOD>/<resource path template without its leading slash>` after `arn:aws:execute-api:<region>:<account>:` (3.10; the documented example ends `/HTTP_METHOD/resource`, 5.4), with `ANY` as written for an `ANY` method and an empty last segment for the root resource (both inferred); otherwise it answers `500` `{"message": "Internal server error"}` with `x-amzn-ErrorType: InternalServerErrorException` and the function does not run | inferred: APIGW1-15 (2026-11-03) recorded the denial; its permission granted `<api-id>/*`, so the source ARN form is unrecorded | 5.4, 3.10 | APIGW1-15 | `lambda.permission-check` |
+| `apigateway.lambda.refused-invocation` | an invocation Lambda refuses (a throttle, a function that is not `Active`, a Lambda service error) answers `500` `{"message": "Internal server error"}` with `x-amzn-ErrorType: InternalServerErrorException` | inferred: the status and body are documented, the error type is APIGW1-15's | 5.3 | APIGW1-34 | (new) |
 | `apigateway.mock.selection` | an unmatched request media type under `NEVER` or `WHEN_NO_TEMPLATES` answers `415` `{"message": "Unsupported Media Type"}` with `x-amzn-ErrorType: BadRequestException`, media types matched by essence, case-insensitively; the response template is the one whose media type is the whole `Accept` value, else `application/json`, else the first by media type, and is sent as `application/json`; a `selectionPattern` must match the whole status string, the pattern that sorts last tried first, the default response last | inferred: APIGW1-09, APIGW1-11 and APIGW1-12 (2026-11-03) recorded every part but the pattern order, which fits both "longer first" and "sorts last first". Differs from the first draft, which had the 415 body without the space, the first `Accept` entry, and ascending status | 6.2, 6.7 | APIGW1-09, APIGW1-11, APIGW1-12 | `passthrough.unsupported-media-type`, `response-template.selection`, `selection-pattern.match` |
 | `apigateway.proxy.unrecorded` | an integration timeout answers `504` `{"message": "Endpoint request timed out"}` with `x-amzn-ErrorType: InternalServerErrorException`; a request with no body gives the event `body: null` and `isBase64Encoded: false` | aws-recorded (APIGW1-10, APIGW1-16, 2026-11-03; the name predates the recordings) | 5.3, 5.1 | APIGW1-10, APIGW1-16 | `integration.timeout-response`, `proxy.empty-body` |
 
@@ -864,7 +871,7 @@ Authorizers, API keys and usage plans, caching, throttling, WAF, mutual TLS, VPC
 
 ## 13. Recording queue
 
-Every case below was recorded on 2026-11-03 (us-east-2; `testdata/parity/apigateway/APIGW1/notes.md` lists the session's changes to the script). The sections each case settles carry its results, cited as `(APIGW1-NN, recorded 2026-11-03)`; the fixtures are evidence only, since the parity replayer does not route `execute-api` requests. On 2026-12-28 four steps were added to APIGW1-16 for a question that run left open, a trace header the client sends; they are not recorded yet. Agents never run these. A maintainer runs them in the recording-kit shell ([recording-kit.md](../recording-kit.md) sections 1 and 2: `$P`, `$R`, `$A`, `$Q`, `$REC`, `rec`, `recurl`) with `jq`, `zip` and `curl` installed. Every case writes under `$REC/APIGW1/`. Costs: REST API requests and Lambda invocations in these cases number in the hundreds, so each case rounds to USD 0.00 (estimate; under USD 0.01 for the whole queue). Times include the 30 s waits after deployments (propagation) and before `delete-rest-api` (1 call per 30 s per account, section 2.6).
+Every case below was recorded on 2026-11-03 (us-east-2; `testdata/parity/apigateway/APIGW1/notes.md` lists the session's changes to the script). The sections each case settles carry its results, cited as `(APIGW1-NN, recorded 2026-11-03)`; the fixtures are evidence only, since the parity replayer does not route `execute-api` requests. On 2026-12-28 four steps were added to APIGW1-16 for a question that run left open, a trace header the client sends; they are not recorded yet. Neither are APIGW1-34 and APIGW1-35, added on 2026-12-30 (13.24, 13.25). Agents never run these. A maintainer runs them in the recording-kit shell ([recording-kit.md](../recording-kit.md) sections 1 and 2: `$P`, `$R`, `$A`, `$Q`, `$REC`, `rec`, `recurl`) with `jq`, `zip` and `curl` installed. Every case writes under `$REC/APIGW1/`. Costs: REST API requests and Lambda invocations in these cases number in the hundreds, so each case rounds to USD 0.00 (estimate; under USD 0.01 for the whole queue). Times include the 30 s waits after deployments (propagation) and before `delete-rest-api` (1 call per 30 s per account, section 2.6).
 
 ### 13.1 Shared setup and teardown
 
@@ -1411,3 +1418,48 @@ unset AK SK ST
 ```
 
 A success in steps 14 to 16 means the `/tags/...` resource alone authorizes the call; a denial naming `$TAGGED` means the tagged API needs its own permission. If step 02 is not denied, delete its API with the shared teardown's `delete-rest-api` (after the 30 s wait); if step 06 or 11 is not denied, note it, since it changed the shared API. Teardown: `aws iam delete-role --role-name "$P-apigw1-caller"`.
+
+### 13.24 APIGW1-34: Lambda refuses the invocation
+
+Not recorded yet (added 2026-12-30). Settles switch `apigateway.lambda.refused-invocation` (5.3): the headers of the answer to a throttled invocation, and the whole answer when the function is not `Active`. Run after 13.16, whose `/px` it uses.
+
+```sh
+aws lambda put-function-concurrency --function-name "$P-apigw1-echo" --reserved-concurrent-executions 0
+sleep 10
+inv 34-throttled "$U/s1/px"
+aws lambda delete-function-concurrency --function-name "$P-apigw1-echo"
+
+# a function in a VPC stays Pending while its network interface is made
+aws iam attach-role-policy --role-name "$P-role" --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+sleep 15
+SN=$(aws ec2 describe-subnets --filters Name=default-for-az,Values=true --query 'Subnets[0].SubnetId' --output text)
+VPC=$(aws ec2 describe-subnets --subnet-ids "$SN" --query 'Subnets[0].VpcId' --output text)
+SG=$(aws ec2 describe-security-groups --filters Name=vpc-id,Values="$VPC" Name=group-name,Values=default --query 'SecurityGroups[0].GroupId' --output text)
+PD=$(res pending)
+aws apigateway put-method --rest-api-id "$API" --resource-id "$PD" --http-method GET --authorization-type NONE >/dev/null
+aws apigateway put-integration --rest-api-id "$API" --resource-id "$PD" --http-method GET --type AWS_PROXY \
+  --integration-http-method POST --uri "${LURI/$P-apigw1-echo/$P-apigw1-pending}" >/dev/null
+deploy
+aws lambda create-function --function-name "$P-apigw1-pending" --runtime python3.13 --handler echo.handler \
+  --role "arn:aws:iam::$A:role/$P-role" --zip-file fileb://echo.zip --vpc-config "SubnetIds=$SN,SecurityGroupIds=$SG" >/dev/null
+aws lambda add-permission --function-name "$P-apigw1-pending" --statement-id apigw1 --action lambda:InvokeFunction \
+  --principal apigateway.amazonaws.com --source-arn "arn:aws:execute-api:$R:$A:$API/*" >/dev/null
+for n in $(seq 1 30); do   # until a step after State reads Active; the interface can take two minutes
+  aws lambda get-function-configuration --function-name "$P-apigw1-pending" --query State --output text >"34-state-$n.txt"
+  inv "34-not-active-$n" "$U/s1/pending"
+  sleep 5
+done
+```
+
+Expected: `34-throttled` is 500 `{"message": "Internal server error"}`; its `x-amzn-ErrorType` is the open point. A `34-not-active-<n>` counts only when `34-state-<n>.txt` reads `Pending`: a 500 then is either the refusal or a permission that has not propagated yet. A 200 in the first step after the state reads `Active` shows the permission was in place, so the last `Pending` step was the refusal. Cost USD 0.00, 5 minutes. Teardown: `aws lambda delete-function --function-name "$P-apigw1-pending"` and `aws iam detach-role-policy --role-name "$P-role" --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole`.
+
+### 13.25 APIGW1-35: an event over Lambda's 6 MB
+
+Not recorded yet (added 2026-12-30). Settles what a REST API answers when the body is under its own 10 MB limit and the event is over Lambda's 6 MB (5.3); understudy answers 502. Run after 13.16.
+
+```sh
+head -c 7000000 /dev/zero | tr '\0' x >big.txt
+inv 35-event-too-large -X POST -H 'Content-Type: text/plain' -H 'Expect:' --data-binary @big.txt "$U/s1/px"
+```
+
+Expected: the status (413, 500 or 502?), body and `x-amzn-ErrorType`. Cost USD 0.00, 1 minute. Teardown: none.

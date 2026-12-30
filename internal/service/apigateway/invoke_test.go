@@ -1,7 +1,11 @@
 package apigateway_test
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"regexp"
@@ -11,8 +15,10 @@ import (
 
 	"github.com/sustinbebustin/understudy/internal/api/apigatewayapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
+	"github.com/sustinbebustin/understudy/internal/awserr"
 	"github.com/sustinbebustin/understudy/internal/journal"
 	"github.com/sustinbebustin/understudy/internal/kernel"
+	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
 	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/service/apigateway"
 )
@@ -311,20 +317,122 @@ func TestResponseMapping(t *testing.T) {
 	})
 }
 
-// A function error, a Lambda error other than NotImplemented, answers the
-// proxy failure 502 (aws-recorded, apigateway-rest.md 5.3); Lambda's
-// NotImplemented (Docker unavailable) answers 501 naming Docker.
+// A function error answers the proxy failure 502 (aws-recorded,
+// apigateway-rest.md 5.3); Lambda's NotImplemented (Docker unavailable)
+// answers 501 naming Docker.
 func TestFunctionFailures(t *testing.T) {
 	run(t, func(h *harness) {
 		id, _ := h.proxyAPI()
 		h.fn.answerWith(&lambdaapi.InvokeOutput{StatusCode: 200, FunctionError: new("Unhandled"), Payload: []byte(`{"errorMessage":"boom"}`)}, nil)
 		wantAnswer(t, h.get(id, "/s/"), apigateway.ProxyFailure(), "a function error")
-		h.fn.answerWith(nil, lambdaapi.ErrServiceException("failed"))
-		wantAnswer(t, h.get(id, "/s/"), apigateway.ProxyFailure(), "a Lambda error")
 		h.fn.answerWith(nil, lambdaapi.ErrNotImplemented("running functions needs Docker, which is not available"))
 		want501(t, h.get(id, "/s/"), "Docker", "Docker unavailable")
 		h.wantJournaled501("Docker unavailable")
 	})
+}
+
+// An invocation Lambda refuses answers 500 {"message": "Internal server
+// error"}, never the 502 of a function that ran: "If the Lambda API rejects
+// the invocation request, API Gateway returns a 500 error code" (aws-doc
+// services-apigateway-errors, apigateway-rest.md 5.3). A throttled
+// invocation was also seen answering that status and 36-byte body on AWS;
+// for the other refusals the page's general sentence is all there is. The
+// x-amzn-ErrorType is inferred for all of them, from the missing
+// permission APIGW1-15 recorded.
+func TestRefusedInvocation(t *testing.T) {
+	const (
+		status    = 500
+		body      = `{"message": "Internal server error"}`
+		errorType = "InternalServerErrorException"
+	)
+	throttled := func(reason string) *awserr.Error {
+		e := lambdaapi.ErrTooManyRequestsException("Rate Exceeded.")
+		e.Fields = append(e.Fields, awserr.Field{Name: "Reason", Value: reason})
+		return e
+	}
+	for _, tc := range []struct {
+		name    string
+		refusal *awserr.Error
+	}{
+		// Documented: the 429 of the re:Post article's execution log, "Lambda
+		// invocation failed with status: 429 ... Method completed with
+		// status: 500".
+		{"reserved concurrency used up", throttled("ReservedFunctionConcurrentInvocationLimitExceeded")},
+		{"account concurrency or understudy's environment cap used up", throttled("ConcurrentInvocationLimitExceeded")},
+		// Inferred from the page's general sentence.
+		{"a function that is not Active", lambdaapi.ErrResourceConflictException("The operation cannot be performed at this time. The function is currently in the following state: Pending")},
+		{"a function deleted since the permission check", lambdaapi.ErrResourceNotFoundException("Function not found: arn:aws:lambda:us-east-1:000000000000:function:fn:$LATEST")},
+		{"understudy stopping, replacing Lambda's state, or unable to start an environment", lambdaapi.ErrServiceException("Lambda starts no invocation")},
+		{"a fault rule on lambda.Invoke", &awserr.Error{ID: lambdaapi.IdentityTooManyRequestsException(), Message: "injected", Origin: awserr.Injected{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log bytes.Buffer
+			run(t, func(h *harness) {
+				id, _ := h.proxyAPI()
+				h.fn.answerWith(nil, tc.refusal)
+				rec := h.get(id, "/s/")
+				if rec.Code != status || rec.Body.String() != body || rec.Header().Get("X-Amzn-Errortype") != errorType || rec.Header().Get("Content-Type") != "application/json" {
+					t.Errorf("GET /s/ = %d %v %q\nwant %d, x-amzn-ErrorType %s, application/json, %q", rec.Code, rec.Header(), rec.Body, status, errorType, body)
+				}
+				wantRequestIDs(t, rec, tc.name)
+				h.only()
+				if got := loggedStatus(t, log.String()); got != status {
+					t.Errorf("the request log line has status %d, want the %d sent", got, status)
+				}
+				if got, ok := h.invokeOutcome().(journal.Failed); !ok || got.Status != tc.refusal.ID.Status || got.Identity.Shape != string(tc.refusal.ID.Shape) {
+					t.Errorf("the journaled Invoke ended %#v, want Lambda's own %d %s", h.invokeOutcome(), tc.refusal.ID.Status, tc.refusal.ID.JSONType)
+				}
+			}, kerneltest.Log(slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))))
+		})
+	}
+}
+
+// A failure of the emulator while it invokes the function is no refusal of
+// Lambda's: the edge renders it as the InternalFailure every understudy bug
+// answers, so it cannot pass for AWS's answer to a refusal.
+func TestEmulatorFailureIsNoRefusedInvocation(t *testing.T) {
+	run(t, func(h *harness) {
+		id, _ := h.proxyAPI()
+		h.fn.answerWith(nil, awserr.Internalf(errors.New("a bug")))
+		rec := h.get(id, "/s/")
+		if et := rec.Header().Get("X-Amzn-Errortype"); rec.Code != http.StatusInternalServerError || et != "InternalFailure" {
+			t.Errorf("GET /s/ = %d, x-amzn-ErrorType %q, %s; want 500 InternalFailure", rec.Code, et, rec.Body)
+		}
+	})
+}
+
+// loggedStatus is the status of the last request line in the server's JSON
+// log.
+func loggedStatus(t *testing.T, log string) int {
+	t.Helper()
+	status := 0
+	for line := range strings.Lines(log) {
+		var entry struct {
+			Msg    string `json:"msg"`
+			Status int    `json:"status"`
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("log line %s: %v", line, err)
+		}
+		if entry.Msg == "request" {
+			status = entry.Status
+		}
+	}
+	return status
+}
+
+// invokeOutcome is how the last journaled lambda.Invoke ended, nil when
+// none is journaled.
+func (h *harness) invokeOutcome() journal.Outcome {
+	h.Helper()
+	var last journal.Outcome
+	events := h.Journal.Query(journal.Filter{Kind: journal.KindAPICall, Operation: lambdaapi.OpInvoke.Descriptor().ID, Limit: 1000}).Events
+	for i := range events {
+		if call, ok := events[i].Detail.(journal.APICall); ok {
+			last = call.Outcome
+		}
+	}
+	return last
 }
 
 // An AWS_PROXY integration with integration method GET answers the

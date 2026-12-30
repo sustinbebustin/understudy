@@ -79,7 +79,7 @@ func runMode(t *testing.T, mode apigateway.EnforceMode, fn func(h *harness), opt
 		e, err := edge.New(edge.Options{
 			Kernel: k.Kernel, Registry: k.Kernel.Registry(), Identity: k.Identity, Regions: aws.KnownRegions(),
 			Codecs: server.Codecs(), S3BaseDomains: []string{"localhost"}, Listener: ref.ListenerMain, Admin: admin,
-			ExecuteAPI: []edge.ExecuteAPIService{{Op: invokeRestAPI, Owner: svc}},
+			ExecuteAPI: []edge.ExecuteAPIService{{Op: invokeRestAPI, Owner: svc}}, Log: k.Kernel.Log(),
 		})
 		if err != nil {
 			k.Fatal(err)

@@ -12,7 +12,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/service/apigateway"
 )
 
-// The five switches (apigateway-rest.md 12.3), in Switches' order, each
+// The six switches (apigateway-rest.md 12.3), in Switches' order, each
 // with a Ref into apigateway-rest.md, the recording cases that
 // settle it and no parity scenario (the replayer does not route
 // execute-api requests); api-status and proxy.unrecorded are AWS's as
@@ -29,6 +29,7 @@ func TestSwitches(t *testing.T) {
 		{"apigateway.restapi.api-status", fmt.Sprint(apigateway.APIStatusSwitch().Value), evidence.AWSRecorded, []string{"APIGW1-03"}, []string{"apigateway.CreateRestApi", "apigateway.UpdateRestApi", "apigateway.GetRestApi", "apigateway.GetRestApis"}},
 		{"apigateway.invoke.routing", fmt.Sprint(apigateway.RoutingSwitch().Value), evidence.Inferred, []string{"APIGW1-07", "APIGW1-08"}, invoke},
 		{"apigateway.lambda.permission", fmt.Sprint(apigateway.PermissionSwitch().Value), evidence.Inferred, []string{"APIGW1-15"}, invoke},
+		{"apigateway.lambda.refused-invocation", fmt.Sprint(apigateway.RefusedInvocationSwitch().Value), evidence.Inferred, []string{"APIGW1-34"}, invoke},
 		{"apigateway.mock.selection", fmt.Sprint(apigateway.MockSelectionSwitch().Value), evidence.Inferred, []string{"APIGW1-09", "APIGW1-11", "APIGW1-12"}, invoke},
 		{"apigateway.proxy.unrecorded", fmt.Sprint(apigateway.ProxyUnrecordedSwitch().Value), evidence.AWSRecorded, []string{"APIGW1-10", "APIGW1-16"}, invoke},
 	}
@@ -67,8 +68,11 @@ func TestSwitches(t *testing.T) {
 // 415 UNSUPPORTED_MEDIA_TYPE and 504 INTEGRATION_TIMEOUT (aws-doc
 // supported-gateway-response-types, apigateway-rest.md 4.7).
 func TestSwitchValuesKeepTheDocumentedParts(t *testing.T) {
-	// APIGW1-15 and APIGW1-10, recorded 2026-11-03.
+	// APIGW1-15 and APIGW1-10, recorded 2026-11-03; a refused invocation's
+	// status and body are aws-doc services-apigateway-errors, its error type
+	// APIGW1-15's (inferred).
 	for name, c := range map[string]struct{ got, want apigateway.GatewayAnswer }{
+		"RefusedInvocation": {apigateway.RefusedInvocationSwitch().Value, apigateway.GatewayAnswer{Status: 500, Body: `{"message": "Internal server error"}`, ErrorType: "InternalServerErrorException"}},
 		"permission Denial": {apigateway.PermissionSwitch().Value.Denial, apigateway.GatewayAnswer{Status: 500, Body: `{"message": "Internal server error"}`, ErrorType: "InternalServerErrorException"}},
 		"Timeout":           {apigateway.ProxyUnrecordedSwitch().Value.Timeout, apigateway.GatewayAnswer{Status: 504, Body: `{"message": "Endpoint request timed out"}`, ErrorType: "InternalServerErrorException"}},
 	} {
