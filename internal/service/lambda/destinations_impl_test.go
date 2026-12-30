@@ -71,8 +71,8 @@ func TestQueuedEventKeepsItsTraceHeaderAcrossASnapshot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		q.Rearm(h.Clock.Now())
 		h.x.RearmPollers()
+		q.Rearm(h.Clock.Now())
 		h.advance(time.Minute)
 		if got := queueTarget(t, h.onlyDelivery(), failureQueue); got.TraceHeader != trace {
 			t.Errorf("TraceHeader after the load = %q, want %q", got.TraceHeader, trace)

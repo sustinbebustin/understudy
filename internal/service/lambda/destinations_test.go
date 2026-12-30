@@ -970,8 +970,8 @@ func TestQueuedEventKeepsItsRecordAcrossASnapshot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		q.Rearm(h.Clock.Now())
 		h.x.RearmPollers()
+		q.Rearm(h.Clock.Now())
 		h.advance(time.Minute)
 		r := recordOf(t, h.onlyDelivery())
 		calls := s.invoked()
