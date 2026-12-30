@@ -81,7 +81,7 @@
 //     (ADR 0013) points AWS_ENDPOINT_URL at the TLS listener, by default the
 //     URL the server's health names as tlsEndpoint, else the endpoint's host
 //     at port 4567 as serve --tls binds it, and --tls-endpoint overrides
-//     both. It dials only a loopback host, reads the certificates the
+//     both. It connects only to a loopback address, reads the certificates the
 //     listener presents, and accepts the authority at their end only when it
 //     is self-signed, constrained to DNS names at and under localhost, able
 //     to issue no further authorities, and the issuer of the listener's own

@@ -86,6 +86,11 @@ func TestEnvTLS(t *testing.T) {
 		!strings.Contains(named.stdout, hostNote) || strings.Contains(named.stdout, ipNote) {
 		t.Errorf("env --sdk go --tls-endpoint %s at main endpoint %s = %d, want the host-name S3 note:\n%s%s", byName, s.endpoint, named.code, named.stdout, named.stderr)
 	}
+	// Host names compare without case.
+	upper := "https://LOCALHOST:" + tlsURL.Port()
+	if r := runCLI(t.Context(), s.endpoint, nil, "env", "--tls-endpoint", upper, "--ca-file", ca); r.code != admin.ExitOK {
+		t.Errorf("env --tls-endpoint %s = %d, want 0:\n%s%s", upper, r.code, r.stdout, r.stderr)
+	}
 	plain := runCLI(t.Context(), s.endpoint, nil, "env", "--tls-endpoint", s.endpoint)
 	if plain.code != admin.ExitUsage {
 		t.Errorf("env --tls-endpoint http://... = %d, want 2", plain.code)

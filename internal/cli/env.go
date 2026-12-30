@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sustinbebustin/understudy/admin"
@@ -218,19 +219,22 @@ func (r *runner) defaultTLSEndpoint(ctx context.Context) (string, error) {
 // peerAuthority is the authority behind the certificate the TLS listener
 // at host:port presents, when understudyAuthority finds it to be of the
 // shape serve --tls issues. The chain is read without verification, since
-// trusting it is the point; nothing is sent. host must be this machine's
-// loopback: the certificate covers no other, and a listener there is one
-// the user or another process of this machine started.
+// trusting it is the point; nothing is sent. Only a loopback address is
+// connected to, whatever host resolves to (loopbackOnly): a listener there
+// is one the user or another process of this machine started.
 func peerAuthority(ctx context.Context, host, port string) (*x509.Certificate, error) {
 	addr := net.JoinHostPort(host, port)
-	if !isLoopbackHost(host) {
-		return nil, fmt.Errorf("the TLS listener's host %s is not this machine's loopback, and understudy's certificate covers only localhost, names under it, 127.0.0.1 and ::1; "+
-			"env wrote no CA file. Name one of those in --tls-endpoint", host)
-	}
 	quick, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	d := tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}} //nolint:gosec // understudyAuthority checks the chain
+	d := tls.Dialer{
+		NetDialer: &net.Dialer{Control: loopbackOnly},
+		Config:    &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}, //nolint:gosec // understudyAuthority checks the chain
+	}
 	conn, err := d.DialContext(quick, "tcp", addr)
+	if remote, ok := errors.AsType[*notLoopbackError](err); ok {
+		return nil, fmt.Errorf("the TLS listener's host %s is at %s, not on this machine's loopback, and understudy's certificate covers only localhost, names under it, 127.0.0.1 and ::1; "+
+			"env did not connect and wrote no CA file. Name one of those in --tls-endpoint", host, remote.addr)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("no TLS listener answers at %s; start understudy with 'understudy serve --tls', or pass the listener's URL with --tls-endpoint: %w",
 			addr, &admin.UnreachableError{Endpoint: "https://" + addr, Err: err})
@@ -263,7 +267,7 @@ func peerAuthority(ctx context.Context, host, port string) (*x509.Certificate, e
 // open, since clients on BoringSSL refuse one that names any (ADR 0013,
 // amendment 2026-12-30), so a listener of this machine that is not
 // understudy but copies its certificates could vouch for an address. That
-// is why only a loopback host is asked (peerAuthority).
+// is why only a loopback address is asked (peerAuthority).
 func understudyAuthority(chain []*x509.Certificate, host string) (*x509.Certificate, error) {
 	if len(chain) < 2 {
 		return nil, fmt.Errorf("presents %d certificate(s), not its own and the authority that issued it as understudy's does", len(chain))
@@ -300,13 +304,27 @@ func constrainedToLocalhost(authority *x509.Certificate) bool {
 		otherConstraints == 0
 }
 
-// isLoopbackHost reports whether host is localhost, a name under it or a
-// loopback address.
-func isLoopbackHost(host string) bool {
-	if addr, err := netip.ParseAddr(host); err == nil {
-		return addr.IsLoopback()
+// notLoopbackError is a connection refused before it was made, to an
+// address that is not this machine's loopback.
+type notLoopbackError struct{ addr netip.Addr }
+
+func (e *notLoopbackError) Error() string {
+	return e.addr.String() + " is not a loopback address"
+}
+
+// loopbackOnly is a net.Dialer Control that refuses to connect to an
+// address that is not loopback. The dialer passes it each address the host
+// resolved to, so a name under localhost that a resolver sends elsewhere is
+// refused as well.
+func loopbackOnly(_, address string, _ syscall.RawConn) error {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return fmt.Errorf("the address to connect to, %q, does not parse: %w", address, err)
 	}
-	return host == "localhost" || strings.HasSuffix(host, ".localhost")
+	if !ap.Addr().IsLoopback() {
+		return &notLoopbackError{addr: ap.Addr()}
+	}
+	return nil
 }
 
 // isIPLiteral reports whether endpoint is a URL whose host is an IP

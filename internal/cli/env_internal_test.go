@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -67,7 +66,7 @@ func TestUnderstudyAuthority(t *testing.T) {
 		return []*x509.Certificate{leaf, authority}
 	}
 	asIs := func(*certificates) {}
-	for _, host := range []string{"localhost", "127.0.0.1", "::1"} {
+	for _, host := range []string{"localhost", "LOCALHOST", "localhost.", "127.0.0.1", "::1"} {
 		presented := chain(t, asIs)
 		if got, err := understudyAuthority(presented, host); err != nil || !got.Equal(presented[1]) {
 			t.Errorf("understudy's own chain for %s = %v, %v, want its authority", host, got, err)
@@ -116,21 +115,27 @@ func TestUnderstudyAuthority(t *testing.T) {
 	}
 }
 
-// The authority's constraint leaves addresses open, so env asks only this
-// machine's loopback for one: it dials no other host.
-func TestPeerAuthorityAsksOnlyLoopback(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel() // A dial would fail with context.Canceled.
-	for host, loopback := range map[string]bool{
-		"localhost": true, "bucket.localhost": true, "127.0.0.1": true, "127.0.0.2": true, "::1": true,
-		"10.0.0.1": false, "0.0.0.0": false, "example.com": false, "localhost.example.com": false, "notlocalhost": false,
+// The authority's constraint leaves IP addresses open, so env connects only
+// to this machine's loopback for one. The address a host resolves to
+// decides, not its name: a resolver may send a name under localhost to
+// another machine.
+func TestLoopbackOnly(t *testing.T) {
+	for address, loopback := range map[string]bool{
+		"127.0.0.1:4567": true, "127.0.0.2:4567": true, "[::1]:4567": true,
+		"10.0.0.1:4567": false, "0.0.0.0:4567": false, "[2001:db8::1]:4567": false, "[fe80::1%eth0]:4567": false,
 	} {
-		_, err := peerAuthority(ctx, host, "4567")
-		if err == nil {
-			t.Fatalf("peerAuthority(%s) with a canceled context succeeded", host)
+		if err := loopbackOnly("tcp", address, nil); (err == nil) != loopback {
+			t.Errorf("loopbackOnly(%s) = %v, want it allowed: %t", address, err, loopback)
 		}
-		if refused := strings.Contains(err.Error(), "not this machine's loopback"); refused == loopback {
-			t.Errorf("peerAuthority(%s) = %v, want it refused before dialing: %t", host, err, !loopback)
+	}
+}
+
+// peerAuthority says why it did not connect to an address of another
+// machine, rather than that nothing listens there.
+func TestPeerAuthorityAsksOnlyLoopback(t *testing.T) {
+	for _, host := range []string{"10.0.0.1", "2001:db8::1"} {
+		if _, err := peerAuthority(t.Context(), host, "4567"); err == nil || !strings.Contains(err.Error(), "is at "+host+", not on this machine's loopback") {
+			t.Errorf("peerAuthority(%s) = %v, want a refusal to connect", host, err)
 		}
 	}
 }

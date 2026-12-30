@@ -21,7 +21,7 @@
 # SNS HTTP delivery (tests/sns-http.test.ts): understudy also serves TLS on
 # 127.0.0.1 on CONFORMANCE_PORT + 1 (45664) and delivers only to the test's
 # HTTPS receiver on CONFORMANCE_PORT + 2 (45665), whose key and certificate openssl makes in the work
-# directory; bun trusts understudy's certificate through NODE_EXTRA_CA_CERTS.
+# directory; bun trusts understudy's CA through NODE_EXTRA_CA_CERTS.
 #
 # bun's output is kept in the
 # work directory's test.log and its JUnit report in junit.xml; the run ends
@@ -143,10 +143,10 @@ if ! kill -0 "$pid" 2>/dev/null; then
 	exit 1
 fi
 conformance_require_ddb_enabled "$endpoint/_understudy/v1" "$log"
-# The TLS listener's certificate, which bun and sns-validator trust through
-# NODE_EXTRA_CA_CERTS.
+# The CA certificate behind the TLS listener's, which bun and sns-validator
+# trust through NODE_EXTRA_CA_CERTS.
 if ! "$bin" env --endpoint "$endpoint" --tls --tls-endpoint "$tls_endpoint" --ca-file "$work/understudy-ca.pem" >/dev/null; then
-	echo "run.sh: 'understudy env --tls' could not write the TLS listener's certificate; understudy's log:" >&2
+	echo "run.sh: 'understudy env --tls' could not write the CA certificate behind the TLS listener's; understudy's log:" >&2
 	cat -- "$log" >&2
 	exit 1
 fi
