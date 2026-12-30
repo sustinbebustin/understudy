@@ -45,7 +45,7 @@ aws sts get-caller-identity
 
 Accounts are fully isolated, so parallel test suites can each use their own. Credentials minted by IAM `CreateAccessKey` or STS `AssumeRole` act as the user or role they belong to.
 
-The region comes from the request's signature, as on AWS. Any AWS region name works; add others with `"regions": ["local-1"]` in [the configuration file](configuration.md).
+The region comes from the request's signature, as on AWS. Any AWS region name works; add others with `"regions": ["local-1"]` in [the configuration file](configuration.md). IAM and STS also take the pseudo-region `aws-global` and serve it in `us-east-1` ([SDKs](sdks.md#iam-and-sts-clients-built-with-aws-global)).
 
 ## See what is there
 

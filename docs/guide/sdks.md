@@ -136,6 +136,29 @@ aws sns subscribe --topic-arn arn:aws:sns:us-east-1:000000000000:orders --protoc
   --attributes '{"RawMessageDelivery":"true","FilterPolicy":"{\"kind\":[\"order\"]}"}'
 ```
 
+## IAM and STS clients built with `aws-global`
+
+AWS's Java samples build their IAM clients with the pseudo-region `aws-global`:
+
+```java
+IamClient iam = IamClient.builder().region(Region.AWS_GLOBAL).build();
+```
+
+On AWS such a client signs its requests for `us-east-1`. With `AWS_ENDPOINT_URL` set it signs for `aws-global` itself, which is no region. understudy accepts that from IAM and STS clients, of any SDK and the CLI, and serves the request in `us-east-1`:
+
+```sh
+aws iam create-user --user-name ada --region aws-global --query User.Arn --output text
+# arn:aws:iam::000000000000:user/ada
+aws sts get-caller-identity --region aws-global --query Arn --output text
+# arn:aws:iam::000000000000:root
+understudy journal --service iam
+# 45     2026-12-30T00:29:32.322326840Z  api-call       000000000000/us-east-1 iam.CreateUser ok
+```
+
+IAM is global, so a client of any other region sees the same user. Under `--sigv4 verify` the signature is checked against the scope the client sent. No other service accepts the name: `aws sqs list-queues --region aws-global` is refused like any unknown region, with a message naming the `regions` array of [the configuration file](../configuration.md#accounts-and-regions). S3 clients are not affected, since they sign `us-east-1` for `aws-global` at any endpoint.
+
+understudy accepts the scope for IAM and STS on its own judgement: what AWS answers a request that really carries it is not recorded, since no SDK sends one there ([differences](differences.md#signatures)).
+
 ## TLS
 
 Some SDK behavior only happens over HTTPS: the Go SDK, boto3 and the AWS CLI send streaming S3 uploads with `aws-chunked` checksum trailers there, and with a signed payload hash and checksum headers over plain HTTP. To test the HTTPS path, start a second listener with a self-signed certificate and point the clients at it:

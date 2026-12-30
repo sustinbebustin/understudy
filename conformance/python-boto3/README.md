@@ -70,6 +70,7 @@ One file per service, so a fix can own one service.
 | `tests/test_ses_localstack_refusals.py` | the SES operations understudy leaves unbound, each answering 501 `NotImplemented` |
 | `tests/test_sesv2.py`, `tests/test_sesv2_templates.py` | SES v2: identities and their tags, `GetAccount`, `SendEmail`, email templates and the deprecated v1 email-address operations |
 | `tests/test_sigv4.py` | signature verification under `--sigv4 verify`: a wrong secret or an unknown key is refused with each service's own error |
+| `tests/test_aws_global.py` | IAM and STS clients built with `region_name="aws-global"`, header-signed and presigned. The client construction works on AWS, where it signs `us-east-1`; that understudy serves the `aws-global` scope such a client signs here is its own leniency, since AWS's answer to that scope is unrecorded (`sigv4-checksums-endpoints.md` 1.4) |
 
 `tests/conftest.py` holds the clients and cleanup fixtures and the `dynamodb` marker; `tests/support.py` holds the admin API client (clock, settle, reset) and shared helpers. Tests that need time to pass move the emulator clock through the admin API rather than sleeping.
 
