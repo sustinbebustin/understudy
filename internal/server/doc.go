@@ -145,15 +145,16 @@
 //     the listeners accept, and removed at shutdown, so a stale file never
 //     names a dead endpoint. New refuses a ready file whose directory it
 //     cannot write with a *ReadyFileError, before anything listens.
-//   - Shutdown cancels every request's context first, so parked long polls
-//     end at once, gives requests in flight five seconds, stops the
-//     background work (the pool's watch, checkpoints, the sweep and the
-//     background DynamoDB Local start), removes the Lambda environments
-//     (the pool drains them; function runtimes ignore SIGTERM) and DynamoDB
-//     Local, which refuses any later start, stops the kernel, then saves
-//     the state. With persistence, the startup sweep runs before the
-//     background DynamoDB Local start, so a crashed run's container never
-//     shares <dir>/dynamodb with the new one.
+//   - Shutdown marks the kernel as stopping first, so no function failure
+//     it causes is saved as a Step Functions task's own, cancels every
+//     request's context, so parked long polls end at once, gives requests
+//     in flight five seconds, stops the background work (the pool's watch,
+//     checkpoints, the sweep and the background DynamoDB Local start),
+//     removes the Lambda environments (the pool drains them; function
+//     runtimes ignore SIGTERM) and DynamoDB Local, which refuses any later
+//     start, stops the kernel, then saves the state. With persistence, the
+//     startup sweep runs before the background DynamoDB Local start, so a
+//     crashed run's container never shares <dir>/dynamodb with the new one.
 //   - The banner is a text block on the log output with text logs and one
 //     record with JSON logs, so a log pipeline never sees an unparsable
 //     line. It reads the components as health does: it lists every
