@@ -288,7 +288,7 @@ func (s *Server) listen(ctx context.Context) (main, secure net.Listener, err err
 	if !ok {
 		return main, nil, nil
 	}
-	cert, err := listenerCertificate(ctx, s.wired.data, s.wired.kernel.Clock().Wall(), s.log)
+	id, err := listenerIdentity(ctx, s.wired.data, s.wired.kernel.Clock().Wall(), s.log)
 	if err != nil {
 		return nil, nil, errors.Join(err, main.Close())
 	}
@@ -296,7 +296,7 @@ func (s *Server) listen(ctx context.Context) (main, secure net.Listener, err err
 	if err != nil {
 		return nil, nil, errors.Join(&BindError{Addr: t.Listen, TLS: true, Err: err}, main.Close())
 	}
-	return main, tls.NewListener(raw, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}), nil
+	return main, tls.NewListener(raw, &tls.Config{Certificates: id.certificates(), MinVersion: tls.VersionTLS12}), nil
 }
 
 // start runs the kernel, the listeners and the background work. When it

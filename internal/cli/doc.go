@@ -81,13 +81,15 @@
 //     (ADR 0013) points AWS_ENDPOINT_URL at the TLS listener, by default the
 //     URL the server's health names as tlsEndpoint, else the endpoint's host
 //     at port 4567 as serve --tls binds it, and --tls-endpoint overrides
-//     both; it reads the
-//     certificate the listener presents, accepts it only when it is
-//     self-signed, valid for that host and name-constrained to localhost and
-//     loopback addresses, writes it as PEM (--ca-file, default
-//     understudy/ca-<port>.pem in the user cache directory, not the shared
-//     temporary one) and prints AWS_CA_BUNDLE, plus NODE_EXTRA_CA_CERTS for
-//     JS, whose SDK does not read AWS_CA_BUNDLE.//   - doctor and cleanup read the machine settings with config.LoadHost, so
+//     both. It dials only a loopback host, reads the certificates the
+//     listener presents, and accepts the authority at their end only when it
+//     is self-signed, constrained to DNS names at and under localhost, able
+//     to issue no further authorities, and the issuer of the listener's own
+//     certificate for that host. It writes the authority as PEM (--ca-file,
+//     default understudy/ca-<port>.pem in the user cache directory, not the
+//     shared temporary one) and prints AWS_CA_BUNDLE, plus
+//     NODE_EXTRA_CA_CERTS for JS, whose SDK does not read AWS_CA_BUNDLE.
+//   - doctor and cleanup read the machine settings with config.LoadHost, so
 //     UNDERSTUDY_ADMIN_TOKEN, the CLI's own credential, does not fail them.
 //   - doctor checks the server, the configuration and its warnings, Docker
 //     (socket and permissions, through internal/docker), the topology

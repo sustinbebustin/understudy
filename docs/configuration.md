@@ -133,7 +133,7 @@ This is what `understudy serve --help` prints under Flags.
       serve the AWS API to every peer that reaches a listener guarded by the admin token; the token guards only /_understudy/, and every client may sign with the public dummy pair test/test, which verifies even under --sigv4 verify, so such a peer can read every secret and object and run any image as a Lambda function. Required with the token beyond loopback
       variable UNDERSTUDY_ALLOW_UNAUTHENTICATED_AWS_API, file key "allowUnauthenticatedAwsApi"
   --tls
-      also serve HTTPS with a self-signed certificate for localhost, *.localhost and 127.0.0.1
+      also serve HTTPS with a certificate from a local CA for localhost, *.localhost, 127.0.0.1 and ::1
       variable UNDERSTUDY_TLS, file key "tls"
   --tls-listen ADDR
       address of the TLS listener; implies --tls (default the listen address at port 4567, or port 0 when listening on port 0)

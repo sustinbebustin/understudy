@@ -1,8 +1,8 @@
 package server
 
 import (
-	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -21,18 +21,19 @@ import (
 	"time"
 )
 
-// certValidity is how long the self-signed certificate is valid. Without
-// persistence a new one is generated at every start; under --persist the
-// stored one is reused until it is within certRenewBefore of expiring.
+// certValidity is how long the TLS listener's certificates are valid.
+// Without persistence new ones are generated at every start; under
+// --persist the stored ones are reused until they are within
+// certRenewBefore of expiring.
 const certValidity = 365 * 24 * time.Hour
 
-// certRenewBefore is how long before its expiry a stored certificate is
-// replaced at start, so a serve started just before it expires does not
+// certRenewBefore is how long before their expiry stored certificates are
+// replaced at start, so a serve started just before they expire does not
 // stop being trusted while it runs.
 const certRenewBefore = 24 * time.Hour
 
 // Files under the data directory holding the TLS listener's key and
-// certificate in PEM.
+// certificates in PEM.
 const (
 	tlsKeyFile  = "tls.key"
 	tlsCertFile = "tls.crt"
@@ -42,84 +43,124 @@ const (
 // at the first start under --persist.
 var errNoStoredCertificate = errors.New("no TLS certificate is stored")
 
-// listenerCertificate returns the TLS listener's certificate. Without a
-// data directory (d nil) it is a new one, and nothing is written. With
-// one, the stored pair is reused when it still fits this build and now
-// (storedCertificate); otherwise a new pair is generated and stored, and
-// the replacement of a stored pair is logged at Warn with its reason. A
-// failure to store the new pair is logged and the new certificate still
-// served. now is wall time.
-func listenerCertificate(ctx context.Context, d *dataDir, now time.Time, log *slog.Logger) (tls.Certificate, error) {
-	if d == nil {
-		return selfSigned(now)
+// tlsIdentity is what the TLS listener proves itself with: an authority a
+// client trusts, and two certificates it issued for one key. issueTLS
+// drops the authority's own key, so nothing signs as it again.
+type tlsIdentity struct {
+	// key is the key of host and names, never the authority's.
+	key crypto.PrivateKey
+	// host is for localhost, 127.0.0.1 and ::1, names for *.localhost.
+	host, names *x509.Certificate
+	authority   *x509.Certificate
+}
+
+// certificates are the identity's in the order tls.Config wants them:
+// crypto/tls presents the first one that covers the name a client asks
+// for, and the first of all to a client that asks for none, as one that
+// dials an address does.
+func (id tlsIdentity) certificates() []tls.Certificate {
+	chain := func(leaf *x509.Certificate) tls.Certificate {
+		return tls.Certificate{Certificate: [][]byte{leaf.Raw, id.authority.Raw}, PrivateKey: id.key, Leaf: leaf}
 	}
-	stored, err := d.storedCertificate(now)
+	return []tls.Certificate{chain(id.host), chain(id.names)}
+}
+
+// listenerIdentity returns the TLS listener's identity. Without a data
+// directory (d nil) it is a new one, and nothing is written. With one, the
+// stored identity is reused when it still fits this build and now
+// (storedIdentity); otherwise a new one is generated and stored, and the
+// replacement of a stored one is logged at Warn with its reason. A failure
+// to store the new one is logged and it is still served. now is wall time.
+func listenerIdentity(ctx context.Context, d *dataDir, now time.Time, log *slog.Logger) (tlsIdentity, error) {
+	if d == nil {
+		return issueTLS(now)
+	}
+	stored, err := d.storedIdentity(now)
 	if err == nil {
 		return stored, nil
 	}
-	cert, gerr := selfSigned(now)
-	if gerr != nil {
-		return tls.Certificate{}, gerr
+	id, ierr := issueTLS(now)
+	if ierr != nil {
+		return tlsIdentity{}, ierr
 	}
 	if !errors.Is(err, errNoStoredCertificate) {
 		log.LogAttrs(ctx, slog.LevelWarn, "replaced the stored TLS certificate with a new one; a CA bundle written before this start is stale, so run understudy env --tls again",
 			slog.String("reason", err.Error()), slog.String("dir", d.path))
 	}
-	if err := d.storeCertificate(cert); err != nil {
+	if err := d.storeIdentity(id); err != nil {
 		log.LogAttrs(ctx, slog.LevelWarn, "serving with a new TLS certificate that could not be stored, so the next start makes another; a CA bundle written before this start is stale, so run understudy env --tls again",
 			slog.String("error", err.Error()), slog.String("dir", d.path))
 	}
-	return cert, nil
+	return id, nil
 }
 
-// storedCertificate reads the key and certificate stored under d. It is
+// storedIdentity reads the key and certificates stored under d. It is
 // errNoStoredCertificate when neither file exists, and otherwise an error
-// naming why the pair is not reused: a file is unreadable, they do not
-// hold a certificate and its key, the certificate is not what this build
-// issues (fitsThisBuild), or it is not valid from now until
+// naming why they are not reused: a file is unreadable, they do not hold
+// certificates and their key, the certificates are not what this build
+// issues (fitsThisBuild), or one is not valid from now until
 // certRenewBefore later.
-func (d *dataDir) storedCertificate(now time.Time) (tls.Certificate, error) {
+func (d *dataDir) storedIdentity(now time.Time) (tlsIdentity, error) {
 	certPEM, cerr := d.root.ReadFile(tlsCertFile)
 	keyPEM, kerr := d.root.ReadFile(tlsKeyFile)
 	switch {
 	case errors.Is(cerr, fs.ErrNotExist) && errors.Is(kerr, fs.ErrNotExist):
-		return tls.Certificate{}, errNoStoredCertificate
+		return tlsIdentity{}, errNoStoredCertificate
 	case cerr != nil:
-		return tls.Certificate{}, fmt.Errorf("reading %s: %w", tlsCertFile, cerr)
+		return tlsIdentity{}, fmt.Errorf("reading %s: %w", tlsCertFile, cerr)
 	case kerr != nil:
-		return tls.Certificate{}, fmt.Errorf("reading %s: %w", tlsKeyFile, kerr)
+		return tlsIdentity{}, fmt.Errorf("reading %s: %w", tlsKeyFile, kerr)
 	}
-	cert, err := tls.X509KeyPair(certPEM, keyPEM)
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
-		return tls.Certificate{}, fmt.Errorf("%s and %s are not a certificate and its key: %w", tlsCertFile, tlsKeyFile, err)
+		return tlsIdentity{}, fmt.Errorf("%s and %s are not a certificate and its key: %w", tlsCertFile, tlsKeyFile, err)
 	}
-	if err := fitsThisBuild(cert.Leaf); err != nil {
-		return tls.Certificate{}, fmt.Errorf("%s is not the certificate this build issues: %w", tlsCertFile, err)
+	// Earlier builds stored one certificate that was both the authority and
+	// the listener's own.
+	const issued = 3
+	if n := len(pair.Certificate); n != issued {
+		return tlsIdentity{}, fmt.Errorf("%s is not what this build issues: it holds %d certificate(s), not %d", tlsCertFile, n, issued)
 	}
-	switch leaf := cert.Leaf; {
-	case now.Before(leaf.NotBefore):
-		return tls.Certificate{}, fmt.Errorf("%s is not valid until %s", tlsCertFile, leaf.NotBefore.UTC().Format(time.RFC3339))
-	case !now.Before(leaf.NotAfter):
-		return tls.Certificate{}, fmt.Errorf("%s expired at %s", tlsCertFile, leaf.NotAfter.UTC().Format(time.RFC3339))
-	case leaf.NotAfter.Sub(now) < certRenewBefore:
-		return tls.Certificate{}, fmt.Errorf("%s expires at %s, within %s", tlsCertFile, leaf.NotAfter.UTC().Format(time.RFC3339), certRenewBefore)
+	certs := make([]*x509.Certificate, issued)
+	for i, der := range pair.Certificate {
+		if certs[i], err = x509.ParseCertificate(der); err != nil {
+			return tlsIdentity{}, fmt.Errorf("certificate %d of %s does not parse: %w", i+1, tlsCertFile, err)
+		}
 	}
-	return cert, nil
+	id := tlsIdentity{key: pair.PrivateKey, host: certs[0], names: certs[1], authority: certs[2]}
+	if err := id.fitsThisBuild(); err != nil {
+		return tlsIdentity{}, fmt.Errorf("%s is not what this build issues: %w", tlsCertFile, err)
+	}
+	for _, c := range certs {
+		switch {
+		case now.Before(c.NotBefore):
+			return tlsIdentity{}, fmt.Errorf("%s is not valid until %s", tlsCertFile, c.NotBefore.UTC().Format(time.RFC3339))
+		case !now.Before(c.NotAfter):
+			return tlsIdentity{}, fmt.Errorf("%s expired at %s", tlsCertFile, c.NotAfter.UTC().Format(time.RFC3339))
+		case c.NotAfter.Sub(now) < certRenewBefore:
+			return tlsIdentity{}, fmt.Errorf("%s expires at %s, within %s", tlsCertFile, c.NotAfter.UTC().Format(time.RFC3339), certRenewBefore)
+		}
+	}
+	return id, nil
 }
 
-// storeCertificate writes cert's key (mode 0600) and certificate under d,
-// each through a temporary file renamed into place. A crash between the
-// two renames leaves a key and certificate that do not match, which the
-// next start replaces.
-func (d *dataDir) storeCertificate(cert tls.Certificate) error {
-	key, err := x509.MarshalPKCS8PrivateKey(cert.PrivateKey)
+// storeIdentity writes id's key (mode 0600) and its certificates, host,
+// names, then authority, under d, each file through a temporary one renamed
+// into place. A crash between the two renames leaves a key and certificates
+// that do not match, which the next start replaces.
+func (d *dataDir) storeIdentity(id tlsIdentity) error {
+	key, err := x509.MarshalPKCS8PrivateKey(id.key)
 	if err != nil {
 		return fmt.Errorf("server: encoding the TLS key: %w", err)
 	}
 	if err := writeFileAtomic(d.root, tlsKeyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), 0o600); err != nil {
 		return err
 	}
-	if err := writeFileAtomic(d.root, tlsCertFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}), 0o644); err != nil {
+	var certs []byte
+	for _, c := range []*x509.Certificate{id.host, id.names, id.authority} {
+		certs = append(certs, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
+	}
+	if err := writeFileAtomic(d.root, tlsCertFile, certs, 0o644); err != nil {
 		return err
 	}
 	if err := syncDir(d.root); err != nil {
@@ -150,67 +191,145 @@ func writeFileAtomic(root *os.Root, name string, data []byte, perm os.FileMode) 
 	return nil
 }
 
-// certTemplate is the certificate this build issues, valid from an hour
-// before now until certValidity after it. selfSigned signs it and
-// fitsThisBuild compares a stored certificate with it.
-func certTemplate(now time.Time, serial *big.Int) *x509.Certificate {
-	return &x509.Certificate{
-		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "understudy local endpoint", Organization: []string{"understudy"}},
-		DNSNames:              []string{"localhost", "*.localhost"},
-		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1)},
-		NotBefore:             now.Add(-time.Hour),
-		NotAfter:              now.Add(certValidity),
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+// tlsTemplates are the certificates this build issues, unsigned and
+// without serial numbers, valid from an hour before now, so a client clock
+// slightly behind still accepts them, until certValidity after it.
+// issueTLS signs them and fitsThisBuild compares stored ones with them.
+//
+// The shape is the one every client family measured accepts (ADR 0013,
+// amendment 2026-12-30):
+//
+//   - The listener's own certificate is not a CA certificate: rustls
+//     refuses a CA as an end entity, whatever is trusted.
+//   - *.localhost, which some clients need for virtual-hosted S3
+//     (<bucket>.localhost), is a certificate of its own: under a DNS name
+//     constraint rustls refuses every name of a certificate that holds a
+//     wildcard with one label after it.
+//   - The constraints name no IP ranges: BoringSSL (bun) refuses every
+//     certificate that holds an IP address under an authority that has any.
+func tlsTemplates(now time.Time) (host, names, authority *x509.Certificate) {
+	from, until := now.Add(-time.Hour), now.Add(certValidity)
+	leaf := func(dns []string, ips []net.IP) *x509.Certificate {
+		return &x509.Certificate{
+			Subject:               pkix.Name{CommonName: "understudy local endpoint", Organization: []string{"understudy"}},
+			DNSNames:              dns,
+			IPAddresses:           ips,
+			NotBefore:             from,
+			NotAfter:              until,
+			KeyUsage:              x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			BasicConstraintsValid: true,
+		}
+	}
+	authority = &x509.Certificate{
+		Subject:               pkix.Name{CommonName: "understudy local CA", Organization: []string{"understudy"}},
+		NotBefore:             from,
+		NotAfter:              until,
+		KeyUsage:              x509.KeyUsageCertSign,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
+		MaxPathLenZero:        true,
 		// "localhost" permits localhost and every name under it.
 		PermittedDNSDomains:         []string{"localhost"},
-		PermittedIPRanges:           loopbackRanges(),
 		PermittedDNSDomainsCritical: true,
 	}
+	return leaf([]string{"localhost"}, []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback}), leaf([]string{"*.localhost"}, nil), authority
 }
 
-// selfSigned generates the TLS listener's certificate: an ECDSA P-256 key
-// and a self-signed certificate for localhost, *.localhost and 127.0.0.1
-// (ADR 0013), valid from an hour before now, so a client clock slightly
-// behind still accepts it. It is its own CA, so a client trusts it by
-// adding it as a root (AWS_CA_BUNDLE). Critical name constraints limit what
-// it can vouch for to localhost, names under it and loopback addresses, so
-// installing it as a root never lets its key sign for any other name. now
-// is wall time.
-func selfSigned(now time.Time) (tls.Certificate, error) {
+// issueTLS generates the TLS listener's identity: an authority, which a
+// client trusts by adding it as a root (AWS_CA_BUNDLE), and the
+// certificates it signs for the listener. Every key is ECDSA P-256. now is
+// wall time.
+//
+// A user installs the authority as a root, so what it can vouch for
+// matters. Its key exists only while this function runs: it is not
+// returned, stored or logged, so nobody can sign with it afterwards. The
+// key understudy keeps, in memory and under --persist on disk, belongs to
+// certificates that are not CAs, and every client measured refuses what it
+// signs. That is why the listener does not present one self-signed
+// certificate with cA false for clients to trust directly: rustls makes a
+// trust anchor of any certificate without looking at cA, so that
+// certificate's key could sign for every site. The authority's critical
+// name constraint, no DNS name outside localhost, is the part of this a
+// client can see, and understudy env checks it.
+func issueTLS(now time.Time) (tlsIdentity, error) {
+	authorityKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tlsIdentity{}, fmt.Errorf("server: generating the TLS authority's key: %w", err)
+	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return tls.Certificate{}, fmt.Errorf("server: generating the TLS key: %w", err)
+		return tlsIdentity{}, fmt.Errorf("server: generating the TLS key: %w", err)
 	}
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
-	if err != nil {
-		return tls.Certificate{}, fmt.Errorf("server: drawing the certificate serial number: %w", err)
+	host, names, authority := tlsTemplates(now)
+	id := tlsIdentity{key: key}
+	if id.authority, err = signCertificate(authority, authority, &authorityKey.PublicKey, authorityKey); err != nil {
+		return tlsIdentity{}, err
 	}
-	template := certTemplate(now, serial)
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	if err != nil {
-		return tls.Certificate{}, fmt.Errorf("server: creating the self-signed certificate: %w", err)
+	if id.host, err = signCertificate(host, id.authority, &key.PublicKey, authorityKey); err != nil {
+		return tlsIdentity{}, err
 	}
-	leaf, err := x509.ParseCertificate(der)
-	if err != nil {
-		return tls.Certificate{}, fmt.Errorf("server: reading back the self-signed certificate: %w", err)
+	if id.names, err = signCertificate(names, id.authority, &key.PublicKey, authorityKey); err != nil {
+		return tlsIdentity{}, err
 	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, nil
+	return id, nil
 }
 
-// fitsThisBuild reports how c differs from what certTemplate issues, in
-// key, names, usages and name constraints, so a stored certificate from a
-// build that issued other ones is replaced (nil when it fits).
-func fitsThisBuild(c *x509.Certificate) error {
-	want := certTemplate(time.Time{}, nil)
+// signCertificate issues template for the public key pub, with a random
+// serial number, signed by parent's key.
+func signCertificate(template, parent *x509.Certificate, pub *ecdsa.PublicKey, parentKey *ecdsa.PrivateKey) (*x509.Certificate, error) {
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
+	if err != nil {
+		return nil, fmt.Errorf("server: drawing a certificate serial number: %w", err)
+	}
+	template.SerialNumber = serial
+	der, err := x509.CreateCertificate(rand.Reader, template, parent, pub, parentKey)
+	if err != nil {
+		return nil, fmt.Errorf("server: creating the certificate of %s: %w", template.Subject, err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, fmt.Errorf("server: reading back the certificate of %s: %w", template.Subject, err)
+	}
+	return cert, nil
+}
+
+// fitsThisBuild reports how id differs from what issueTLS issues, so
+// stored certificates from a build that issued other ones are replaced
+// (nil when it fits). That id.key is host's is the caller's to check.
+func (id tlsIdentity) fitsThisBuild() error {
+	host, names, authority := tlsTemplates(time.Time{})
+	for _, c := range []struct {
+		what      string
+		got, want *x509.Certificate
+	}{
+		{"the localhost certificate", id.host, host},
+		{"the *.localhost certificate", id.names, names},
+		{"the authority", id.authority, authority},
+	} {
+		if err := fitsTemplate(c.got, c.want); err != nil {
+			return fmt.Errorf("%s: %w", c.what, err)
+		}
+		if err := c.got.CheckSignatureFrom(id.authority); err != nil {
+			return fmt.Errorf("%s is not signed by the authority stored with it: %w", c.what, err)
+		}
+	}
+	if key, ok := id.host.PublicKey.(*ecdsa.PublicKey); !ok || !key.Equal(id.names.PublicKey) {
+		return errors.New("the localhost and *.localhost certificates have different keys")
+	}
+	return nil
+}
+
+// fitsTemplate reports how c differs from want in key, names, usages and
+// constraints (nil when it does not).
+func fitsTemplate(c, want *x509.Certificate) error {
 	if key, ok := c.PublicKey.(*ecdsa.PublicKey); !ok || key.Curve != elliptic.P256() {
 		return fmt.Errorf("its key is %s, not ECDSA P-256", c.PublicKeyAlgorithm)
 	}
 	ipEqual := func(a, b net.IP) bool { return a.Equal(b) }
-	rangeEqual := func(a, b *net.IPNet) bool { return a.IP.Equal(b.IP) && bytes.Equal(a.Mask, b.Mask) }
+	otherNames := len(c.EmailAddresses) + len(c.URIs)
+	otherConstraints := len(c.ExcludedDNSDomains) + len(c.PermittedIPRanges) + len(c.ExcludedIPRanges) +
+		len(c.PermittedEmailAddresses) + len(c.ExcludedEmailAddresses) + len(c.PermittedURIDomains) + len(c.ExcludedURIDomains)
 	for _, check := range []struct {
 		what      string
 		fits      bool
@@ -219,31 +338,18 @@ func fitsThisBuild(c *x509.Certificate) error {
 		{"subject", c.Subject.String() == want.Subject.String(), c.Subject, want.Subject},
 		{"DNS names", slices.Equal(c.DNSNames, want.DNSNames), c.DNSNames, want.DNSNames},
 		{"IP addresses", slices.EqualFunc(c.IPAddresses, want.IPAddresses, ipEqual), c.IPAddresses, want.IPAddresses},
-		{"email addresses and URIs", len(c.EmailAddresses) == 0 && len(c.URIs) == 0, len(c.EmailAddresses) + len(c.URIs), 0},
-		{"CA flag", c.BasicConstraintsValid && c.IsCA, c.IsCA, want.IsCA},
+		{"count of email addresses and URIs", otherNames == 0, otherNames, 0},
+		{"CA flag", c.BasicConstraintsValid && c.IsCA == want.IsCA, c.IsCA, want.IsCA},
+		{"zero path length", c.MaxPathLenZero == want.MaxPathLenZero && c.MaxPathLen <= 0, c.MaxPathLenZero, want.MaxPathLenZero},
 		{"key usage", c.KeyUsage == want.KeyUsage, c.KeyUsage, want.KeyUsage},
 		{"extended key usage", slices.Equal(c.ExtKeyUsage, want.ExtKeyUsage) && len(c.UnknownExtKeyUsage) == 0, c.ExtKeyUsage, want.ExtKeyUsage},
 		{"permitted DNS domains", slices.Equal(c.PermittedDNSDomains, want.PermittedDNSDomains), c.PermittedDNSDomains, want.PermittedDNSDomains},
-		{"permitted IP ranges", slices.EqualFunc(c.PermittedIPRanges, want.PermittedIPRanges, rangeEqual), c.PermittedIPRanges, want.PermittedIPRanges},
 		{"critical name constraints", c.PermittedDNSDomainsCritical == want.PermittedDNSDomainsCritical, c.PermittedDNSDomainsCritical, want.PermittedDNSDomainsCritical},
-		{
-			"other name constraints",
-			len(c.ExcludedDNSDomains)+len(c.ExcludedIPRanges)+len(c.PermittedEmailAddresses)+len(c.ExcludedEmailAddresses)+len(c.PermittedURIDomains)+len(c.ExcludedURIDomains) == 0,
-			"some", "none",
-		},
+		{"count of other name constraints", otherConstraints == 0, otherConstraints, 0},
 	} {
 		if !check.fits {
-			return fmt.Errorf("its %s are %v, not %v", check.what, check.got, check.want)
+			return fmt.Errorf("its %s: %v, not %v", check.what, check.got, check.want)
 		}
 	}
 	return nil
-}
-
-// loopbackRanges are the addresses the certificate may vouch for:
-// 127.0.0.0/8 and ::1.
-func loopbackRanges() []*net.IPNet {
-	return []*net.IPNet{
-		{IP: net.IPv4(127, 0, 0, 0).To4(), Mask: net.CIDRMask(8, 32)},
-		{IP: net.IPv6loopback, Mask: net.CIDRMask(128, 128)},
-	}
 }
