@@ -55,7 +55,7 @@ func (s *Service) publishVersion(ctx context.Context, c *kernel.Call, in *lambda
 		} else {
 			tx.Unchanged()
 		}
-		return renderConfig(ref.scope, &f, &v, ref.arn()+":"+v.Number, false), nil
+		return s.renderConfig(ref.scope, &f, &v, ref.arn()+":"+v.Number, false), nil
 	})
 	if err != nil {
 		return nil, err
@@ -177,7 +177,7 @@ func (s *Service) listVersionsByFunction(_ context.Context, c *kernel.Call, in *
 		if err != nil {
 			return nil, err
 		}
-		return versionRows(ref.scope, &f, "", false), nil
+		return s.versionRows(ref.scope, &f, "", false), nil
 	})
 	if err != nil {
 		return nil, err

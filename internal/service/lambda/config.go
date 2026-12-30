@@ -255,6 +255,26 @@ func (c *Config) clone() Config {
 	return out
 }
 
+// vpcOfSubnets is the VPC that holds every one of subnets in scope, nil
+// when EC2 does not know one of them or no single VPC holds them. AWS
+// refuses such a VpcConfig; understudy accepts it, since a function's
+// subnets need not be declared to run it here (ec2.md 7).
+func (s *Service) vpcOfSubnets(scope aws.Scope, subnets []string) *string {
+	if s.opts.Subnets == nil || len(subnets) == 0 {
+		return nil
+	}
+	first, ok := s.opts.Subnets.SubnetVPC(scope, subnets[0])
+	if !ok {
+		return nil
+	}
+	for _, id := range subnets[1:] {
+		if vpc, ok := s.opts.Subnets.SubnetVPC(scope, id); !ok || vpc != first {
+			return nil
+		}
+	}
+	return &first
+}
+
 // listing selects the members a FunctionConfiguration carries: a listing
 // row (ListFunctions, ListVersionsByFunction) omits the state members and
 // RuntimeVersionConfig (lambda-api.md 5.1).
@@ -263,7 +283,7 @@ type listing bool
 // renderConfig renders version v of f as AWS reports it, under arn: the
 // unqualified ARN for $LATEST addressed without a qualifier, else the ARN
 // as qualified (lambda-api.md 3).
-func renderConfig(scope aws.Scope, f *Function, v *Version, arn string, rows listing) lambdaapi.FunctionConfiguration {
+func (s *Service) renderConfig(scope aws.Scope, f *Function, v *Version, arn string, rows listing) lambdaapi.FunctionConfiguration {
 	c := v.Config
 	out := lambdaapi.FunctionConfiguration{
 		FunctionName:     new(f.Name),
@@ -315,7 +335,10 @@ func renderConfig(scope aws.Scope, f *Function, v *Version, arn string, rows lis
 		out.KMSKeyArn = new(c.KMSKeyArn)
 	}
 	if c.Vpc != nil {
-		out.VpcConfig = &lambdaapi.VpcConfigResponse{SubnetIds: slices.Clone(c.Vpc.SubnetIDs), SecurityGroupIds: slices.Clone(c.Vpc.SecurityGroupIDs), Ipv6AllowedForDualStack: c.Vpc.IPv6DualStack}
+		out.VpcConfig = &lambdaapi.VpcConfigResponse{
+			SubnetIds: slices.Clone(c.Vpc.SubnetIDs), SecurityGroupIds: slices.Clone(c.Vpc.SecurityGroupIDs),
+			Ipv6AllowedForDualStack: c.Vpc.IPv6DualStack, VpcId: s.vpcOfSubnets(scope, c.Vpc.SubnetIDs),
+		}
 	}
 	for _, fs := range c.FileSystems {
 		out.FileSystemConfigs = append(out.FileSystemConfigs, lambdaapi.FileSystemConfig{Arn: fs.ARN, LocalMountPath: fs.MountPath})

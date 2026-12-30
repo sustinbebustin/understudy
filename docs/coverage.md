@@ -16,6 +16,8 @@ Server-runnable cases of the Smithy protocol compliance corpus, run against the 
 | awsjson1_1 | response | 45 | 44 | 1 | 0 | 0 |
 | awsquery | request | 35 | 32 | 3 | 0 | 0 |
 | awsquery | response | 31 | 30 | 1 | 0 | 0 |
+| ec2query | request | 27 | 24 | 3 | 0 | 0 |
+| ec2query | response | 26 | 23 | 3 | 0 | 0 |
 | restjson1 | request | 133 | 127 | 6 | 0 | 0 |
 | restjson1 | response | 92 | 92 | 0 | 0 | 0 |
 | restjson1 | malformed | 655 | 621 | 34 | 0 | 0 |
@@ -54,6 +56,12 @@ corpus-bug: the case's expectation is wrong; client-only: only a client can run 
 | awsquery | request | `SDKAppendsGzipAndIgnoresHttpProvidedEncoding_awsQuery` | client-only | requestCompression: asserts the SDK gzips the body; the request is only a Content-Encoding header, with no Action and no body (smithy-protocol-tests.md 4.2). |
 | awsquery | request | `SDKAppliedContentEncoding_awsQuery` | client-only | requestCompression: asserts the SDK gzips the body; the request is only a Content-Encoding header, with no Action and no body (smithy-protocol-tests.md 4.2). |
 | awsquery | response | `QueryNoInputAndNoOutputWithResponseMetadata` | client-only | Tests that clients tolerate ResponseMetadata on a no-output response. It states no bodyMediaType, so the body compares byte for byte, and its RequestId is the client fixture's, not one a server mints. |
+| ec2query | request | `Ec2EmptyQueryLists` | client-only | Asserts a client sends no key for an empty list; the server sees no key and cannot tell an empty list from an absent one. |
+| ec2query | request | `SDKAppendsGzipAndIgnoresHttpProvidedEncoding_ec2Query` | client-only | requestCompression: asserts the SDK gzips the body; the request is only a Content-Encoding header, with no Action and no body (smithy-protocol-tests.md 4.2). |
+| ec2query | request | `SDKAppliedContentEncoding_ec2Query` | client-only | requestCompression: asserts the SDK gzips the body; the request is only a Content-Encoding header, with no Action and no body (smithy-protocol-tests.md 4.2). |
+| ec2query | response | `Ec2ComplexError` | corpus-bug | The expected body carries <Message>Hi</Message>, which ComplexError does not model and the params do not set; a server sends only modeled members, as for the restXml ComplexError (smithy-protocol-tests.md 11.3). |
+| ec2query | response | `Ec2QueryDateTimeWithNegativeOffset` | client-only | Tests that clients parse a date-time with a UTC offset; a server writes the instant in UTC. |
+| ec2query | response | `Ec2QueryDateTimeWithPositiveOffset` | client-only | Tests that clients parse a date-time with a UTC offset; a server writes the instant in UTC. |
 | restjson1 | request | `RestJsonHttpEmptyPrefixHeadersRequestServer` | corpus-bug | The request carries no credentials, which route a restJson1 request to a service other than Lambda by their signing name (ADR 0019), and its params bind every request header through an empty httpPrefixHeaders prefix yet list only the case's two. Signed, as the bench sends it, the map also holds Authorization and X-Amz-Date; unsigned, no route reaches the service. Whether AWS binds credential headers into an empty-prefix map is unknown. |
 | restjson1 | request | `RestJsonHttpWithEmptyStructurePayload` | client-only | Asserts a client sends {} for an unset structure payload; a server reading {} cannot tell it from an empty structure, so it decodes one. |
 | restjson1 | request | `RestJsonHttpWithHeadersButNoPayload` | client-only | Asserts a client sends {} for an unset structure payload; a server reading {} cannot tell it from an empty structure, so it decodes one. |
@@ -124,6 +132,7 @@ Evidence is the weakest claim attributed to the operation, and how many of its c
 | cloudwatch | 55 | 4 | 0 | 11 | 40 | 0 | 0 |
 | dynamodb | 58 | 5 | 2 | 20 | 31 | 0 | 0 |
 | dynamodbstreams | 4 | 1 | 0 | 3 | 0 | 0 | 0 |
+| ec2 | 807 | 0 | 16 | 0 | 791 | 0 | 0 |
 | eventbridge | 57 | 6 | 1 | 15 | 35 | 1 | 0 |
 | iam | 180 | 10 | 1 | 53 | 116 | 1 | 0 |
 | kinesis | 45 | 0 | 2 | 19 | 24 | 0 | 0 |
@@ -521,6 +530,818 @@ Raw operations:
 | DescribeStream | partial | inferred, 1 of 4 claims | aws-differs: understudy: a stream has one shard, which never splits or rolls over; AWS opened a new on-demand table's stream with 4 shards, replaced each with a child every 3.5 to 4.5 hours and removed a closed shard 24.5 to 26.3 hours after it closed; StreamStatus is ENABLED or DISABLED at once, where AWS reports ENABLING with no shards for about 7 seconds and DISABLING for about 8 (dynamodb-streams.md 5.2, 5.6) |
 | GetRecords | partial | inferred, 1 of 4 claims | aws-differs: understudy: more than two concurrent readers of a shard are never throttled; inject LimitExceededException with a fault rule; ApproximateCreationDateTime is written as a plain epoch-seconds number, where AWS writes the exponent form (1.793723928E9); ExpiredIteratorException carries the __type namespace com.amazonaws.dynamodb.v20120810, where AWS's is com.amazonaws.dynamodb.streams.v20120810; a record is trimmed from the stream's one shard 24 hours after it arrives, and GetShardIterator or GetRecords at it answers TrimmedDataAccessException with the model's text, where AWS was never seen to trim a record from a shard: it kept records for more than 29 hours and then removed their closed shard whole, so GetShardIterator at the record answered ResourceNotFoundException "Requested resource not found: Shard does not exist" (dynamodb-streams.md 3.3, 5.5, 7.3) |
 | GetShardIterator | partial | third-party-recorded, 2 of 2 claims | aws-differs: understudy: a record is trimmed from the stream's one shard 24 hours after it arrives, and GetShardIterator or GetRecords at it answers TrimmedDataAccessException with the model's text, where AWS was never seen to trim a record from a shard: it kept records for more than 29 hours and then removed their closed shard whole, so GetShardIterator at the record answered ResourceNotFoundException "Requested resource not found: Shard does not exist"; AT_TIMESTAMP is refused: the pinned model (api-models-aws 1cfdfb4) predates it, so the enum text lists the four other types where AWS's lists five (dynamodb-streams.md 3.5, 5.5, 6.5) |
+
+### ec2
+
+| Operation | Status | Evidence | Note |
+|---|---|---|---|
+| AuthorizeSecurityGroupEgress | stored-only | inferred, 2 of 2 claims | a rule allows or blocks nothing; quotas on rules per group are not applied; a peer group of another account or VPC answers 501 |
+| AuthorizeSecurityGroupIngress | stored-only | inferred, 2 of 2 claims | a rule allows or blocks nothing; quotas on rules per group are not applied; a peer group of another account or VPC answers 501, as does SourceSecurityGroupName |
+| CreateSecurityGroup | stored-only | inferred, 2 of 2 claims | a security group filters no traffic; quotas on groups are not applied |
+| CreateTags | stored-only | inferred, 2 of 2 claims | security groups and their rules only; the tags of a VPC or subnet come from ec2.vpcs and changing them answers 501 |
+| DeleteSecurityGroup | stored-only | inferred, 2 of 2 claims | a security group filters no traffic; never answers DependencyViolation, so a group in use is deleted |
+| DeleteTags | stored-only | inferred, 2 of 2 claims | security groups and their rules only; the tags of a VPC or subnet come from ec2.vpcs and changing them answers 501 |
+| DescribeAvailabilityZones | stored-only | inferred, 3 of 3 claims | three zones, a, b and c, in every Region (switch ec2.region.zones); a zone named only by a declared subnet is not listed |
+| DescribeNetworkInterfaces | stored-only | inferred, 2 of 2 claims | always empty: understudy models no network interface, a Lambda function's included; filters are not checked |
+| DescribeSecurityGroupRules | stored-only | inferred, 2 of 2 claims | a rule allows or blocks nothing |
+| DescribeSecurityGroups | stored-only | inferred, 2 of 2 claims | a security group filters no traffic |
+| DescribeSubnets | stored-only | inferred, 3 of 3 claims | answers for the default VPC and the VPCs declared in ec2.vpcs; no call creates one and no network exists; DhcpOptionsId is absent and its filter answers 501; AvailableIpAddressCount never falls |
+| DescribeVpcAttribute | stored-only | inferred, 2 of 2 claims | the values AWS creates a VPC with; ModifyVpcAttribute answers 501 |
+| DescribeVpcs | stored-only | inferred, 2 of 2 claims | answers for the default VPC and the VPCs declared in ec2.vpcs; no call creates one and no network exists; DhcpOptionsId is absent and its filter answers 501 |
+| ModifySecurityGroupRules | stored-only | inferred, 2 of 2 claims | a rule allows or blocks nothing; quotas on rules per group are not applied; a peer group of another account or VPC answers 501 |
+| RevokeSecurityGroupEgress | stored-only | inferred, 2 of 2 claims | a rule allows or blocks nothing |
+| RevokeSecurityGroupIngress | stored-only | inferred, 2 of 2 claims | a rule allows or blocks nothing; SourceSecurityGroupName answers 501 |
+| AcceptAddressTransfer | unbound | unassessed |  |
+| AcceptCapacityReservationBillingOwnership | unbound | unassessed |  |
+| AcceptReservedInstancesExchangeQuote | unbound | unassessed |  |
+| AcceptTransitGatewayClientVpnAttachment | unbound | unassessed |  |
+| AcceptTransitGatewayMulticastDomainAssociations | unbound | unassessed |  |
+| AcceptTransitGatewayPeeringAttachment | unbound | unassessed |  |
+| AcceptTransitGatewayVpcAttachment | unbound | unassessed |  |
+| AcceptVpcEndpointConnections | unbound | unassessed |  |
+| AcceptVpcPeeringConnection | unbound | unassessed |  |
+| AdvertiseByoipCidr | unbound | unassessed |  |
+| AllocateAddress | unbound | unassessed |  |
+| AllocateHosts | unbound | unassessed |  |
+| AllocateIpamPoolCidr | unbound | unassessed |  |
+| ApplySecurityGroupsToClientVpnTargetNetwork | unbound | unassessed |  |
+| AssignIpv6Addresses | unbound | unassessed |  |
+| AssignPrivateIpAddresses | unbound | unassessed |  |
+| AssignPrivateNatGatewayAddress | unbound | unassessed |  |
+| AssociateAddress | unbound | unassessed |  |
+| AssociateApplicationStatusCheck | unbound | unassessed |  |
+| AssociateCapacityReservationBillingOwner | unbound | unassessed |  |
+| AssociateClientVpnTargetNetwork | unbound | unassessed |  |
+| AssociateDhcpOptions | unbound | unassessed |  |
+| AssociateEnclaveCertificateIamRole | unbound | unassessed |  |
+| AssociateIamInstanceProfile | unbound | unassessed |  |
+| AssociateInstanceEventWindow | unbound | unassessed |  |
+| AssociateIpamByoasn | unbound | unassessed |  |
+| AssociateIpamResourceDiscovery | unbound | unassessed |  |
+| AssociateNatGatewayAddress | unbound | unassessed |  |
+| AssociateRouteServer | unbound | unassessed |  |
+| AssociateRouteTable | unbound | unassessed |  |
+| AssociateSecurityGroupVpc | unbound | unassessed |  |
+| AssociateSubnetCidrBlock | unbound | unassessed |  |
+| AssociateTransitGatewayMulticastDomain | unbound | unassessed |  |
+| AssociateTransitGatewayPolicyTable | unbound | unassessed |  |
+| AssociateTransitGatewayRouteTable | unbound | unassessed |  |
+| AssociateTrunkInterface | unbound | unassessed |  |
+| AssociateVpcCidrBlock | unbound | unassessed |  |
+| AttachClassicLinkVpc | unbound | unassessed |  |
+| AttachImageWatermark | unbound | unassessed |  |
+| AttachInternetGateway | unbound | unassessed |  |
+| AttachNetworkInterface | unbound | unassessed |  |
+| AttachVerifiedAccessTrustProvider | unbound | unassessed |  |
+| AttachVolume | unbound | unassessed |  |
+| AttachVpnGateway | unbound | unassessed |  |
+| AuthorizeClientVpnIngress | unbound | unassessed |  |
+| BatchModifyIpamRoutingPolicyRegistrations | unbound | unassessed |  |
+| BundleInstance | unbound | unassessed |  |
+| CancelBundleTask | unbound | unassessed |  |
+| CancelCapacityReservation | unbound | unassessed |  |
+| CancelCapacityReservationFleets | unbound | unassessed |  |
+| CancelConversionTask | unbound | unassessed |  |
+| CancelDeclarativePoliciesReport | unbound | unassessed |  |
+| CancelExportTask | unbound | unassessed |  |
+| CancelImageLaunchPermission | unbound | unassessed |  |
+| CancelImportTask | unbound | unassessed |  |
+| CancelReservedInstancesListing | unbound | unassessed |  |
+| CancelSpotFleetRequests | unbound | unassessed |  |
+| CancelSpotInstanceRequests | unbound | unassessed |  |
+| ConfirmProductInstance | unbound | unassessed |  |
+| CopyFpgaImage | unbound | unassessed |  |
+| CopyImage | unbound | unassessed |  |
+| CopySnapshot | unbound | unassessed |  |
+| CopyVolumes | unbound | unassessed |  |
+| CreateApplicationStatusCheck | unbound | unassessed |  |
+| CreateCapacityManagerDataExport | unbound | unassessed |  |
+| CreateCapacityReservation | unbound | unassessed |  |
+| CreateCapacityReservationBySplitting | unbound | unassessed |  |
+| CreateCapacityReservationCancellationQuote | unbound | unassessed |  |
+| CreateCapacityReservationDateChangeQuote | unbound | unassessed |  |
+| CreateCapacityReservationFleet | unbound | unassessed |  |
+| CreateCarrierGateway | unbound | unassessed |  |
+| CreateClientVpnEndpoint | unbound | unassessed |  |
+| CreateClientVpnRoute | unbound | unassessed |  |
+| CreateCoipCidr | unbound | unassessed |  |
+| CreateCoipPool | unbound | unassessed |  |
+| CreateCustomerGateway | unbound | unassessed |  |
+| CreateDefaultSubnet | unbound | unassessed |  |
+| CreateDefaultVpc | unbound | unassessed |  |
+| CreateDelegateMacVolumeOwnershipTask | unbound | unassessed |  |
+| CreateDhcpOptions | unbound | unassessed |  |
+| CreateEgressOnlyInternetGateway | unbound | unassessed |  |
+| CreateFleet | unbound | unassessed |  |
+| CreateFlowLogs | unbound | unassessed |  |
+| CreateFpgaImage | unbound | unassessed |  |
+| CreateImage | unbound | unassessed |  |
+| CreateImageUsageReport | unbound | unassessed |  |
+| CreateInstanceConnectEndpoint | unbound | unassessed |  |
+| CreateInstanceEventWindow | unbound | unassessed |  |
+| CreateInstanceExportTask | unbound | unassessed |  |
+| CreateInternetGateway | unbound | unassessed |  |
+| CreateInterruptibleCapacityReservationAllocation | unbound | unassessed |  |
+| CreateIpam | unbound | unassessed |  |
+| CreateIpamExternalResourceVerificationToken | unbound | unassessed |  |
+| CreateIpamInternetRegistryAssociation | unbound | unassessed |  |
+| CreateIpamPolicy | unbound | unassessed |  |
+| CreateIpamPool | unbound | unassessed |  |
+| CreateIpamPrefixListResolver | unbound | unassessed |  |
+| CreateIpamPrefixListResolverTarget | unbound | unassessed |  |
+| CreateIpamResourceDiscovery | unbound | unassessed |  |
+| CreateIpamRoutingPolicyRegistration | unbound | unassessed |  |
+| CreateIpamScope | unbound | unassessed |  |
+| CreateKeyPair | unbound | unassessed |  |
+| CreateLaunchTemplate | unbound | unassessed |  |
+| CreateLaunchTemplateVersion | unbound | unassessed |  |
+| CreateLocalGatewayRoute | unbound | unassessed |  |
+| CreateLocalGatewayRouteTable | unbound | unassessed |  |
+| CreateLocalGatewayRouteTableVirtualInterfaceGroupAssociation | unbound | unassessed |  |
+| CreateLocalGatewayRouteTableVpcAssociation | unbound | unassessed |  |
+| CreateLocalGatewayVirtualInterface | unbound | unassessed |  |
+| CreateLocalGatewayVirtualInterfaceGroup | unbound | unassessed |  |
+| CreateMacSystemIntegrityProtectionModificationTask | unbound | unassessed |  |
+| CreateManagedPrefixList | unbound | unassessed |  |
+| CreateNatGateway | unbound | unassessed |  |
+| CreateNetworkAcl | unbound | unassessed |  |
+| CreateNetworkAclEntry | unbound | unassessed |  |
+| CreateNetworkInsightsAccessScope | unbound | unassessed |  |
+| CreateNetworkInsightsPath | unbound | unassessed |  |
+| CreateNetworkInterface | unbound | unassessed |  |
+| CreateNetworkInterfacePermission | unbound | unassessed |  |
+| CreatePlacementGroup | unbound | unassessed |  |
+| CreatePublicIpv4Pool | unbound | unassessed |  |
+| CreateReplaceRootVolumeTask | unbound | unassessed |  |
+| CreateReservedInstancesListing | unbound | unassessed |  |
+| CreateRestoreImageTask | unbound | unassessed |  |
+| CreateRoute | unbound | unassessed |  |
+| CreateRouteServer | unbound | unassessed |  |
+| CreateRouteServerEndpoint | unbound | unassessed |  |
+| CreateRouteServerPeer | unbound | unassessed |  |
+| CreateRouteTable | unbound | unassessed |  |
+| CreateSecondaryNetwork | unbound | unassessed |  |
+| CreateSecondarySubnet | unbound | unassessed |  |
+| CreateSnapshot | unbound | unassessed |  |
+| CreateSnapshots | unbound | unassessed |  |
+| CreateSpotDatafeedSubscription | unbound | unassessed |  |
+| CreateStoreImageTask | unbound | unassessed |  |
+| CreateSubnet | unbound | unassessed |  |
+| CreateSubnetCidrReservation | unbound | unassessed |  |
+| CreateTrafficMirrorFilter | unbound | unassessed |  |
+| CreateTrafficMirrorFilterRule | unbound | unassessed |  |
+| CreateTrafficMirrorSession | unbound | unassessed |  |
+| CreateTrafficMirrorTarget | unbound | unassessed |  |
+| CreateTransitGateway | unbound | unassessed |  |
+| CreateTransitGatewayConnect | unbound | unassessed |  |
+| CreateTransitGatewayConnectPeer | unbound | unassessed |  |
+| CreateTransitGatewayMeteringPolicy | unbound | unassessed |  |
+| CreateTransitGatewayMeteringPolicyEntry | unbound | unassessed |  |
+| CreateTransitGatewayMulticastDomain | unbound | unassessed |  |
+| CreateTransitGatewayPeeringAttachment | unbound | unassessed |  |
+| CreateTransitGatewayPolicyTable | unbound | unassessed |  |
+| CreateTransitGatewayPolicyTableEntry | unbound | unassessed |  |
+| CreateTransitGatewayPrefixListReference | unbound | unassessed |  |
+| CreateTransitGatewayRoute | unbound | unassessed |  |
+| CreateTransitGatewayRouteTable | unbound | unassessed |  |
+| CreateTransitGatewayRouteTableAnnouncement | unbound | unassessed |  |
+| CreateTransitGatewayVpcAttachment | unbound | unassessed |  |
+| CreateVerifiedAccessEndpoint | unbound | unassessed |  |
+| CreateVerifiedAccessGroup | unbound | unassessed |  |
+| CreateVerifiedAccessInstance | unbound | unassessed |  |
+| CreateVerifiedAccessTrustProvider | unbound | unassessed |  |
+| CreateVolume | unbound | unassessed |  |
+| CreateVpc | unbound | unassessed |  |
+| CreateVpcBlockPublicAccessExclusion | unbound | unassessed |  |
+| CreateVpcEncryptionControl | unbound | unassessed |  |
+| CreateVpcEndpoint | unbound | unassessed |  |
+| CreateVpcEndpointConnectionNotification | unbound | unassessed |  |
+| CreateVpcEndpointServiceConfiguration | unbound | unassessed |  |
+| CreateVpcPeeringConnection | unbound | unassessed |  |
+| CreateVpnConcentrator | unbound | unassessed |  |
+| CreateVpnConnection | unbound | unassessed |  |
+| CreateVpnConnectionRoute | unbound | unassessed |  |
+| CreateVpnGateway | unbound | unassessed |  |
+| DeleteApplicationStatusCheck | unbound | unassessed |  |
+| DeleteCapacityManagerDataExport | unbound | unassessed |  |
+| DeleteCarrierGateway | unbound | unassessed |  |
+| DeleteClientVpnEndpoint | unbound | unassessed |  |
+| DeleteClientVpnEndpointAuthorizationPolicy | unbound | unassessed |  |
+| DeleteClientVpnRoute | unbound | unassessed |  |
+| DeleteCoipCidr | unbound | unassessed |  |
+| DeleteCoipPool | unbound | unassessed |  |
+| DeleteCustomerGateway | unbound | unassessed |  |
+| DeleteDhcpOptions | unbound | unassessed |  |
+| DeleteEgressOnlyInternetGateway | unbound | unassessed |  |
+| DeleteFleets | unbound | unassessed |  |
+| DeleteFlowLogs | unbound | unassessed |  |
+| DeleteFpgaImage | unbound | unassessed |  |
+| DeleteImageUsageReport | unbound | unassessed |  |
+| DeleteInstanceConnectEndpoint | unbound | unassessed |  |
+| DeleteInstanceEventWindow | unbound | unassessed |  |
+| DeleteInternetGateway | unbound | unassessed |  |
+| DeleteIpam | unbound | unassessed |  |
+| DeleteIpamExternalResourceVerificationToken | unbound | unassessed |  |
+| DeleteIpamInternetRegistryAssociation | unbound | unassessed |  |
+| DeleteIpamPolicy | unbound | unassessed |  |
+| DeleteIpamPool | unbound | unassessed |  |
+| DeleteIpamPrefixListResolver | unbound | unassessed |  |
+| DeleteIpamPrefixListResolverTarget | unbound | unassessed |  |
+| DeleteIpamResourceDiscovery | unbound | unassessed |  |
+| DeleteIpamRoutingPolicyRegistration | unbound | unassessed |  |
+| DeleteIpamScope | unbound | unassessed |  |
+| DeleteKeyPair | unbound | unassessed |  |
+| DeleteLaunchTemplate | unbound | unassessed |  |
+| DeleteLaunchTemplateVersions | unbound | unassessed |  |
+| DeleteLocalGatewayRoute | unbound | unassessed |  |
+| DeleteLocalGatewayRouteTable | unbound | unassessed |  |
+| DeleteLocalGatewayRouteTableVirtualInterfaceGroupAssociation | unbound | unassessed |  |
+| DeleteLocalGatewayRouteTableVpcAssociation | unbound | unassessed |  |
+| DeleteLocalGatewayVirtualInterface | unbound | unassessed |  |
+| DeleteLocalGatewayVirtualInterfaceGroup | unbound | unassessed |  |
+| DeleteManagedPrefixList | unbound | unassessed |  |
+| DeleteNatGateway | unbound | unassessed |  |
+| DeleteNetworkAcl | unbound | unassessed |  |
+| DeleteNetworkAclEntry | unbound | unassessed |  |
+| DeleteNetworkInsightsAccessScope | unbound | unassessed |  |
+| DeleteNetworkInsightsAccessScopeAnalysis | unbound | unassessed |  |
+| DeleteNetworkInsightsAnalysis | unbound | unassessed |  |
+| DeleteNetworkInsightsPath | unbound | unassessed |  |
+| DeleteNetworkInterface | unbound | unassessed |  |
+| DeleteNetworkInterfacePermission | unbound | unassessed |  |
+| DeletePlacementGroup | unbound | unassessed |  |
+| DeletePublicIpv4Pool | unbound | unassessed |  |
+| DeleteQueuedReservedInstances | unbound | unassessed |  |
+| DeleteRoute | unbound | unassessed |  |
+| DeleteRouteServer | unbound | unassessed |  |
+| DeleteRouteServerEndpoint | unbound | unassessed |  |
+| DeleteRouteServerPeer | unbound | unassessed |  |
+| DeleteRouteTable | unbound | unassessed |  |
+| DeleteSecondaryNetwork | unbound | unassessed |  |
+| DeleteSecondarySubnet | unbound | unassessed |  |
+| DeleteSnapshot | unbound | unassessed |  |
+| DeleteSpotDatafeedSubscription | unbound | unassessed |  |
+| DeleteSubnet | unbound | unassessed |  |
+| DeleteSubnetCidrReservation | unbound | unassessed |  |
+| DeleteTrafficMirrorFilter | unbound | unassessed |  |
+| DeleteTrafficMirrorFilterRule | unbound | unassessed |  |
+| DeleteTrafficMirrorSession | unbound | unassessed |  |
+| DeleteTrafficMirrorTarget | unbound | unassessed |  |
+| DeleteTransitGateway | unbound | unassessed |  |
+| DeleteTransitGatewayClientVpnAttachment | unbound | unassessed |  |
+| DeleteTransitGatewayConnect | unbound | unassessed |  |
+| DeleteTransitGatewayConnectPeer | unbound | unassessed |  |
+| DeleteTransitGatewayMeteringPolicy | unbound | unassessed |  |
+| DeleteTransitGatewayMeteringPolicyEntry | unbound | unassessed |  |
+| DeleteTransitGatewayMulticastDomain | unbound | unassessed |  |
+| DeleteTransitGatewayPeeringAttachment | unbound | unassessed |  |
+| DeleteTransitGatewayPolicyTable | unbound | unassessed |  |
+| DeleteTransitGatewayPolicyTableEntry | unbound | unassessed |  |
+| DeleteTransitGatewayPrefixListReference | unbound | unassessed |  |
+| DeleteTransitGatewayRoute | unbound | unassessed |  |
+| DeleteTransitGatewayRouteTable | unbound | unassessed |  |
+| DeleteTransitGatewayRouteTableAnnouncement | unbound | unassessed |  |
+| DeleteTransitGatewayVpcAttachment | unbound | unassessed |  |
+| DeleteVerifiedAccessEndpoint | unbound | unassessed |  |
+| DeleteVerifiedAccessGroup | unbound | unassessed |  |
+| DeleteVerifiedAccessInstance | unbound | unassessed |  |
+| DeleteVerifiedAccessTrustProvider | unbound | unassessed |  |
+| DeleteVolume | unbound | unassessed |  |
+| DeleteVpc | unbound | unassessed |  |
+| DeleteVpcBlockPublicAccessExclusion | unbound | unassessed |  |
+| DeleteVpcEncryptionControl | unbound | unassessed |  |
+| DeleteVpcEndpointConnectionNotifications | unbound | unassessed |  |
+| DeleteVpcEndpointServiceConfigurations | unbound | unassessed |  |
+| DeleteVpcEndpoints | unbound | unassessed |  |
+| DeleteVpcPeeringConnection | unbound | unassessed |  |
+| DeleteVpnConcentrator | unbound | unassessed |  |
+| DeleteVpnConnection | unbound | unassessed |  |
+| DeleteVpnConnectionRoute | unbound | unassessed |  |
+| DeleteVpnGateway | unbound | unassessed |  |
+| DeprovisionByoipCidr | unbound | unassessed |  |
+| DeprovisionIpamByoasn | unbound | unassessed |  |
+| DeprovisionIpamPoolCidr | unbound | unassessed |  |
+| DeprovisionPublicIpv4PoolCidr | unbound | unassessed |  |
+| DeregisterImage | unbound | unassessed |  |
+| DeregisterInstanceEventNotificationAttributes | unbound | unassessed |  |
+| DeregisterTransitGatewayMulticastGroupMembers | unbound | unassessed |  |
+| DeregisterTransitGatewayMulticastGroupSources | unbound | unassessed |  |
+| DescribeAccountAttributes | unbound | unassessed |  |
+| DescribeAccountVpcEncryptionControl | unbound | unassessed |  |
+| DescribeAddressTransfers | unbound | unassessed |  |
+| DescribeAddresses | unbound | unassessed |  |
+| DescribeAddressesAttribute | unbound | unassessed |  |
+| DescribeAggregateIdFormat | unbound | unassessed |  |
+| DescribeApplicationStatus | unbound | unassessed |  |
+| DescribeApplicationStatusCheckAssociations | unbound | unassessed |  |
+| DescribeApplicationStatusChecks | unbound | unassessed |  |
+| DescribeAwsNetworkPerformanceMetricSubscriptions | unbound | unassessed |  |
+| DescribeBundleTasks | unbound | unassessed |  |
+| DescribeByoipCidrs | unbound | unassessed |  |
+| DescribeCapacityBlockExtensionHistory | unbound | unassessed |  |
+| DescribeCapacityBlockExtensionOfferings | unbound | unassessed |  |
+| DescribeCapacityBlockOfferings | unbound | unassessed |  |
+| DescribeCapacityBlockStatus | unbound | unassessed |  |
+| DescribeCapacityBlocks | unbound | unassessed |  |
+| DescribeCapacityManagerDataExports | unbound | unassessed |  |
+| DescribeCapacityReservationBillingRequests | unbound | unassessed |  |
+| DescribeCapacityReservationCancellationQuotes | unbound | unassessed |  |
+| DescribeCapacityReservationDateChangeQuotes | unbound | unassessed |  |
+| DescribeCapacityReservationFleets | unbound | unassessed |  |
+| DescribeCapacityReservationTopology | unbound | unassessed |  |
+| DescribeCapacityReservations | unbound | unassessed |  |
+| DescribeCarrierGateways | unbound | unassessed |  |
+| DescribeClassicLinkInstances | unbound | unassessed |  |
+| DescribeClientVpnAuthorizationRules | unbound | unassessed |  |
+| DescribeClientVpnConnections | unbound | unassessed |  |
+| DescribeClientVpnEndpoints | unbound | unassessed |  |
+| DescribeClientVpnRoutes | unbound | unassessed |  |
+| DescribeClientVpnTargetNetworks | unbound | unassessed |  |
+| DescribeCoipPools | unbound | unassessed |  |
+| DescribeConversionTasks | unbound | unassessed |  |
+| DescribeCustomerGateways | unbound | unassessed |  |
+| DescribeDeclarativePoliciesReports | unbound | unassessed |  |
+| DescribeDhcpOptions | unbound | unassessed |  |
+| DescribeEgressOnlyInternetGateways | unbound | unassessed |  |
+| DescribeElasticGpus | unbound | unassessed |  |
+| DescribeExportImageTasks | unbound | unassessed |  |
+| DescribeExportTasks | unbound | unassessed |  |
+| DescribeFastLaunchImages | unbound | unassessed |  |
+| DescribeFastSnapshotRestores | unbound | unassessed |  |
+| DescribeFleetHistory | unbound | unassessed |  |
+| DescribeFleetInstances | unbound | unassessed |  |
+| DescribeFleets | unbound | unassessed |  |
+| DescribeFlowLogs | unbound | unassessed |  |
+| DescribeFpgaImageAttribute | unbound | unassessed |  |
+| DescribeFpgaImages | unbound | unassessed |  |
+| DescribeHostReservationOfferings | unbound | unassessed |  |
+| DescribeHostReservations | unbound | unassessed |  |
+| DescribeHosts | unbound | unassessed |  |
+| DescribeIamInstanceProfileAssociations | unbound | unassessed |  |
+| DescribeIdFormat | unbound | unassessed |  |
+| DescribeIdentityIdFormat | unbound | unassessed |  |
+| DescribeImageAttribute | unbound | unassessed |  |
+| DescribeImageReferences | unbound | unassessed |  |
+| DescribeImageUsageReportEntries | unbound | unassessed |  |
+| DescribeImageUsageReports | unbound | unassessed |  |
+| DescribeImages | unbound | unassessed |  |
+| DescribeImportImageTasks | unbound | unassessed |  |
+| DescribeImportSnapshotTasks | unbound | unassessed |  |
+| DescribeInstanceAttribute | unbound | unassessed |  |
+| DescribeInstanceConnectEndpoints | unbound | unassessed |  |
+| DescribeInstanceCreditSpecifications | unbound | unassessed |  |
+| DescribeInstanceEventNotificationAttributes | unbound | unassessed |  |
+| DescribeInstanceEventWindows | unbound | unassessed |  |
+| DescribeInstanceImageMetadata | unbound | unassessed |  |
+| DescribeInstanceSqlHaHistoryStates | unbound | unassessed |  |
+| DescribeInstanceSqlHaStates | unbound | unassessed |  |
+| DescribeInstanceStatus | unbound | unassessed |  |
+| DescribeInstanceTopology | unbound | unassessed |  |
+| DescribeInstanceTypeOfferings | unbound | unassessed |  |
+| DescribeInstanceTypes | unbound | unassessed |  |
+| DescribeInstances | unbound | unassessed |  |
+| DescribeInternetGateways | unbound | unassessed |  |
+| DescribeIpamByoasn | unbound | unassessed |  |
+| DescribeIpamExternalResourceVerificationTokens | unbound | unassessed |  |
+| DescribeIpamInternetRegistryAssociations | unbound | unassessed |  |
+| DescribeIpamPolicies | unbound | unassessed |  |
+| DescribeIpamPoolAllocations | unbound | unassessed |  |
+| DescribeIpamPools | unbound | unassessed |  |
+| DescribeIpamPrefixListResolverTargets | unbound | unassessed |  |
+| DescribeIpamPrefixListResolvers | unbound | unassessed |  |
+| DescribeIpamResourceDiscoveries | unbound | unassessed |  |
+| DescribeIpamResourceDiscoveryAssociations | unbound | unassessed |  |
+| DescribeIpamScopes | unbound | unassessed |  |
+| DescribeIpams | unbound | unassessed |  |
+| DescribeIpv6Pools | unbound | unassessed |  |
+| DescribeKeyPairs | unbound | unassessed |  |
+| DescribeLaunchTemplateVersions | unbound | unassessed |  |
+| DescribeLaunchTemplates | unbound | unassessed |  |
+| DescribeLocalGatewayRouteTableVirtualInterfaceGroupAssociations | unbound | unassessed |  |
+| DescribeLocalGatewayRouteTableVpcAssociations | unbound | unassessed |  |
+| DescribeLocalGatewayRouteTables | unbound | unassessed |  |
+| DescribeLocalGatewayVirtualInterfaceGroups | unbound | unassessed |  |
+| DescribeLocalGatewayVirtualInterfaces | unbound | unassessed |  |
+| DescribeLocalGateways | unbound | unassessed |  |
+| DescribeLockedSnapshots | unbound | unassessed |  |
+| DescribeMacHosts | unbound | unassessed |  |
+| DescribeMacModificationTasks | unbound | unassessed |  |
+| DescribeManagedPrefixLists | unbound | unassessed |  |
+| DescribeMovingAddresses | unbound | unassessed |  |
+| DescribeNatGateways | unbound | unassessed |  |
+| DescribeNetworkAcls | unbound | unassessed |  |
+| DescribeNetworkInsightsAccessScopeAnalyses | unbound | unassessed |  |
+| DescribeNetworkInsightsAccessScopes | unbound | unassessed |  |
+| DescribeNetworkInsightsAnalyses | unbound | unassessed |  |
+| DescribeNetworkInsightsPaths | unbound | unassessed |  |
+| DescribeNetworkInterfaceAttribute | unbound | unassessed |  |
+| DescribeNetworkInterfacePermissions | unbound | unassessed |  |
+| DescribeOutpostLags | unbound | unassessed |  |
+| DescribePlacementGroups | unbound | unassessed |  |
+| DescribePrefixLists | unbound | unassessed |  |
+| DescribePrincipalIdFormat | unbound | unassessed |  |
+| DescribePublicIpv4Pools | unbound | unassessed |  |
+| DescribeRegions | unbound | unassessed |  |
+| DescribeReplaceRootVolumeTasks | unbound | unassessed |  |
+| DescribeReservedInstances | unbound | unassessed |  |
+| DescribeReservedInstancesListings | unbound | unassessed |  |
+| DescribeReservedInstancesModifications | unbound | unassessed |  |
+| DescribeReservedInstancesOfferings | unbound | unassessed |  |
+| DescribeRouteServerEndpoints | unbound | unassessed |  |
+| DescribeRouteServerPeers | unbound | unassessed |  |
+| DescribeRouteServers | unbound | unassessed |  |
+| DescribeRouteTables | unbound | unassessed |  |
+| DescribeScheduledInstanceAvailability | unbound | unassessed |  |
+| DescribeScheduledInstances | unbound | unassessed |  |
+| DescribeSecondaryInterfaces | unbound | unassessed |  |
+| DescribeSecondaryNetworks | unbound | unassessed |  |
+| DescribeSecondarySubnets | unbound | unassessed |  |
+| DescribeSecurityGroupReferences | unbound | unassessed |  |
+| DescribeSecurityGroupVpcAssociations | unbound | unassessed |  |
+| DescribeServiceLinkVirtualInterfaces | unbound | unassessed |  |
+| DescribeSnapshotAttribute | unbound | unassessed |  |
+| DescribeSnapshotTierStatus | unbound | unassessed |  |
+| DescribeSnapshots | unbound | unassessed |  |
+| DescribeSpotDatafeedSubscription | unbound | unassessed |  |
+| DescribeSpotFleetInstances | unbound | unassessed |  |
+| DescribeSpotFleetRequestHistory | unbound | unassessed |  |
+| DescribeSpotFleetRequests | unbound | unassessed |  |
+| DescribeSpotInstanceRequests | unbound | unassessed |  |
+| DescribeSpotPriceHistory | unbound | unassessed |  |
+| DescribeStaleSecurityGroups | unbound | unassessed |  |
+| DescribeStoreImageTasks | unbound | unassessed |  |
+| DescribeTags | unbound | unassessed |  |
+| DescribeTrafficMirrorFilterRules | unbound | unassessed |  |
+| DescribeTrafficMirrorFilters | unbound | unassessed |  |
+| DescribeTrafficMirrorSessions | unbound | unassessed |  |
+| DescribeTrafficMirrorTargets | unbound | unassessed |  |
+| DescribeTransitGatewayAttachments | unbound | unassessed |  |
+| DescribeTransitGatewayConnectPeers | unbound | unassessed |  |
+| DescribeTransitGatewayConnects | unbound | unassessed |  |
+| DescribeTransitGatewayMeteringPolicies | unbound | unassessed |  |
+| DescribeTransitGatewayMulticastDomains | unbound | unassessed |  |
+| DescribeTransitGatewayPeeringAttachments | unbound | unassessed |  |
+| DescribeTransitGatewayPolicyTables | unbound | unassessed |  |
+| DescribeTransitGatewayRouteTableAnnouncements | unbound | unassessed |  |
+| DescribeTransitGatewayRouteTables | unbound | unassessed |  |
+| DescribeTransitGatewayVpcAttachments | unbound | unassessed |  |
+| DescribeTransitGateways | unbound | unassessed |  |
+| DescribeTrunkInterfaceAssociations | unbound | unassessed |  |
+| DescribeVerifiedAccessEndpoints | unbound | unassessed |  |
+| DescribeVerifiedAccessGroups | unbound | unassessed |  |
+| DescribeVerifiedAccessInstanceLoggingConfigurations | unbound | unassessed |  |
+| DescribeVerifiedAccessInstances | unbound | unassessed |  |
+| DescribeVerifiedAccessTrustProviders | unbound | unassessed |  |
+| DescribeVolumeAttribute | unbound | unassessed |  |
+| DescribeVolumeStatus | unbound | unassessed |  |
+| DescribeVolumes | unbound | unassessed |  |
+| DescribeVolumesModifications | unbound | unassessed |  |
+| DescribeVpcBlockPublicAccessExclusions | unbound | unassessed |  |
+| DescribeVpcBlockPublicAccessOptions | unbound | unassessed |  |
+| DescribeVpcClassicLink | unbound | unassessed |  |
+| DescribeVpcClassicLinkDnsSupport | unbound | unassessed |  |
+| DescribeVpcEncryptionControls | unbound | unassessed |  |
+| DescribeVpcEndpointAssociations | unbound | unassessed |  |
+| DescribeVpcEndpointConnectionNotifications | unbound | unassessed |  |
+| DescribeVpcEndpointConnections | unbound | unassessed |  |
+| DescribeVpcEndpointServiceConfigurations | unbound | unassessed |  |
+| DescribeVpcEndpointServicePermissions | unbound | unassessed |  |
+| DescribeVpcEndpointServices | unbound | unassessed |  |
+| DescribeVpcEndpoints | unbound | unassessed |  |
+| DescribeVpcPeeringConnections | unbound | unassessed |  |
+| DescribeVpnConcentrators | unbound | unassessed |  |
+| DescribeVpnConnections | unbound | unassessed |  |
+| DescribeVpnGateways | unbound | unassessed |  |
+| DetachClassicLinkVpc | unbound | unassessed |  |
+| DetachImageWatermark | unbound | unassessed |  |
+| DetachInternetGateway | unbound | unassessed |  |
+| DetachNetworkInterface | unbound | unassessed |  |
+| DetachVerifiedAccessTrustProvider | unbound | unassessed |  |
+| DetachVolume | unbound | unassessed |  |
+| DetachVpnGateway | unbound | unassessed |  |
+| DisableAddressTransfer | unbound | unassessed |  |
+| DisableAllowedImagesSettings | unbound | unassessed |  |
+| DisableApplicationStatusCheckSuppression | unbound | unassessed |  |
+| DisableAwsNetworkPerformanceMetricSubscription | unbound | unassessed |  |
+| DisableCapacityManager | unbound | unassessed |  |
+| DisableEbsEncryptionByDefault | unbound | unassessed |  |
+| DisableFastLaunch | unbound | unassessed |  |
+| DisableFastSnapshotRestores | unbound | unassessed |  |
+| DisableImage | unbound | unassessed |  |
+| DisableImageBlockPublicAccess | unbound | unassessed |  |
+| DisableImageDeprecation | unbound | unassessed |  |
+| DisableImageDeregistrationProtection | unbound | unassessed |  |
+| DisableInstanceSqlHaStandbyDetections | unbound | unassessed |  |
+| DisableIpamOrganizationAdminAccount | unbound | unassessed |  |
+| DisableIpamPolicy | unbound | unassessed |  |
+| DisableRouteServerPropagation | unbound | unassessed |  |
+| DisableSerialConsoleAccess | unbound | unassessed |  |
+| DisableSnapshotBlockPublicAccess | unbound | unassessed |  |
+| DisableTransitGatewayRouteTablePropagation | unbound | unassessed |  |
+| DisableVgwRoutePropagation | unbound | unassessed |  |
+| DisableVpcClassicLink | unbound | unassessed |  |
+| DisableVpcClassicLinkDnsSupport | unbound | unassessed |  |
+| DisassociateAddress | unbound | unassessed |  |
+| DisassociateApplicationStatusCheck | unbound | unassessed |  |
+| DisassociateCapacityReservationBillingOwner | unbound | unassessed |  |
+| DisassociateClientVpnTargetNetwork | unbound | unassessed |  |
+| DisassociateEnclaveCertificateIamRole | unbound | unassessed |  |
+| DisassociateIamInstanceProfile | unbound | unassessed |  |
+| DisassociateInstanceEventWindow | unbound | unassessed |  |
+| DisassociateIpamByoasn | unbound | unassessed |  |
+| DisassociateIpamResourceDiscovery | unbound | unassessed |  |
+| DisassociateNatGatewayAddress | unbound | unassessed |  |
+| DisassociateRouteServer | unbound | unassessed |  |
+| DisassociateRouteTable | unbound | unassessed |  |
+| DisassociateSecurityGroupVpc | unbound | unassessed |  |
+| DisassociateSubnetCidrBlock | unbound | unassessed |  |
+| DisassociateTransitGatewayMulticastDomain | unbound | unassessed |  |
+| DisassociateTransitGatewayPolicyTable | unbound | unassessed |  |
+| DisassociateTransitGatewayRouteTable | unbound | unassessed |  |
+| DisassociateTrunkInterface | unbound | unassessed |  |
+| DisassociateVpcCidrBlock | unbound | unassessed |  |
+| EnableAddressTransfer | unbound | unassessed |  |
+| EnableAllowedImagesSettings | unbound | unassessed |  |
+| EnableApplicationStatusCheckSuppression | unbound | unassessed |  |
+| EnableAwsNetworkPerformanceMetricSubscription | unbound | unassessed |  |
+| EnableCapacityManager | unbound | unassessed |  |
+| EnableEbsEncryptionByDefault | unbound | unassessed |  |
+| EnableFastLaunch | unbound | unassessed |  |
+| EnableFastSnapshotRestores | unbound | unassessed |  |
+| EnableImage | unbound | unassessed |  |
+| EnableImageBlockPublicAccess | unbound | unassessed |  |
+| EnableImageDeprecation | unbound | unassessed |  |
+| EnableImageDeregistrationProtection | unbound | unassessed |  |
+| EnableInstanceSqlHaStandbyDetections | unbound | unassessed |  |
+| EnableIpamInternetRegistryAssociation | unbound | unassessed |  |
+| EnableIpamOrganizationAdminAccount | unbound | unassessed |  |
+| EnableIpamPolicy | unbound | unassessed |  |
+| EnableReachabilityAnalyzerOrganizationSharing | unbound | unassessed |  |
+| EnableRouteServerPropagation | unbound | unassessed |  |
+| EnableSerialConsoleAccess | unbound | unassessed |  |
+| EnableSnapshotBlockPublicAccess | unbound | unassessed |  |
+| EnableTransitGatewayRouteTablePropagation | unbound | unassessed |  |
+| EnableVgwRoutePropagation | unbound | unassessed |  |
+| EnableVolumeIO | unbound | unassessed |  |
+| EnableVpcClassicLink | unbound | unassessed |  |
+| EnableVpcClassicLinkDnsSupport | unbound | unassessed |  |
+| ExportClientVpnClientCertificateRevocationList | unbound | unassessed |  |
+| ExportClientVpnClientConfiguration | unbound | unassessed |  |
+| ExportImage | unbound | unassessed |  |
+| ExportTransitGatewayRoutes | unbound | unassessed |  |
+| ExportVerifiedAccessInstanceClientConfiguration | unbound | unassessed |  |
+| GetActiveVpnTunnelStatus | unbound | unassessed |  |
+| GetAllowedImagesSettings | unbound | unassessed |  |
+| GetAssociatedEnclaveCertificateIamRoles | unbound | unassessed |  |
+| GetAssociatedIpv6PoolCidrs | unbound | unassessed |  |
+| GetAwsNetworkPerformanceData | unbound | unassessed |  |
+| GetCapacityManagerAttributes | unbound | unassessed |  |
+| GetCapacityManagerMetricData | unbound | unassessed |  |
+| GetCapacityManagerMetricDimensions | unbound | unassessed |  |
+| GetCapacityManagerMonitoredTagKeys | unbound | unassessed |  |
+| GetCapacityReservationUsage | unbound | unassessed |  |
+| GetClientVpnEndpointAuthorizationPolicy | unbound | unassessed |  |
+| GetCoipPoolUsage | unbound | unassessed |  |
+| GetConsoleOutput | unbound | unassessed |  |
+| GetConsoleScreenshot | unbound | unassessed |  |
+| GetDeclarativePoliciesReportSummary | unbound | unassessed |  |
+| GetDefaultCreditSpecification | unbound | unassessed |  |
+| GetEbsDefaultKmsKeyId | unbound | unassessed |  |
+| GetEbsEncryptionByDefault | unbound | unassessed |  |
+| GetEnabledIpamPolicy | unbound | unassessed |  |
+| GetFlowLogsIntegrationTemplate | unbound | unassessed |  |
+| GetGroupsForCapacityReservation | unbound | unassessed |  |
+| GetHostReservationPurchasePreview | unbound | unassessed |  |
+| GetImageAncestry | unbound | unassessed |  |
+| GetImageBlockPublicAccessState | unbound | unassessed |  |
+| GetInstanceMetadataDefaults | unbound | unassessed |  |
+| GetInstanceTpmEkPub | unbound | unassessed |  |
+| GetInstanceTypesFromInstanceRequirements | unbound | unassessed |  |
+| GetInstanceUefiData | unbound | unassessed |  |
+| GetIpamAddressHistory | unbound | unassessed |  |
+| GetIpamDiscoveredAccounts | unbound | unassessed |  |
+| GetIpamDiscoveredPublicAddresses | unbound | unassessed |  |
+| GetIpamDiscoveredResourceCidrs | unbound | unassessed |  |
+| GetIpamDiscoveredRoutes | unbound | unassessed |  |
+| GetIpamInternetRegistryAssociationAsns | unbound | unassessed |  |
+| GetIpamInternetRegistryAssociationCidrs | unbound | unassessed |  |
+| GetIpamPolicyAllocationRules | unbound | unassessed |  |
+| GetIpamPolicyOrganizationTargets | unbound | unassessed |  |
+| GetIpamPoolAllocations | unbound | unassessed |  |
+| GetIpamPoolCidrs | unbound | unassessed |  |
+| GetIpamPrefixListResolverRules | unbound | unassessed |  |
+| GetIpamPrefixListResolverVersionEntries | unbound | unassessed |  |
+| GetIpamPrefixListResolverVersions | unbound | unassessed |  |
+| GetIpamResourceCidrs | unbound | unassessed |  |
+| GetIpamRouteOriginAuthorizations | unbound | unassessed |  |
+| GetIpamRouteProtectionFindings | unbound | unassessed |  |
+| GetIpamRoutingPolicyRegistrationDeltas | unbound | unassessed |  |
+| GetIpamRoutingPolicyRegistrations | unbound | unassessed |  |
+| GetLaunchTemplateData | unbound | unassessed |  |
+| GetManagedPrefixListAssociations | unbound | unassessed |  |
+| GetManagedPrefixListEntries | unbound | unassessed |  |
+| GetManagedResourceVisibility | unbound | unassessed |  |
+| GetNetworkInsightsAccessScopeAnalysisFindings | unbound | unassessed |  |
+| GetNetworkInsightsAccessScopeContent | unbound | unassessed |  |
+| GetPasswordData | unbound | unassessed |  |
+| GetReservedInstancesExchangeQuote | unbound | unassessed |  |
+| GetRouteServerAssociations | unbound | unassessed |  |
+| GetRouteServerPropagations | unbound | unassessed |  |
+| GetRouteServerRoutingDatabase | unbound | unassessed |  |
+| GetSecurityGroupsForVpc | unbound | unassessed |  |
+| GetSerialConsoleAccessStatus | unbound | unassessed |  |
+| GetSnapshotBlockPublicAccessState | unbound | unassessed |  |
+| GetSpotPlacementScores | unbound | unassessed |  |
+| GetSubnetCidrReservations | unbound | unassessed |  |
+| GetTransitGatewayAttachmentPropagations | unbound | unassessed |  |
+| GetTransitGatewayMeteringPolicyEntries | unbound | unassessed |  |
+| GetTransitGatewayMulticastDomainAssociations | unbound | unassessed |  |
+| GetTransitGatewayPolicyTableAssociations | unbound | unassessed |  |
+| GetTransitGatewayPolicyTableEntries | unbound | unassessed |  |
+| GetTransitGatewayPrefixListReferences | unbound | unassessed |  |
+| GetTransitGatewayRouteTableAssociations | unbound | unassessed |  |
+| GetTransitGatewayRouteTablePropagations | unbound | unassessed |  |
+| GetVerifiedAccessEndpointPolicy | unbound | unassessed |  |
+| GetVerifiedAccessEndpointTargets | unbound | unassessed |  |
+| GetVerifiedAccessGroupPolicy | unbound | unassessed |  |
+| GetVpcResourcesBlockingEncryptionEnforcement | unbound | unassessed |  |
+| GetVpnConnectionDeviceSampleConfiguration | unbound | unassessed |  |
+| GetVpnConnectionDeviceTypes | unbound | unassessed |  |
+| GetVpnTunnelReplacementStatus | unbound | unassessed |  |
+| ImportClientVpnClientCertificateRevocationList | unbound | unassessed |  |
+| ImportImage | unbound | unassessed |  |
+| ImportInstance | unbound | unassessed |  |
+| ImportKeyPair | unbound | unassessed |  |
+| ImportSnapshot | unbound | unassessed |  |
+| ImportVolume | unbound | unassessed |  |
+| ListImagesInRecycleBin | unbound | unassessed |  |
+| ListSnapshotsInRecycleBin | unbound | unassessed |  |
+| ListVolumesInRecycleBin | unbound | unassessed |  |
+| LockSnapshot | unbound | unassessed |  |
+| ModifyAccountVpcEncryptionControl | unbound | unassessed |  |
+| ModifyAddressAttribute | unbound | unassessed |  |
+| ModifyApplicationStatusCheck | unbound | unassessed |  |
+| ModifyAvailabilityZoneGroup | unbound | unassessed |  |
+| ModifyCapacityReservation | unbound | unassessed |  |
+| ModifyCapacityReservationFleet | unbound | unassessed |  |
+| ModifyClientVpnEndpoint | unbound | unassessed |  |
+| ModifyClientVpnEndpointAuthorizationPolicy | unbound | unassessed |  |
+| ModifyDefaultCreditSpecification | unbound | unassessed |  |
+| ModifyEbsDefaultKmsKeyId | unbound | unassessed |  |
+| ModifyFleet | unbound | unassessed |  |
+| ModifyFpgaImageAttribute | unbound | unassessed |  |
+| ModifyHosts | unbound | unassessed |  |
+| ModifyIdFormat | unbound | unassessed |  |
+| ModifyIdentityIdFormat | unbound | unassessed |  |
+| ModifyImageAttribute | unbound | unassessed |  |
+| ModifyInstanceAttribute | unbound | unassessed |  |
+| ModifyInstanceCapacityReservationAttributes | unbound | unassessed |  |
+| ModifyInstanceConnectEndpoint | unbound | unassessed |  |
+| ModifyInstanceCpuOptions | unbound | unassessed |  |
+| ModifyInstanceCreditSpecification | unbound | unassessed |  |
+| ModifyInstanceEventStartTime | unbound | unassessed |  |
+| ModifyInstanceEventWindow | unbound | unassessed |  |
+| ModifyInstanceMaintenanceOptions | unbound | unassessed |  |
+| ModifyInstanceMetadataDefaults | unbound | unassessed |  |
+| ModifyInstanceMetadataOptions | unbound | unassessed |  |
+| ModifyInstanceNetworkPerformanceOptions | unbound | unassessed |  |
+| ModifyInstancePlacement | unbound | unassessed |  |
+| ModifyIpam | unbound | unassessed |  |
+| ModifyIpamPolicyAllocationRules | unbound | unassessed |  |
+| ModifyIpamPool | unbound | unassessed |  |
+| ModifyIpamPoolAllocation | unbound | unassessed |  |
+| ModifyIpamPrefixListResolver | unbound | unassessed |  |
+| ModifyIpamPrefixListResolverTarget | unbound | unassessed |  |
+| ModifyIpamResourceCidr | unbound | unassessed |  |
+| ModifyIpamResourceDiscovery | unbound | unassessed |  |
+| ModifyIpamRoutingPolicyRegistration | unbound | unassessed |  |
+| ModifyIpamScope | unbound | unassessed |  |
+| ModifyLaunchTemplate | unbound | unassessed |  |
+| ModifyLocalGatewayRoute | unbound | unassessed |  |
+| ModifyManagedPrefixList | unbound | unassessed |  |
+| ModifyManagedResourceVisibility | unbound | unassessed |  |
+| ModifyNetworkInterfaceAttribute | unbound | unassessed |  |
+| ModifyPrivateDnsNameOptions | unbound | unassessed |  |
+| ModifyPublicIpDnsNameOptions | unbound | unassessed |  |
+| ModifyReservedInstances | unbound | unassessed |  |
+| ModifyRouteServer | unbound | unassessed |  |
+| ModifySnapshotAttribute | unbound | unassessed |  |
+| ModifySnapshotTier | unbound | unassessed |  |
+| ModifySpotFleetRequest | unbound | unassessed |  |
+| ModifySubnetAttribute | unbound | unassessed |  |
+| ModifyTrafficMirrorFilterNetworkServices | unbound | unassessed |  |
+| ModifyTrafficMirrorFilterRule | unbound | unassessed |  |
+| ModifyTrafficMirrorSession | unbound | unassessed |  |
+| ModifyTransitGateway | unbound | unassessed |  |
+| ModifyTransitGatewayMeteringPolicy | unbound | unassessed |  |
+| ModifyTransitGatewayPolicyTableEntry | unbound | unassessed |  |
+| ModifyTransitGatewayPrefixListReference | unbound | unassessed |  |
+| ModifyTransitGatewayVpcAttachment | unbound | unassessed |  |
+| ModifyVerifiedAccessEndpoint | unbound | unassessed |  |
+| ModifyVerifiedAccessEndpointPolicy | unbound | unassessed |  |
+| ModifyVerifiedAccessGroup | unbound | unassessed |  |
+| ModifyVerifiedAccessGroupPolicy | unbound | unassessed |  |
+| ModifyVerifiedAccessInstance | unbound | unassessed |  |
+| ModifyVerifiedAccessInstanceLoggingConfiguration | unbound | unassessed |  |
+| ModifyVerifiedAccessTrustProvider | unbound | unassessed |  |
+| ModifyVolume | unbound | unassessed |  |
+| ModifyVolumeAttribute | unbound | unassessed |  |
+| ModifyVpcAttribute | unbound | unassessed |  |
+| ModifyVpcBlockPublicAccessExclusion | unbound | unassessed |  |
+| ModifyVpcBlockPublicAccessOptions | unbound | unassessed |  |
+| ModifyVpcEncryptionControl | unbound | unassessed |  |
+| ModifyVpcEndpoint | unbound | unassessed |  |
+| ModifyVpcEndpointConnectionNotification | unbound | unassessed |  |
+| ModifyVpcEndpointPayerResponsibility | unbound | unassessed |  |
+| ModifyVpcEndpointServiceConfiguration | unbound | unassessed |  |
+| ModifyVpcEndpointServicePayerResponsibility | unbound | unassessed |  |
+| ModifyVpcEndpointServicePermissions | unbound | unassessed |  |
+| ModifyVpcPeeringConnectionOptions | unbound | unassessed |  |
+| ModifyVpcTenancy | unbound | unassessed |  |
+| ModifyVpnConnection | unbound | unassessed |  |
+| ModifyVpnConnectionOptions | unbound | unassessed |  |
+| ModifyVpnTunnelCertificate | unbound | unassessed |  |
+| ModifyVpnTunnelOptions | unbound | unassessed |  |
+| MonitorInstances | unbound | unassessed |  |
+| MoveAddressToVpc | unbound | unassessed |  |
+| MoveByoipCidrToIpam | unbound | unassessed |  |
+| MoveCapacityReservationInstances | unbound | unassessed |  |
+| ProvisionByoipCidr | unbound | unassessed |  |
+| ProvisionIpamByoasn | unbound | unassessed |  |
+| ProvisionIpamPoolCidr | unbound | unassessed |  |
+| ProvisionPublicIpv4PoolCidr | unbound | unassessed |  |
+| PurchaseCapacityBlock | unbound | unassessed |  |
+| PurchaseCapacityBlockExtension | unbound | unassessed |  |
+| PurchaseHostReservation | unbound | unassessed |  |
+| PurchaseReservedInstancesOffering | unbound | unassessed |  |
+| PurchaseScheduledInstances | unbound | unassessed |  |
+| RebootInstances | unbound | unassessed |  |
+| RegisterImage | unbound | unassessed |  |
+| RegisterInstanceEventNotificationAttributes | unbound | unassessed |  |
+| RegisterTransitGatewayMulticastGroupMembers | unbound | unassessed |  |
+| RegisterTransitGatewayMulticastGroupSources | unbound | unassessed |  |
+| RejectCapacityReservationBillingOwnership | unbound | unassessed |  |
+| RejectTransitGatewayClientVpnAttachment | unbound | unassessed |  |
+| RejectTransitGatewayMulticastDomainAssociations | unbound | unassessed |  |
+| RejectTransitGatewayPeeringAttachment | unbound | unassessed |  |
+| RejectTransitGatewayVpcAttachment | unbound | unassessed |  |
+| RejectVpcEndpointConnections | unbound | unassessed |  |
+| RejectVpcPeeringConnection | unbound | unassessed |  |
+| ReleaseAddress | unbound | unassessed |  |
+| ReleaseHosts | unbound | unassessed |  |
+| ReleaseIpamPoolAllocation | unbound | unassessed |  |
+| ReplaceIamInstanceProfileAssociation | unbound | unassessed |  |
+| ReplaceImageCriteriaInAllowedImagesSettings | unbound | unassessed |  |
+| ReplaceImageInstanceTypeSpecification | unbound | unassessed |  |
+| ReplaceNetworkAclAssociation | unbound | unassessed |  |
+| ReplaceNetworkAclEntry | unbound | unassessed |  |
+| ReplaceRoute | unbound | unassessed |  |
+| ReplaceRouteTableAssociation | unbound | unassessed |  |
+| ReplaceTransitGatewayRoute | unbound | unassessed |  |
+| ReplaceVpnTunnel | unbound | unassessed |  |
+| ReportInstanceStatus | unbound | unassessed |  |
+| RequestSpotFleet | unbound | unassessed |  |
+| RequestSpotInstances | unbound | unassessed |  |
+| ResetAddressAttribute | unbound | unassessed |  |
+| ResetEbsDefaultKmsKeyId | unbound | unassessed |  |
+| ResetFpgaImageAttribute | unbound | unassessed |  |
+| ResetImageAttribute | unbound | unassessed |  |
+| ResetInstanceAttribute | unbound | unassessed |  |
+| ResetNetworkInterfaceAttribute | unbound | unassessed |  |
+| ResetSnapshotAttribute | unbound | unassessed |  |
+| RestoreAddressToClassic | unbound | unassessed |  |
+| RestoreImageFromRecycleBin | unbound | unassessed |  |
+| RestoreManagedPrefixListVersion | unbound | unassessed |  |
+| RestoreSnapshotFromRecycleBin | unbound | unassessed |  |
+| RestoreSnapshotTier | unbound | unassessed |  |
+| RestoreVolumeFromRecycleBin | unbound | unassessed |  |
+| RevokeClientVpnIngress | unbound | unassessed |  |
+| RunInstances | unbound | unassessed |  |
+| RunScheduledInstances | unbound | unassessed |  |
+| SearchLocalGatewayRoutes | unbound | unassessed |  |
+| SearchTransitGatewayMulticastGroups | unbound | unassessed |  |
+| SearchTransitGatewayRoutes | unbound | unassessed |  |
+| SendDiagnosticInterrupt | unbound | unassessed |  |
+| StartDeclarativePoliciesReport | unbound | unassessed |  |
+| StartInstances | unbound | unassessed |  |
+| StartNetworkInsightsAccessScopeAnalysis | unbound | unassessed |  |
+| StartNetworkInsightsAnalysis | unbound | unassessed |  |
+| StartVpcEndpointServicePrivateDnsVerification | unbound | unassessed |  |
+| StopInstances | unbound | unassessed |  |
+| TerminateClientVpnConnections | unbound | unassessed |  |
+| TerminateInstances | unbound | unassessed |  |
+| UnassignIpv6Addresses | unbound | unassessed |  |
+| UnassignPrivateIpAddresses | unbound | unassessed |  |
+| UnassignPrivateNatGatewayAddress | unbound | unassessed |  |
+| UnlockSnapshot | unbound | unassessed |  |
+| UnmonitorInstances | unbound | unassessed |  |
+| UpdateCapacityManagerMonitoredTagKeys | unbound | unassessed |  |
+| UpdateCapacityManagerOrganizationsAccess | unbound | unassessed |  |
+| UpdateInterruptibleCapacityReservationAllocation | unbound | unassessed |  |
+| UpdateSecurityGroupRuleDescriptionsEgress | unbound | unassessed |  |
+| UpdateSecurityGroupRuleDescriptionsIngress | unbound | unassessed |  |
+| ValidateSecurityGroupQuotasForInterface | unbound | unassessed |  |
+| WithdrawByoipCidr | unbound | unassessed |  |
 
 ### eventbridge
 
@@ -929,7 +1750,7 @@ Internal operations:
 | AddPermission | partial | third-party-recorded, 2 of 3 claims | statements are stored and returned by GetPolicy, and evaluated for function URLs with AuthType NONE; for calls and service deliveries they are evaluated under iam.enforce=advise, which journals each denial, and enforced under iam.enforce=enforce, where a delivery they refuse is not retried |
 | CreateAlias | partial | third-party-recorded, 2 of 3 claims | weighted routing is stored, not applied to invocations |
 | CreateEventSourceMapping | partial | inferred, 6 of 14 claims | SQS queues, DynamoDB streams and Kinesis data streams; serve polls the source and invokes the function with each batch; Kinesis stream consumers, AT_TIMESTAMP on a Kinesis stream, ParallelizationFactor above 1, BisectBatchOnFunctionError, TumblingWindowInSeconds above 0, a valid FilterCriteria on a stream and an S3 on-failure destination answer 501; a stream is read as soon as it receives a record rather than at AWS's polling rate (4 per second for DynamoDB, once per second for Kinesis), which is used as the delay before a retry; a DynamoDB mapping whose stream is closed or gone, as after DeleteTable, disables itself with StateTransitionReason Unrecoverable error and LastProcessingResult PROBLEM: Stream is closed 108 s after its reader finds the stream closed, a delay inferred from one sample (lambda/ESMS-14), and a Kinesis mapping whose stream is gone stays Enabled, which is unrecorded; UNVERIFIED (lambda-stream-sources.md 3.3, 3.4, 3.7, 4.2, 5.1, 5.3, 5.5, 5.6, 7.1): the text refusing MaximumRecordAgeInSeconds 0 to 59, an explicit BatchSize above 10 without a window being accepted on a Kinesis stream, members of the SQS type being ignored on a stream mapping, an Update refusing the stream type's members on an SQS mapping as Create does, destination existence checked only at delivery, a retried batch keeping its records, the 6 MB limit counted over the serialized event, record age measured from the record's arrival in the stream, RetryAttemptsExhausted reported when the last retry fails after the records have also passed their age, one on-failure record per expired record, an itemIdentifier outside the batch counting as complete failure, batchItemFailures keys matched case-sensitively, records lost to stream retention dropped without an on-failure record, an on-failure record the execution role may not send dropped with a journal entry, LastProcessingResult unchanged by a failure, on-failure messages without attributes, and records written while a Kinesis mapping is disabled being delivered after re-enable; MetricsConfig is stored, no metrics are emitted; a filter with a cidr /32 or /128 is refused as an invalid filter pattern, where AWS answers HTTP 500 InternalFailure (lambda/R03 H9-01, H9-02); a wildcard filter rule matches nothing, as one recording without a positive control shows (lambda/R03 H13-02); filters using suffix with equals-ignore-case, or anything-but with equals-ignore-case or wildcard, are refused, which the Lambda filtering documentation does not list and no recording covers; under iam.enforce=enforce an SQS mapping's execution role must be allowed sqs:GetQueueAttributes on the queue, where AWS is said to check sqs:ReceiveMessage, and a stream mapping's dynamodb:DescribeStream on the stream, and at LATEST dynamodb:GetShardIterator and dynamodb:GetRecords (lambda.esm.create-denied-text); a role lacking only dynamodb:ListStreams, or at TRIM_HORIZON only dynamodb:GetShardIterator or dynamodb:GetRecords, is accepted, where whether AWS refuses it is UNVERIFIED (iam-enforcement-surfaces.md 8.6); a Kinesis mapping's role must be allowed kinesis:DescribeStreamSummary on the stream, and at LATEST kinesis:ListShards, kinesis:GetShardIterator and kinesis:GetRecords; a role lacking only those reads at TRIM_HORIZON is accepted, where whether AWS refuses it is UNVERIFIED (iam-enforcement-surfaces.md 8.6); a role refused its polls or stream reads leaves the mapping Enabled and invoking nothing (lambda.esm.permission-loss); an SQS mapping whose function is deleted stays Enabled and keeps receiving from its queue (sqs/R03 F-queue-attrs-90s, lambda/R03 F-get-mapping-90s); that each received batch then fails its invocation, returns to the queue after its visibility timeout and is redriven to the dead-letter queue after maxReceiveCount is inferred, as AWS's handling of the batch is unrecorded |
-| CreateFunction | partial | aws-doc, 2 of 9 claims | a layer version is found only if it was published to understudy, which never fetches layers from AWS; PublishTo, TenancyConfig and DurableConfig are refused; code signing and VPC networking are stored only; under iam.enforce=enforce the caller needs iam:PassRole on the execution role, asked with iam:PassedToService lambda.amazonaws.com, then the role's trust policy must let lambda.amazonaws.com assume it, else InvalidParameterValueException; under advise both are asked and a denial journaled, under off neither; a dead-letter target must be an existing standard SQS queue or an SNS topic, and under iam.enforce=enforce the execution role must be allowed sqs:SendMessage or sns:Publish on it (advise journals a denial, off asks nothing); the answers for a missing topic and for the role's sns:Publish are inferred (inferred: only UpdateFunctionConfiguration's dead-letter checks are recorded) |
+| CreateFunction | partial | aws-doc, 2 of 9 claims | a layer version is found only if it was published to understudy, which never fetches layers from AWS; PublishTo, TenancyConfig and DurableConfig are refused; code signing and VPC networking are stored only; a VpcConfig naming subnets or security groups EC2 does not hold is accepted, and VpcId is reported only when one VPC EC2 knows holds every subnet; under iam.enforce=enforce the caller needs iam:PassRole on the execution role, asked with iam:PassedToService lambda.amazonaws.com, then the role's trust policy must let lambda.amazonaws.com assume it, else InvalidParameterValueException; under advise both are asked and a denial journaled, under off neither; a dead-letter target must be an existing standard SQS queue or an SNS topic, and under iam.enforce=enforce the execution role must be allowed sqs:SendMessage or sns:Publish on it (advise journals a denial, off asks nothing); the answers for a missing topic and for the role's sns:Publish are inferred (inferred: only UpdateFunctionConfiguration's dead-letter checks are recorded) |
 | CreateFunctionUrlConfig | partial | third-party-recorded, 2 of 3 claims | the URL is served (see InvokeFunctionUrl); InvokeMode RESPONSE_STREAM reads the HTTP integration streaming format but answers buffered whole, capped at 6,291,556 bytes where AWS streams up to 200 MB; a prelude without a Content-Type answers application/json (inferred); a prelude without a statusCode, the format on a BUFFERED URL, and a streamed body with no prelude that is not JSON answer 502 (AWS's answers are unrecorded); CORS is applied as stored |
 | GetFunction | partial | aws-doc, 1 of 4 claims | Code.Location is a link understudy serves the package at, not a presigned S3 URL |
 | GetLayerVersion | partial | third-party-recorded, 2 of 4 claims | Content.Location is a link understudy serves the archive at, not a presigned S3 URL |
@@ -941,7 +1762,7 @@ Internal operations:
 | UpdateAlias | partial | third-party-recorded, 2 of 3 claims | weighted routing is stored, not applied to invocations |
 | UpdateEventSourceMapping | partial | inferred, 4 of 11 claims | SQS queues, DynamoDB streams and Kinesis data streams; serve polls the source and invokes the function with each batch; Kinesis stream consumers, AT_TIMESTAMP on a Kinesis stream, ParallelizationFactor above 1, BisectBatchOnFunctionError, TumblingWindowInSeconds above 0, a valid FilterCriteria on a stream and an S3 on-failure destination answer 501; a stream is read as soon as it receives a record rather than at AWS's polling rate (4 per second for DynamoDB, once per second for Kinesis), which is used as the delay before a retry; a DynamoDB mapping whose stream is closed or gone, as after DeleteTable, disables itself with StateTransitionReason Unrecoverable error and LastProcessingResult PROBLEM: Stream is closed 108 s after its reader finds the stream closed, a delay inferred from one sample (lambda/ESMS-14), and a Kinesis mapping whose stream is gone stays Enabled, which is unrecorded; UNVERIFIED (lambda-stream-sources.md 3.3, 3.4, 3.7, 4.2, 5.1, 5.3, 5.5, 5.6, 7.1): the text refusing MaximumRecordAgeInSeconds 0 to 59, an explicit BatchSize above 10 without a window being accepted on a Kinesis stream, members of the SQS type being ignored on a stream mapping, an Update refusing the stream type's members on an SQS mapping as Create does, destination existence checked only at delivery, a retried batch keeping its records, the 6 MB limit counted over the serialized event, record age measured from the record's arrival in the stream, RetryAttemptsExhausted reported when the last retry fails after the records have also passed their age, one on-failure record per expired record, an itemIdentifier outside the batch counting as complete failure, batchItemFailures keys matched case-sensitively, records lost to stream retention dropped without an on-failure record, an on-failure record the execution role may not send dropped with a journal entry, LastProcessingResult unchanged by a failure, on-failure messages without attributes, and records written while a Kinesis mapping is disabled being delivered after re-enable; MetricsConfig is stored, no metrics are emitted; a filter with a cidr /32 or /128 is refused as an invalid filter pattern, where AWS answers HTTP 500 InternalFailure (lambda/R03 H9-01, H9-02); a wildcard filter rule matches nothing, as one recording without a positive control shows (lambda/R03 H13-02); filters using suffix with equals-ignore-case, or anything-but with equals-ignore-case or wildcard, are refused, which the Lambda filtering documentation does not list and no recording covers; under iam.enforce=enforce an SQS mapping's execution role must be allowed sqs:GetQueueAttributes on the queue, where AWS is said to check sqs:ReceiveMessage, and a stream mapping's dynamodb:DescribeStream on the stream, and at LATEST dynamodb:GetShardIterator and dynamodb:GetRecords (lambda.esm.create-denied-text); a role lacking only dynamodb:ListStreams, or at TRIM_HORIZON only dynamodb:GetShardIterator or dynamodb:GetRecords, is accepted, where whether AWS refuses it is UNVERIFIED (iam-enforcement-surfaces.md 8.6); a Kinesis mapping's role must be allowed kinesis:DescribeStreamSummary on the stream, and at LATEST kinesis:ListShards, kinesis:GetShardIterator and kinesis:GetRecords; a role lacking only those reads at TRIM_HORIZON is accepted, where whether AWS refuses it is UNVERIFIED (iam-enforcement-surfaces.md 8.6); a role refused its polls or stream reads leaves the mapping Enabled and invoking nothing (lambda.esm.permission-loss); an SQS mapping whose function is deleted stays Enabled and keeps receiving from its queue (sqs/R03 F-queue-attrs-90s, lambda/R03 F-get-mapping-90s); that each received batch then fails its invocation, returns to the queue after its visibility timeout and is redriven to the dead-letter queue after maxReceiveCount is inferred, as AWS's handling of the batch is unrecorded |
 | UpdateFunctionCode | partial | aws-doc, 2 of 5 claims | PublishTo LATEST_PUBLISHED is refused: understudy does not implement Lambda Managed Instances |
-| UpdateFunctionConfiguration | partial | inferred, 1 of 7 claims | a layer version is found only if it was published to understudy, which never fetches layers from AWS; DurableConfig is refused; code signing and VPC networking are stored only; when the update passes a Role, under iam.enforce=enforce the caller needs iam:PassRole on the execution role, asked with iam:PassedToService lambda.amazonaws.com, then the role's trust policy must let lambda.amazonaws.com assume it (inferred: only CreateFunction's trust check is recorded), else InvalidParameterValueException; under advise both are asked and a denial journaled, under off neither; a dead-letter target must be an existing standard SQS queue or an SNS topic, and under iam.enforce=enforce the execution role must be allowed sqs:SendMessage or sns:Publish on it (advise journals a denial, off asks nothing); the answers for a missing topic and for the role's sns:Publish are inferred |
+| UpdateFunctionConfiguration | partial | inferred, 1 of 7 claims | a layer version is found only if it was published to understudy, which never fetches layers from AWS; DurableConfig is refused; code signing and VPC networking are stored only; a VpcConfig naming subnets or security groups EC2 does not hold is accepted, and VpcId is reported only when one VPC EC2 knows holds every subnet; when the update passes a Role, under iam.enforce=enforce the caller needs iam:PassRole on the execution role, asked with iam:PassedToService lambda.amazonaws.com, then the role's trust policy must let lambda.amazonaws.com assume it (inferred: only CreateFunction's trust check is recorded), else InvalidParameterValueException; under advise both are asked and a denial journaled, under off neither; a dead-letter target must be an existing standard SQS queue or an SNS topic, and under iam.enforce=enforce the execution role must be allowed sqs:SendMessage or sns:Publish on it (advise journals a denial, off asks nothing); the answers for a missing topic and for the role's sns:Publish are inferred |
 | UpdateFunctionEventInvokeConfig | partial | third-party-recorded, 2 of 4 claims | the execution role's sns:Publish on an SNS destination and sqs:SendMessage on an SQS one are checked when the configuration is stored (inferred: only PutFunctionEventInvokeConfig's check is recorded), under iam.enforce=enforce, which refuses it, or advise, which journals the denial; function, event bus and S3 bucket destinations are not checked there (unrecorded); the execution role's permission to reach a destination, and the resource policy of a destination in another account, are evaluated only under iam.enforce=advise, which journals each denial, or enforce, which fails the delivery; a failed delivery is journaled and not retried |
 | UpdateFunctionUrlConfig | partial | third-party-recorded, 2 of 3 claims | the URL is served (see InvokeFunctionUrl); InvokeMode RESPONSE_STREAM reads the HTTP integration streaming format but answers buffered whole, capped at 6,291,556 bytes where AWS streams up to 200 MB; a prelude without a Content-Type answers application/json (inferred); a prelude without a statusCode, the format on a BUFFERED URL, and a streamed body with no prelude that is not JSON answer 502 (AWS's answers are unrecorded); CORS is applied as stored |
 | CheckpointDurableExecution | unbound | unassessed |  |
@@ -1803,7 +2624,7 @@ Internal operations:
 
 Named behavior choice points, labelled by what backs their values, with the research they rest on and the parity scenario step that settles them, or why none does. A recorded deviation, where AWS was recorded doing otherwise, keeps the label of understudy's own choice and a reason that opens "AWS contradicts it". The count and order follow the label the code states; the Label column shows the recording's verdict where a replayed step settles or contradicts the switch.
 
-238 switches: 150 aws-recorded, 1 third-party-recorded, 16 aws-doc, 71 inferred.
+239 switches: 150 aws-recorded, 1 third-party-recorded, 16 aws-doc, 72 inferred.
 
 | Switch | Value | Label | Reference | Settled by |
 |---|---|---|---|---|
@@ -1986,6 +2807,7 @@ Named behavior choice points, labelled by what backs their values, with the rese
 | `cloudwatch.get-metric-statistics.order` | `timestamp-ascending,then-unit` | inferred | docs/research/cloudwatch-alarms.md#92-response | none: AWS documents no order ("Data points are not returned in chronological order"), so no recording can pin one |
 | `cloudwatch.put-metric-data.timestamp-window` | `wall-or-emulator` | inferred | docs/research/secrets-logs-events-alarms.md#52-putmetricdata | none: AWS has one clock: which of understudy's two the windows read is understudy's choice, which no recording settles |
 | `dynamodb.streams.sequence-number` | `decimal-21` | inferred | docs/research/dynamodb-streams.md#43-sequence-numbers | none: recorded in dynamodb/DDBS-09: AWS numbers records with 23 digits above a 21-digit StartingSequenceNumber, which neither value does |
+| `ec2.region.zones` | `a, b and c in every Region` | inferred | docs/research/ec2.md#32-default-objects-and-zones | none: a uniform rule by choice: AWS's Regions have between two and six zones, and each account maps their letters itself |
 | `events.input-path.unmatched` | `not-delivered` | inferred | docs/research/secrets-logs-events-alarms.md#45-targets | none: unrecorded: no recording delivers to a target whose InputPath selects nothing |
 | `events.pattern.bare-number` | `numeric-or-text` | inferred | docs/research/matching-engines.md#10 | none: events/R14's H8 steps do not decide it: both values answer false for a string |
 | `events.pattern.exists-true-empty-value` | `any-value` | inferred | docs/research/matching-engines.md#10 | none: unrecorded for EventBridge: matching-engines.md H2 was recorded for SNS and Lambda only |
@@ -2050,7 +2872,7 @@ Named behavior choice points, labelled by what backs their values, with the rese
 
 Corrections to the vendored models in `codegen/overlays`, one row per evidence item. The count and order, strongest evidence first, follow the label the overlay states; the Label column shows the recording's verdict where a replayed step settles or contradicts the item.
 
-441 evidence items: 131 aws-recorded, 109 third-party-recorded, 58 aws-doc, 5 sdk-source, 138 inferred.
+465 evidence items: 131 aws-recorded, 109 third-party-recorded, 58 aws-doc, 5 sdk-source, 162 inferred.
 
 | Label | Overlay | Shape | Covers | Source |
 |---|---|---|---|---|
@@ -2363,6 +3185,29 @@ Corrections to the vendored models in `codegen/overlays`, one row per evidence i
 | inferred | common.json | `com.amazon.coral.service#RequestEntityTooLargeException` | aws.protocols#awsQueryError | docs/research/error-matrix.md 3: the Query template lists no such code; the Query code drops the Exception suffix, as the Query codes of the auth family do |
 | inferred | common.json | `dev.understudy#NotImplemented` |  | docs/adr/0003-operation-binding-and-coverage.md: understudy's own code for a modeled operation no handler is bound to; 501 is outside every SDK's retry set |
 | inferred | dynamodbstreams.json | `com.amazonaws.dynamodbstreams#DynamoDBStreams_20120810` | dev.understudy#throttleError | docs/research/dynamodb-streams.md#33-error-shapes: the DynamoDB API Reference CommonErrors page lists ThrottlingException, HTTP 400, with no namespace; the Streams endpoint's one recorded generic error carries com.amazon.coral.service# (3.2), but the __type a Streams error carries is UNVERIFIED until recording DDBS-01, and 11.2 names LimitExceededException for the per-shard reader limit |
+| inferred | ec2.json | `com.amazonaws.ec2#AmazonEC2` | dev.understudy#denialError | docs/research/ec2.md#5-error-codes: the model's DryRun documentation names UnauthorizedOperation as the answer to a caller without permission; its HTTP status is not recorded |
+| inferred | ec2.json | `com.amazonaws.ec2#AmazonEC2` | dev.understudy#throttleError, dev.understudy#validationError | docs/research/ec2.md#5-error-codes: no recording holds EC2's throttling or parameter errors; the codes are the ones moto and the SDKs know, the texts understudy's |
+| inferred | ec2.json | `com.amazonaws.ec2#CannotDelete` |  | docs/research/ec2.md#5-error-codes: no source names the code for this case beyond general knowledge of EC2; unrecorded |
+| inferred | ec2.json | `com.amazonaws.ec2#DryRunOperation` |  | docs/research/ec2.md#5-error-codes: the EC2 model's own documentation names the code; the HTTP status is not recorded |
+| inferred | ec2.json | `com.amazonaws.ec2#InvalidGroupDuplicate` |  | docs/research/ec2.md#5-error-codes: the code moto sends for the case; no AWS recording |
+| inferred | ec2.json | `com.amazonaws.ec2#InvalidGroupIdMalformed` |  | docs/research/ec2.md#5-error-codes: the code moto sends for the case; no AWS recording |
+| inferred | ec2.json | `com.amazonaws.ec2#InvalidGroupNotFound` |  | docs/research/ec2.md#5-error-codes: the code is one the Terraform AWS provider matches on; the HTTP status is not recorded |
+| inferred | ec2.json | `com.amazonaws.ec2#InvalidID` |  | docs/research/ec2.md#5-error-codes: the code moto sends for the case; no AWS recording |
+| inferred | ec2.json | `com.amazonaws.ec2#InvalidNetworkInterfaceIDNotFound` |  | docs/research/ec2.md#5-error-codes: the code is one the Terraform AWS provider matches on; the HTTP status is not recorded |
+| inferred | ec2.json | `com.amazonaws.ec2#InvalidNextToken` |  | docs/research/ec2.md#5-error-codes: no source names the code for this case beyond general knowledge of EC2; unrecorded |
+| inferred | ec2.json | `com.amazonaws.ec2#InvalidParameterCombination` |  | docs/research/ec2.md#5-error-codes: the code moto sends for the case; no AWS recording |
+| inferred | ec2.json | `com.amazonaws.ec2#InvalidParameterValue` |  | docs/research/ec2.md#5-error-codes: the code moto sends for the case; no AWS recording |
+| inferred | ec2.json | `com.amazonaws.ec2#InvalidPermissionDuplicate` |  | docs/research/ec2.md#5-error-codes: the code is one the Terraform AWS provider matches on; the HTTP status is not recorded |
+| inferred | ec2.json | `com.amazonaws.ec2#InvalidPermissionMalformed` |  | docs/research/ec2.md#5-error-codes: no source names the code for this case beyond general knowledge of EC2; unrecorded |
+| inferred | ec2.json | `com.amazonaws.ec2#InvalidPermissionNotFound` |  | docs/research/ec2.md#5-error-codes: the EC2 model's own documentation names the code; the HTTP status is not recorded |
+| inferred | ec2.json | `com.amazonaws.ec2#InvalidSecurityGroupRuleIdNotFound` |  | docs/research/ec2.md#5-error-codes: the code is one the Terraform AWS provider matches on; the HTTP status is not recorded |
+| inferred | ec2.json | `com.amazonaws.ec2#InvalidSubnetIDNotFound` |  | docs/research/ec2.md#5-error-codes: the code is one the Terraform AWS provider matches on; the HTTP status is not recorded |
+| inferred | ec2.json | `com.amazonaws.ec2#InvalidVpcIDNotFound` |  | docs/research/ec2.md#5-error-codes: the code is one the Terraform AWS provider matches on; the HTTP status is not recorded |
+| inferred | ec2.json | `com.amazonaws.ec2#MissingParameter` |  | docs/research/ec2.md#5-error-codes: the code moto sends for the case; no AWS recording |
+| inferred | ec2.json | `com.amazonaws.ec2#RequestLimitExceeded` |  | docs/research/ec2.md#5-error-codes: no source names the code for this case beyond general knowledge of EC2; unrecorded |
+| inferred | ec2.json | `com.amazonaws.ec2#SecretArn` |  | docs/research/smithy-models.md#62-regex-dialect-33-of-319-patterns-fail-in-go: the lookahead (?=.{20,2048}$) is the length constraint; only the unbound SQL Server high availability operations take the shape |
+| inferred | ec2.json | `com.amazonaws.ec2#TagLimitExceeded` |  | docs/research/ec2.md#5-error-codes: the code moto sends for the case; no AWS recording |
+| inferred | ec2.json | `com.amazonaws.ec2#UnauthorizedOperation` |  | docs/research/ec2.md#5-error-codes: the EC2 model's own documentation names the code; the HTTP status is not recorded |
 | inferred | eventbridge.json | `com.amazonaws.eventbridge#AWSEvents` | dev.understudy#throttleError | docs/research/error-matrix.md#512-eventbridge-json-11 |
 | inferred | eventbridge.json | `com.amazonaws.eventbridge#CreateEventBus` |  | docs/research/eventbridge-buses.md#103-validation-and-error-texts: the texts refusing the name default, a name with /, and the 101st bus are unrecorded (EBB-02) |
 | inferred | eventbridge.json | `com.amazonaws.eventbridge#PathParameter` |  | docs/research/smithy-models.md#62-regex-dialect-33-of-319-patterns-fail-in-go: ^(?!\s*$).+$ is one or more non-line-terminator characters that are not all ECMA whitespace |
@@ -2402,6 +3247,7 @@ Corrections to the vendored models in `codegen/overlays`, one row per evidence i
 | inferred | logs.json | `com.amazonaws.cloudwatchlogs#PutRetentionPolicyRequest$logGroupName` |  | docs/research/secrets-logs-events-alarms.md#31-resources-names-arns: recorded at CreateLogGroup only; the text names both members, so every operation taking a log group or stream name is inferred to answer alike |
 | inferred | logs.json | `com.amazonaws.cloudwatchlogs#TagLogGroupRequest$logGroupName` |  | docs/research/secrets-logs-events-alarms.md#31-resources-names-arns: recorded at CreateLogGroup only; the text names both members, so every operation taking a log group or stream name is inferred to answer alike |
 | inferred | logs.json | `com.amazonaws.cloudwatchlogs#UntagLogGroupRequest$logGroupName` |  | docs/research/secrets-logs-events-alarms.md#31-resources-names-arns: recorded at CreateLogGroup only; the text names both members, so every operation taking a log group or stream name is inferred to answer alike |
+| inferred | protocoltests.json | `aws.protocoltests.ec2#AwsEc2` |  | docs/research/smithy-protocol-tests.md#6-server-relevant-cases-worth-special-attention: the ec2Query corpus has no server-side validation case, so the Coral code AWS Query services send stands in |
 | inferred | protocoltests.json | `aws.protocoltests.json#JsonProtocol` |  | docs/research/smithy-protocol-tests.md#6-server-relevant-cases-worth-special-attention: the awsJson corpus has no server-side validation case, so the Coral code AWS JSON services send stands in |
 | inferred | protocoltests.json | `aws.protocoltests.json10#JsonRpc10` |  | docs/research/smithy-protocol-tests.md#6-server-relevant-cases-worth-special-attention: the awsJson corpus has no server-side validation case, so the Coral code AWS JSON services send stands in |
 | inferred | protocoltests.json | `aws.protocoltests.json10#QueryCompatibleJsonRpc10` |  | docs/research/smithy-protocol-tests.md#6-server-relevant-cases-worth-special-attention: the awsJson corpus has no server-side validation case, so the Coral code AWS JSON services send stands in |

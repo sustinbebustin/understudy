@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/api/cloudwatchapi"
 	"github.com/sustinbebustin/understudy/internal/api/dynamodbapi"
 	"github.com/sustinbebustin/understudy/internal/api/dynamodbstreamsapi"
+	"github.com/sustinbebustin/understudy/internal/api/ec2api"
 	"github.com/sustinbebustin/understudy/internal/api/eventbridgeapi"
 	"github.com/sustinbebustin/understudy/internal/api/iamapi"
 	"github.com/sustinbebustin/understudy/internal/api/kinesisapi"
@@ -66,6 +68,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/service/cloudwatch"
 	"github.com/sustinbebustin/understudy/internal/service/dynamodb"
 	"github.com/sustinbebustin/understudy/internal/service/dynamodb/ddblocal"
+	"github.com/sustinbebustin/understudy/internal/service/ec2"
 	"github.com/sustinbebustin/understudy/internal/service/events"
 	"github.com/sustinbebustin/understudy/internal/service/iam"
 	"github.com/sustinbebustin/understudy/internal/service/kinesis"
@@ -206,12 +209,7 @@ func wire(cfg Config, log *slog.Logger) (w *wiring, err error) {
 	deps := func(desc *registry.Service) kernel.ServiceDeps {
 		return kernel.ServiceDeps{Kernel: k, Binder: k.Binder(desc), Clock: clk, IDs: src, Blob: w.blobs, Identity: idStore, Docker: w.host.client, Log: log}
 	}
-	c := &construction{
-		switches: cfg.Switches, regions: regions, local: w.local, images: w.images(), hotReloadRoots: cfg.HotReloadRoots, tlsPort: w.own.TLSPort,
-		sesVerified: cfg.SESVerifiedIdentities, sesProduction: cfg.SESProductionAccess,
-		apigatewayEnforce: apigatewayEnforce(cfg.IAMEnforce),
-	}
-	built, err := c.build(deps)
+	c, built, err := w.services(cfg, account, regions, deps)
 	if err != nil {
 		return w, err
 	}
@@ -490,6 +488,24 @@ func journalOptions(j Journal, clk *clock.Clock) journal.Options {
 	return o
 }
 
+// services builds every service of the wiring table as cfg sets it up.
+func (w *wiring) services(cfg Config, account aws.AccountID, regions aws.Regions, deps func(*registry.Service) kernel.ServiceDeps) (*construction, []wiredBuilt, error) {
+	vpcs, err := declaredVPCs(cfg.EC2VPCs, account, regions)
+	if err != nil {
+		return nil, nil, err
+	}
+	c := &construction{
+		switches: cfg.Switches, regions: regions, local: w.local, images: w.images(), hotReloadRoots: cfg.HotReloadRoots, tlsPort: w.own.TLSPort,
+		sesVerified: cfg.SESVerifiedIdentities, sesProduction: cfg.SESProductionAccess, vpcs: vpcs,
+		apigatewayEnforce: apigatewayEnforce(cfg.IAMEnforce),
+	}
+	built, err := c.build(deps)
+	if err != nil {
+		return nil, nil, err
+	}
+	return c, built, nil
+}
+
 // storage opens the data directory and the blob store: on disk under the
 // data directory with persistence, in memory otherwise, spilling into the
 // run's temporary directory.
@@ -599,6 +615,37 @@ func hotReloads(in []HotReload, account aws.AccountID, regions aws.Regions) ([]l
 			return nil, &SettingError{Setting: hotReloadSetting(i), Reason: "the function " + h.Function + ": " + err.Error(), Err: err}
 		}
 		out = append(out, lambda.HotReloadBinding{Scope: scope, Function: h.Function, Dir: h.Dir})
+	}
+	return out, nil
+}
+
+// declaredVPCs parses the VPCs of ec2.vpcs; one that names no account is in
+// account. An account or Region that does not parse is a *SettingError, as
+// is an id that the scope's default VPC or one of its subnets has.
+func declaredVPCs(in []EC2VPC, account aws.AccountID, regions aws.Regions) ([]ec2.VPC, error) {
+	out := make([]ec2.VPC, 0, len(in))
+	defaults := aws.Scope{Partition: aws.PartitionAWS(), Account: account, Region: aws.DefaultRegion()}
+	for i := range in {
+		v, setting := &in[i], fmt.Sprintf("ec2.vpcs[%d]", i)
+		scope, err := aws.ParseScope(v.Account, v.Region, defaults, regions)
+		if err != nil {
+			return nil, &SettingError{Setting: setting, Reason: "the VPC " + v.ID + ": " + err.Error(), Err: err}
+		}
+		taken := ec2.DefaultVPC(scope)
+		declared := []string{v.ID}
+		for _, s := range v.Subnets {
+			declared = append(declared, s.ID)
+		}
+		for _, id := range declared {
+			if id == taken.ID || slices.ContainsFunc(taken.Subnets, func(s ec2.Subnet) bool { return s.ID == id }) {
+				return nil, &SettingError{
+					Setting: setting,
+					Reason:  id + " is in the default VPC of account " + scope.Account.String() + " in " + scope.Region.String() + ", which exists without being declared",
+					Hint:    "give the declared VPC another id",
+				}
+			}
+		}
+		out = append(out, ec2.VPC{Scope: scope, ID: v.ID, CIDR: v.CIDR, Tags: v.Tags, Subnets: v.Subnets})
 	}
 	return out, nil
 }
@@ -896,10 +943,16 @@ func wiredServices() []wiredService {
 		{dynamodbstreamsapi.Service(), func(d kernel.ServiceDeps, c *construction) serveradmin.Service {
 			return dynamodb.NewStreams(d, c.dynamodb)
 		}},
+		{ec2api.Service(), func(d kernel.ServiceDeps, c *construction) serveradmin.Service {
+			c.ec2 = ec2.New(d, ec2.Options{VPCs: c.vpcs})
+			return c.ec2
+		}},
+		// After EC2's row: a function's VpcConfig reports the VPC of its
+		// subnets, which the EC2 service built above holds (ec2.md 7).
 		{lambdaapi.Service(), func(d kernel.ServiceDeps, c *construction) serveradmin.Service {
 			c.lambda, c.lambdaDeps = lambda.New(d, lambda.Options{
 				StateTransitions: c.switches.LambdaTransitions, Architecture: c.switches.LambdaArchitecture,
-				Images: c.images, HotReloadRoots: c.hotReloadRoots,
+				Images: c.images, HotReloadRoots: c.hotReloadRoots, Subnets: c.ec2,
 			}), d
 			return c.lambda
 		}},
@@ -1008,15 +1061,19 @@ type construction struct {
 	sesVerified ses.VerifiedIdentities
 	// sesProduction is ses.productionAccess.
 	sesProduction ses.ProductionAccess
+	// vpcs is ec2.vpcs.
+	vpcs []ec2.VPC
 	// apigatewayEnforce is iam.enforce as REST APIs read it for a resource
 	// policy they do not evaluate.
 	apigatewayEnforce apigateway.EnforceMode
 
 	// sqs answers the queue metrics CloudWatch's alarm evaluations sample.
-	sqs        *sqs.Service
-	s3         *s3.Service
-	dynamodb   *dynamodb.Service
-	sns        *sns.Service
+	sqs      *sqs.Service
+	s3       *s3.Service
+	dynamodb *dynamodb.Service
+	sns      *sns.Service
+	// ec2 names the VPC of a function's subnets.
+	ec2        *ec2.Service
 	lambda     *lambda.Service
 	lambdaDeps kernel.ServiceDeps
 	// kms is the key store Scheduler reads for a KmsKeyArn.
@@ -1081,6 +1138,7 @@ func (c *construction) build(deps func(*registry.Service) kernel.ServiceDeps) ([
 		{c.s3 == nil, s3api.Service().ID},
 		{c.dynamodb == nil, dynamodbapi.Service().ID},
 		{c.sns == nil, snsapi.Service().ID},
+		{c.ec2 == nil, ec2api.Service().ID},
 		{c.lambda == nil, lambdaapi.Service().ID},
 		{c.iam == nil, iamapi.Service().ID},
 		{c.ses == nil, sesapi.Service().ID},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 
+	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/docker"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/esm"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/launcher"
@@ -27,6 +28,16 @@ type Options struct {
 	// HotReloadRoots are the directories code in the hot-reload bucket
 	// must resolve under (lambda.hotReloadRoots); empty confines nothing.
 	HotReloadRoots []string
+	// Subnets names the VPC a function's VpcConfig reports; nil names none.
+	Subnets Subnets
+}
+
+// Subnets is what EC2 knows of the subnets a VpcConfig names.
+type Subnets interface {
+	// SubnetVPC returns the id of the VPC that holds the subnet id in
+	// scope, and false for a subnet EC2 does not know. It is called under a
+	// state cell's lock, so it must take none of its own.
+	SubnetVPC(scope aws.Scope, id string) (string, bool)
 }
 
 // StateTransitions says when the provisioning states of functions and event

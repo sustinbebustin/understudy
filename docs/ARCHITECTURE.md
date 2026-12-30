@@ -921,8 +921,8 @@ CloudWatch is served by three codecs and SQS by two; handlers are written once.
 |---|---|
 | Operation not in the model | per service from the overlay `unknownOperationError`, in the form its `unknownOperationAnswer` names: JSON `UnknownOperationException` 400; Query `InvalidAction` 400 `The action X is not valid for this endpoint.`, or in the AWSFault form `Could not find operation X for version V` (SNS, SES v1); SES v2 Coral's 404 `<UnknownOperationException/>`; S3 `NotImplemented` 501; Lambda `UnknownOperationException` 404 (UNVERIFIED entries carry that label) |
 | In the model, not bound | 501 in the native envelope; code `NotImplemented`; message `understudy does not implement <Service>.<Operation>. Run 'understudy coverage --service <svc>' for what is supported; to ask for it, see https://github.com/sustinbebustin/understudy/issues?q=<Service>.<Operation>` (no trailing period; ADR 0003) |
-| Signed for a service that no rule claimed | that service's `unknownOperationError` or `malformedRequestError` (4.1 rule 8); a wire golden per service and claim rule |
-| Signed for a service understudy does not emulate | 501 `NotImplemented` naming the service and the emulated ones, in the envelope of the protocol the request's shape names; signed for `ec2`, in EC2's own error shape, `<Response><Errors><Error>` with `<RequestID>`, the only one aws-sdk-go-v2's EC2 client reads. The `ec2Query` protocol itself is not served |
+| Signed for a service that no rule claimed | that service's `unknownOperationError` or `malformedRequestError` (4.1 rule 8); for EC2, `InvalidAction` in `ec2Query`'s error shape, `<Response><Errors><Error>` with `<RequestID>`, the only one aws-sdk-go-v2's EC2 client reads (ADR 0021); a wire golden per service and claim rule |
+| Signed for a service understudy does not emulate | 501 `NotImplemented` naming the service and the emulated ones, in the envelope of the protocol the request's shape names |
 
 501 is outside the retry set of Go, botocore and JS, so SDKs fail fast with the message visible (`wire-json-query.md` Implications 15).
 

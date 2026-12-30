@@ -39,17 +39,18 @@ func (s *Service) bindFunctions(b lambdaapi.Binder) {
 	// (iam-enforcement-surfaces.md 13.28).
 	// The dead-letter checks are lambda-destinations-layers.md 5.1's.
 	const (
+		vpcIDs      = "a VpcConfig naming subnets or security groups EC2 does not hold is accepted, and VpcId is reported only when one VPC EC2 knows holds every subnet"
 		trust       = " under iam.enforce=enforce the caller needs iam:PassRole on the execution role, asked with iam:PassedToService lambda.amazonaws.com, then the role's trust policy must let lambda.amazonaws.com assume it"
 		trustModes  = ", else InvalidParameterValueException; under advise both are asked and a denial journaled, under off neither"
 		trustUpdate = " (inferred: only CreateFunction's trust check is recorded)"
 		deadLetter  = "; a dead-letter target must be an existing standard SQS queue or an SNS topic, and under iam.enforce=enforce the execution role must be allowed sqs:SendMessage or sns:Publish on it (advise journals a denial, off asks nothing); the answers for a missing topic and for the role's sns:Publish are inferred"
 	)
-	b.CreateFunction(s.createFunction, partial(layerFound+"PublishTo, TenancyConfig and DurableConfig are refused; code signing and VPC networking are stored only;"+trust+trustModes+deadLetter+" (inferred: only UpdateFunctionConfiguration's dead-letter checks are recorded)"),
+	b.CreateFunction(s.createFunction, partial(layerFound+"PublishTo, TenancyConfig and DurableConfig are refused; code signing and VPC networking are stored only; "+vpcIDs+";"+trust+trustModes+deadLetter+" (inferred: only UpdateFunctionConfiguration's dead-letter checks are recorded)"),
 		kernel.WithValidator(validateCreateFunction), kernel.WithCheck(checkCreateFunction))
 	b.GetFunction(s.getFunction, partial("Code.Location is a link understudy serves the package at, not a presigned S3 URL"))
 	b.GetFunctionConfiguration(s.getFunctionConfiguration, full())
 	b.ListFunctions(s.listFunctions, full())
-	b.UpdateFunctionConfiguration(s.updateFunctionConfiguration, partial(layerFound+"DurableConfig is refused; code signing and VPC networking are stored only; when the update passes a Role,"+trust+trustUpdate+trustModes+deadLetter),
+	b.UpdateFunctionConfiguration(s.updateFunctionConfiguration, partial(layerFound+"DurableConfig is refused; code signing and VPC networking are stored only; "+vpcIDs+"; when the update passes a Role,"+trust+trustUpdate+trustModes+deadLetter),
 		kernel.WithValidator(validateUpdateConfiguration), kernel.WithCheck(checkUpdateConfiguration))
 	b.UpdateFunctionCode(s.updateFunctionCode, partial(publishToRefused), kernel.WithValidator(validateUpdateCode),
 		kernel.WithCheck(func(in *lambdaapi.UpdateFunctionCodeInput) *awserr.Error {
@@ -114,14 +115,14 @@ func (s *Service) createFunction(ctx context.Context, c *kernel.Call, in *lambda
 			Tags: maps.Clone(in.Tags), Generation: 1, Incarnation: st.revision(ref.scope),
 		}
 		s.armProvisioning(tx, ref.scope, ref.name, &v, now)
-		out := renderConfig(ref.scope, &f, &v, ref.arn(), false)
+		out := s.renderConfig(ref.scope, &f, &v, ref.arn(), false)
 		if in.Publish {
 			// A new function has no version yet, so publishing always adds
 			// version 1, which takes the held reference. AWS reports it
 			// under the unqualified ARN with Version "1"
 			// (test_publish_version_on_create), unlike UpdateFunctionCode.
 			pv, _ := s.publish(st, tx, ref.scope, &f, nil, now)
-			out = renderConfig(ref.scope, &f, &pv, ref.arn(), false)
+			out = s.renderConfig(ref.scope, &f, &pv, ref.arn(), false)
 		}
 		st.Functions[ref.name] = f
 		return out, nil
@@ -199,7 +200,7 @@ func (s *Service) getFunction(_ context.Context, c *kernel.Call, in *lambdaapi.G
 			return nil, err
 		}
 		out := &lambdaapi.GetFunctionOutput{
-			Configuration: new(renderConfig(ref.scope, &f, &v, ref.qualifiedARN(), false)),
+			Configuration: new(s.renderConfig(ref.scope, &f, &v, ref.qualifiedARN(), false)),
 			Code:          renderCodeLocation(c.Endpoint(), ref.scope, f.Name, v),
 		}
 		if len(f.Tags) > 0 {
@@ -244,7 +245,7 @@ func (s *Service) getFunctionConfiguration(_ context.Context, c *kernel.Call, in
 		if err != nil {
 			return nil, err
 		}
-		return new(renderConfig(ref.scope, &f, &v, ref.qualifiedARN(), false)), nil
+		return new(s.renderConfig(ref.scope, &f, &v, ref.qualifiedARN(), false)), nil
 	})
 }
 
@@ -266,16 +267,16 @@ func versionKey(number string) string {
 // versionRows renders the versions of f as listing rows: $LATEST under
 // its unqualified ARN when unqualified is set, every version under its
 // qualified ARN otherwise.
-func versionRows(scope aws.Scope, f *Function, prefix string, unqualified bool) []versionRow {
+func (s *Service) versionRows(scope aws.Scope, f *Function, prefix string, unqualified bool) []versionRow {
 	arn := functionARN(scope, f.Name)
 	if unqualified {
-		return []versionRow{{key: prefix, config: new(renderConfig(scope, f, &f.Latest, arn, true))}}
+		return []versionRow{{key: prefix, config: new(s.renderConfig(scope, f, &f.Latest, arn, true))}}
 	}
 	versions := f.all()
 	rows := make([]versionRow, len(versions))
 	for i := range versions {
 		v := &versions[i]
-		rows[i] = versionRow{key: prefix + versionKey(v.Number), config: new(renderConfig(scope, f, v, arn+":"+v.Number, true))}
+		rows[i] = versionRow{key: prefix + versionKey(v.Number), config: new(s.renderConfig(scope, f, v, arn+":"+v.Number, true))}
 	}
 	return rows
 }
@@ -296,7 +297,7 @@ func (s *Service) listFunctions(_ context.Context, c *kernel.Call, in *lambdaapi
 		var rows []versionRow
 		for _, name := range slices.Sorted(maps.Keys(st.Functions)) {
 			f := st.Functions[name]
-			rows = append(rows, versionRows(scope, &f, name+"\x00", !all)...)
+			rows = append(rows, s.versionRows(scope, &f, name+"\x00", !all)...)
 		}
 		return rows, nil
 	})
@@ -400,7 +401,7 @@ func (s *Service) updateFunctionConfiguration(ctx context.Context, c *kernel.Cal
 		if err != nil {
 			return result{}, err
 		}
-		return result{out: renderConfig(ref.scope, &f, &f.Latest, ref.arn(), false), released: released}, nil
+		return result{out: s.renderConfig(ref.scope, &f, &f.Latest, ref.arn(), false), released: released}, nil
 	})
 	if err != nil {
 		s.release(ctx, att.blobs()...)
@@ -542,14 +543,14 @@ func (s *Service) updateFunctionCode(ctx context.Context, c *kernel.Call, in *la
 		if err != nil {
 			return result{}, err
 		}
-		out := renderConfig(ref.scope, &f, &f.Latest, ref.arn(), false)
+		out := s.renderConfig(ref.scope, &f, &f.Latest, ref.arn(), false)
 		if in.Publish {
 			pv, added := s.publish(st, tx, ref.scope, &f, nil, now)
 			if !added {
 				released = slices.Concat(released, held, heldLayers)
 			}
 			st.Functions[ref.name] = f
-			out = renderConfig(ref.scope, &f, &pv, ref.arn()+":"+pv.Number, false)
+			out = s.renderConfig(ref.scope, &f, &pv, ref.arn()+":"+pv.Number, false)
 		}
 		return result{out: out, released: released}, nil
 	})
@@ -646,7 +647,7 @@ func (s *Service) dryRunCode(ctx context.Context, c *kernel.Call, ref functionRe
 		if err := checkCodeWithLayers(code, f.Latest.Config.Layers); err != nil {
 			return nil, err
 		}
-		return new(renderConfig(ref.scope, &f, &f.Latest, ref.arn(), false)), nil
+		return new(s.renderConfig(ref.scope, &f, &f.Latest, ref.arn(), false)), nil
 	})
 }
 
