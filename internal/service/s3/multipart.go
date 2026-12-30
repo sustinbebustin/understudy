@@ -28,7 +28,7 @@ func (s *Service) bindMultipart(b s3api.Binder) {
 	part := func(in *s3api.UploadPartInput) access { return at(in.Bucket, in.ExpectedBucketOwner) }
 	b.UploadPart(s.uploadPart, registry.Partial{Note: "chunk signatures are verified under sigv4 verify; a part without a checksum is refused on an upload that declared XXHASH3, XXHASH128, SHA512 or MD5 by inference from the recorded refusal for XXHASH64"}, touches(s, part))
 	partCopy := func(in *s3api.UploadPartCopyInput) access { return at(in.Bucket, in.ExpectedBucketOwner) }
-	b.UploadPartCopy(s.uploadPartCopy, registry.Partial{Note: "errors are answered before the response starts, so only a StatusOKError fault rule sends 200-with-error"}, touches(s, partCopy))
+	b.UploadPartCopy(s.uploadPartCopy, registry.Partial{Note: "errors are answered before the response starts, so only a StatusOKError fault rule sends 200-with-error; a '+' in x-amz-copy-source is read as a space, inferred from CopyObject, so a literal one must be sent as %2B"}, touches(s, partCopy))
 	complete := func(in *s3api.CompleteMultipartUploadInput) access { return at(in.Bucket, in.ExpectedBucketOwner) }
 	b.CompleteMultipartUpload(s.completeMultipartUpload, registry.Partial{Note: "errors are answered before the response starts, so only a StatusOKError fault rule sends 200-with-error; " +
 		"an identical Complete retried after success answers 200 again while the version it made is its key's current version (inferred: how long AWS honours a retry is unrecorded)"}, touches(s, complete))

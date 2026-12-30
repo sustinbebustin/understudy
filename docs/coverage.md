@@ -1182,7 +1182,7 @@ Internal operations:
 | PutPublicAccessBlock | stored-only | inferred, 1 of 4 claims | the public access block is stored and echoed; not applied under any iam.enforce mode, where AWS refuses PutBucketPolicy with a public policy while BlockPublicPolicy is true and a public ACL while BlockPublicAcls is true; PutBucketPolicy while BlockPublicPolicy is true, and PutBucketAcl granting AllUsers or AuthenticatedUsers while BlockPublicAcls is true, journal a check-not-run advisory; a request with neither Content-MD5 nor an x-amz-checksum-* header is accepted, and so is one with a wrong checksum; what AWS answers is unrecorded |
 | AbortMultipartUpload | partial | inferred, 1 of 4 claims | x-amz-if-match-initiated-time, a directory bucket header, answers 501 |
 | CompleteMultipartUpload | partial | inferred, 1 of 9 claims | errors are answered before the response starts, so only a StatusOKError fault rule sends 200-with-error; an identical Complete retried after success answers 200 again while the version it made is its key's current version (inferred: how long AWS honours a retry is unrecorded) |
-| CopyObject | partial | inferred, 5 of 20 claims | an object ACL a bucket accepts is not stored; errors after the copy starts are not sent as 200-with-error; Object Lock event-hold headers are refused with NotImplemented |
+| CopyObject | partial | inferred, 5 of 21 claims | an object ACL a bucket accepts is not stored; errors after the copy starts are not sent as 200-with-error; Object Lock event-hold headers are refused with NotImplemented |
 | CreateMultipartUpload | partial | inferred, 4 of 16 claims | an object ACL a bucket accepts is not stored; no lifecycle abort date; Object Lock event-hold headers are refused with NotImplemented |
 | DeleteBucketOwnershipControls | partial | inferred, 1 of 4 claims | BucketOwnerEnforced refuses ACL writes; object ownership is not applied to objects in this build |
 | DeleteBucketPolicy | partial | inferred, 2 of 5 claims | the policy is stored and echoed, evaluated under iam.enforce=advise, which journals each denial, and enforced under iam.enforce=enforce; access points and ACL grants are not evaluated, and Block Public Access is not applied (PutPublicAccessBlock) |
@@ -1208,7 +1208,7 @@ Internal operations:
 | PutObjectRetention | partial | inferred, 1 of 9 claims | event holds (EventHold, EventHoldDuration) are refused with NotImplemented; once the call is admitted, x-amz-bypass-governance-retention alone bypasses GOVERNANCE retention; under iam.enforce=enforce a principal denied s3:BypassGovernanceRetention is refused the whole call, and whether AWS refuses the call or only withholds the bypass is unrecorded; the s3:ObjectRetention:Put record carries mode and retainUntilDate as documented, and its object fields, the date's form and whether a removed retention sends one (here: none) are unrecorded; a request with neither Content-MD5 nor an x-amz-checksum-* header is accepted, and so is one with a wrong checksum; what AWS answers is unrecorded |
 | PutObjectTagging | partial | inferred, 1 of 4 claims | a request with neither Content-MD5 nor an x-amz-checksum-* header is accepted, and so is one with a wrong checksum; what AWS answers is unrecorded |
 | UploadPart | partial | inferred, 1 of 9 claims | chunk signatures are verified under sigv4 verify; a part without a checksum is refused on an upload that declared XXHASH3, XXHASH128, SHA512 or MD5 by inference from the recorded refusal for XXHASH64 |
-| UploadPartCopy | partial | inferred, 2 of 11 claims | errors are answered before the response starts, so only a StatusOKError fault rule sends 200-with-error |
+| UploadPartCopy | partial | inferred, 3 of 12 claims | errors are answered before the response starts, so only a StatusOKError fault rule sends 200-with-error; a '+' in x-amz-copy-source is read as a space, inferred from CopyObject, so a literal one must be sent as %2B |
 | CreateBucketMetadataConfiguration | unbound | unassessed |  |
 | CreateBucketMetadataTableConfiguration | unbound | unassessed |  |
 | CreateSession | unbound | unassessed |  |
@@ -1803,7 +1803,7 @@ Internal operations:
 
 Named behavior choice points, labelled by what backs their values, with the research they rest on and the parity scenario step that settles them, or why none does. A recorded deviation, where AWS was recorded doing otherwise, keeps the label of understudy's own choice and a reason that opens "AWS contradicts it". The count and order follow the label the code states; the Label column shows the recording's verdict where a replayed step settles or contradicts the switch.
 
-278 switches: 151 aws-recorded, 2 third-party-recorded, 22 aws-doc, 103 inferred.
+280 switches: 151 aws-recorded, 3 third-party-recorded, 22 aws-doc, 104 inferred.
 
 | Switch | Value | Label | Reference | Settled by |
 |---|---|---|---|---|
@@ -1958,6 +1958,7 @@ Named behavior choice points, labelled by what backs their values, with the rese
 | `ssm.name.root-slash-echo` | `request-spelling` | aws-recorded (ssm/SSM-07/02-get-slash.json) | docs/research/ssm-parameters.md#32-root-parameters-and-the-leading-slash | ssm/SSM-07#02-get-slash |
 | `ssm.put.omitted-fields` | `preserved` | aws-recorded (ssm/SSM-10/02-describe.json) | docs/research/ssm-parameters.md#71-putparameter | ssm/SSM-10#02-describe |
 | `sts.denial.reason` | `omitted` | aws-recorded | docs/research/iam-enforcement-surfaces.md#4.3 | none: IAM-ENF-16 recorded 2026-11-03 (testdata/parity/sts/IAM-ENF); the recorded caller is a role session, and the replay signs only as the account's root; sts/R15#06-assume-denied replays the implicit trust denial |
+| `s3.copy-source.plus` | `space` | third-party-recorded | docs/research/s3.md#7-copyobject-and-uploadpartcopy | none: unrecorded: S3-19 waits in the recording queue (s3.md 15) |
 | `sfn.status-event.detail` | `recorded-members-with-nulls` | third-party-recorded | docs/research/stepfunctions-api.md#67-status-change-events | none: unrecorded: SFN-17 waits in the recording queue (stepfunctions-api.md 14.18) |
 | `sns.listing.pending-arn` | `PendingConfirmation` | third-party-recorded | docs/research/sns.md#34-listing | none: no project recording lists a pending subscription; third-party-recorded (sns-http-delivery.md 2.2) |
 | `cloudwatch.alarm.evaluation-cadence` | `minute,10s-for-high-resolution,hourly-past-one-day` | aws-doc | docs/research/cloudwatch-alarms.md#31-cadence-and-phase | none: AWS documents the cadence (alarm-evaluation); no recording observes the instant of an evaluation |
@@ -2036,6 +2037,7 @@ Named behavior choice points, labelled by what backs their values, with the rese
 | `logs.filter.delimited-field-count` | `last-absorbs` | inferred | docs/research/logs-filter-patterns.md#3 | none: logs/R10/03-filter-11.json is recorded; no scenario replays logs/R10 yet |
 | `s3.bucket.cross-account` | `served` | inferred | UNVERIFIED: no research note or recording shows AWS's answer to a bucket request from an account that does not own the bucket | none: unrecorded: no recording sends a bucket request from an account that does not own the bucket |
 | `s3.condition.sse-from-default` | `key-id-only` | inferred | docs/research/iam-enforcement-surfaces.md#9.2 | none: s3/IAM-ENF/30-no-header.json, 30-no-header-sse.json and 30-with-header.json are recorded; the replayer skips S3's REST requests |
+| `s3.copy-source.plus` | `space` | inferred | docs/research/s3.md#7-copyobject-and-uploadpartcopy | none: unrecorded: S3-19 waits in the recording queue (s3.md 15) |
 | `s3.eventbridge.anonymous-requester` | `absent` | inferred | docs/research/s3.md#133-eventbridge | none: unrecorded: S3-05 waits in the recording queue (s3.md 15) |
 | `s3.eventbridge.copy-annotation` | `false-after-sequencer` | inferred | docs/research/s3.md#133-eventbridge | none: unrecorded: S3-05 waits in the recording queue (s3.md 15) |
 | `s3.eventbridge.key` | `as-stored` | inferred | docs/research/s3.md#133-eventbridge | none: unrecorded: S3-05 waits in the recording queue (s3.md 15) |

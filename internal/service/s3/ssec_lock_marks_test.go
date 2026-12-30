@@ -59,7 +59,7 @@ func TestSSECAndObjectLockCoverageMarks(t *testing.T) {
 		"CopyObject":            registry.Partial{Note: copyNote},
 		"CreateMultipartUpload": registry.Partial{Note: createNote},
 		"UploadPart":            registry.Partial{Note: partNote},
-		"UploadPartCopy":        registry.Partial{Note: answeredNote},
+		"UploadPartCopy":        registry.Partial{Note: answeredNote + "; a '+' in x-amz-copy-source is read as a space, inferred from CopyObject, so a literal one must be sent as %2B"},
 		"CompleteMultipartUpload": registry.Partial{Note: answeredNote + "; an identical Complete retried after success answers 200 again while the version it made is its key's current version " +
 			"(inferred: how long AWS honours a retry is unrecorded)"},
 		"DeleteObject":                       registry.Partial{Note: deleteNote},
@@ -111,7 +111,7 @@ type wantSwitch struct {
 }
 
 // TestSSECAndObjectLockSwitches: the service lists the switches of
-// s3-ssec-object-lock.md 11.4 after its earlier seven, in that table's
+// s3-ssec-object-lock.md 11.4 after nine entries of its own, in that table's
 // order, each pointing at its section and its recording-queue item
 // (section 12): recorded (S3SOL-02 on 2026-11-05, the rest on 2026-11-03)
 // and settled by no scenario, since the replayer skips S3's REST requests;
@@ -150,17 +150,18 @@ func TestSSECAndObjectLockSwitches(t *testing.T) {
 	run(t, s3.Options{}, func(h *harness) {
 		t := h.T
 		entries := h.svc.Switches()
-		// The switches the service declared before this unit, which stay
-		// first: encryption after delete, cross-account access, public ACLs
-		// at create, tag limits, lifecycle rule limits, and the lifecycle
-		// rule without an ID with the form of its generated one (s3.md 4.2.8).
+		// The switches outside 11.4 that come first: encryption after
+		// delete, cross-account access, public ACLs at create, tag limits,
+		// lifecycle rule limits, the lifecycle rule without an ID with the
+		// form of its generated one (s3.md 4.2.8), and the '+' of a copy
+		// source (one entry per label; TestCopySourcePlusSwitch).
 		// IAM enforcement's follow: the denial text, the refused pass of a
 		// replication role, the refused notification, the stored account
 		// principal, the missing resource answered before authorization,
 		// the SSE condition keys from the bucket default (one entry per
 		// label) and the root's bucket-policy lockout. The EventBridge
 		// event's are last.
-		const earlier, enforcement, eventBridge = 7, 8, 8
+		const earlier, enforcement, eventBridge = 9, 8, 8
 		if len(entries) != earlier+len(want)+enforcement+eventBridge {
 			names := make([]string, len(entries))
 			for i, e := range entries {

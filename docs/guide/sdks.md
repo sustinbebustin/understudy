@@ -184,6 +184,28 @@ The certificate covers `localhost`, `127.0.0.1`, `::1` and, for S3 addressed vir
 
 The CA certificate can vouch for no DNS name outside `localhost`. It is not limited in the IP addresses it can vouch for, since bun refuses a CA that is. understudy discards the CA's key once it has signed, so nobody can use that. `env --tls` refuses a listener whose CA has other constraints, and connects to nothing but this machine's loopback. It cannot tell understudy from another program on this machine that listens there with a CA of the same shape and keeps its key, so point it only at an understudy you started, and set the variables only for the programs that use understudy.
 
+## S3 copy sources
+
+S3 form-decodes the `CopySource` of `CopyObject`: `+` is a space and `%2B` is a `+`. understudy reads that of `UploadPartCopy` the same way, which is inferred ([differences](differences.md#s3)). The AWS CLI and boto3 escape the key for you:
+
+```sh
+aws s3api create-bucket --bucket docs
+echo hello | aws s3 cp - 's3://docs/annual report+notes.txt'
+aws s3api copy-object --bucket docs --key copy.txt --copy-source 'docs/annual report+notes.txt'
+```
+
+The Go, JavaScript and Rust SDKs send the string you give them, so escape it yourself:
+
+```go
+CopySource: aws.String(url.QueryEscape("docs/annual report+notes.txt")) // docs%2Fannual+report%2Bnotes.txt
+```
+
+```js
+CopySource: `docs/${key.split("/").map(encodeURIComponent).join("/")}` // docs/annual%20report%2Bnotes.txt
+```
+
+Without the escaping, a key holding a `+` is not found: `CopyObject` fails with `NoSuchKey`, here as on AWS.
+
 ## S3 SSE-C and Object Lock
 
 AWS refuses SSE-C (customer-provided keys) over plain HTTP, and, since April 2026, on every new bucket until its encryption configuration unblocks it. understudy does both, so SSE-C needs the TLS listener and an unblocked bucket:
