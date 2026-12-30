@@ -299,12 +299,16 @@ func (x *Execution) Name() ref.ServiceID { return x.svc.Name() }
 // new state, and no environment of scope is left. A failed Drain lets
 // invocations start again and keeps the queued events and the overlays, as
 // the reset or load then replaces nothing; only the stopped environments
-// are gone, and the next invocations start new ones.
+// are gone, and the next invocations start new ones. An invocation Drain
+// stopped waiting for loses its environment when it ends, unless it was
+// still preparing its code: that environment enters the pool after the
+// last pass and stays, idle, until the idle timeout, the function's next
+// cold start or the next Drain of its scope.
 func (x *Execution) Drain(ctx context.Context, scope kernel.ResetScope) error {
 	running := x.running.hold(scope)
 	errs := []error{x.endEnvironments(ctx, scope)}
 	if err := x.running.wait(ctx, running); err != nil {
-		errs = append(errs, fmt.Errorf("lambda: the drain stopped waiting for the invocations of the reset scope: %w; their environments are stopped, and the queued asynchronous invocations and hot-reload overlays are kept", err))
+		errs = append(errs, fmt.Errorf("lambda: the drain stopped waiting for the invocations of the reset scope: %w; their environments are removed as they end, except that of an invocation still preparing its code, which stays idle until its idle timeout or the next drain, and the queued asynchronous invocations and hot-reload overlays are kept", err))
 	}
 	// An invocation counted as running before the hold may have put its
 	// environment into the pool after the first pass, whether it leased its

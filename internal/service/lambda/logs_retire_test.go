@@ -490,6 +490,30 @@ func TestADrainRemovesAnEnvironmentItsFunctionsDeletionMissed(t *testing.T) {
 	})
 }
 
+// A drain that gives up waiting cannot reach the environment of an
+// invocation that is still preparing its code then. That one stays, idle
+// and owned by no generation, and the next drain of its scope removes it
+// without waiting for its output.
+func TestADrainRemovesAnEnvironmentAnEarlierDrainGaveUpOn(t *testing.T) {
+	runWithLogs(t, pooltest.Echo, func(h *logsHarness) {
+		h.createFunction("fn")
+		held, release := h.holdColdStart()
+		running := h.invokeInBackground(invokeInput("fn", `{}`))
+		h.coldStartHeld(held)
+		ctx, cancel := context.WithTimeout(h.Context(), time.Second)
+		defer cancel()
+		if err := h.x.Drain(ctx, kernel.ResetScope{}); !errors.Is(err, context.DeadlineExceeded) {
+			h.Fatalf("a drain given a second while an invocation is held = %v, want it to give up waiting", err)
+		}
+		release()
+		// The invocation ends and leaves its environment idle.
+		synctest.Wait()
+		drained := make(chan error, 1)
+		go func() { drained <- h.x.Drain(h.Context(), kernel.ResetScope{}) }()
+		h.drainedAfter(running, drained)
+	})
+}
+
 // Once a client has deleted a function and its log group, in either order,
 // the group does not come back by itself.
 func TestADeletedLogGroupStaysDeletedWhenTheFunctionGoes(t *testing.T) {
