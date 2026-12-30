@@ -151,6 +151,28 @@ The TLS listener is on port 4567 unless `--tls-listen` moves it. `env --tls` ask
 level=WARN msg="replaced the stored TLS certificate with a new one; a CA bundle written before this start is stale, so run understudy env --tls again" reason="tls.crt and tls.key are not a certificate and its key: tls: failed to find any PEM data in certificate input" dir=...
 ```
 
+## S3 copy sources
+
+S3 form-decodes the `CopySource` of `CopyObject` and `UploadPartCopy`: `+` is a space and `%2B` is a `+`. The AWS CLI and boto3 escape the key for you:
+
+```sh
+aws s3api create-bucket --bucket docs
+echo hello | aws s3 cp - 's3://docs/annual report+notes.txt'
+aws s3api copy-object --bucket docs --key copy.txt --copy-source 'docs/annual report+notes.txt'
+```
+
+The Go, JavaScript and Rust SDKs send the string you give them, so escape it yourself:
+
+```go
+CopySource: aws.String(url.QueryEscape("docs/annual report+notes.txt")) // docs%2Fannual+report%2Bnotes.txt
+```
+
+```js
+CopySource: `docs/${key.split("/").map(encodeURIComponent).join("/")}` // docs/annual%20report%2Bnotes.txt
+```
+
+Without the escaping, a key holding a `+` is not found: the copy fails with `NoSuchKey`, here as on AWS.
+
 ## S3 SSE-C and Object Lock
 
 AWS refuses SSE-C (customer-provided keys) over plain HTTP, and, since April 2026, on every new bucket until its encryption configuration unblocks it. understudy does both, so SSE-C needs the TLS listener and an unblocked bucket:
