@@ -1603,7 +1603,7 @@ Raw operations:
 | ListQueueTags | full | inferred, 1 of 7 claims |  |
 | ListQueues | full | aws-recorded, 4 of 4 claims |  |
 | PurgeQueue | full | inferred, 1 of 7 claims |  |
-| SendMessageBatch | full | inferred, 7 of 14 claims |  |
+| SendMessageBatch | full | inferred, 8 of 16 claims |  |
 | SetQueueAttributes | full | inferred, 1 of 9 claims |  |
 | StartMessageMoveTask | full | aws-recorded, 4 of 4 claims |  |
 | TagQueue | full | inferred, 1 of 7 claims |  |
@@ -1615,7 +1615,7 @@ Raw operations:
 | DeleteMessageBatch | partial | inferred, 2 of 9 claims | a receipt handle of a queue in another account or Region, or of a message gone from another queue, is reported successful as one of a deleted message, where AWS fails it as not valid for this queue by inference from sqs/R01 06-delete-batch |
 | ReceiveMessage | partial | contradicted (sqs/R01/02-recv1.json), 15 of 33 claims | a message's Attributes are sorted by name, where AWS writes them in an order of its own |
 | RemovePermission | partial | inferred, 1 of 7 claims | statements are stored in the queue's Policy attribute, evaluated under iam.enforce=advise, which journals each denial, and enforced under iam.enforce=enforce; conditions on keys understudy cannot compute evaluate as absent and journal an advisory naming the key |
-| SendMessage | partial | inferred, 8 of 26 claims | a message SNS or S3 delivers shows SenderId <role id>:AWS-CLOUDCAST or <role id>:S3-PROD-END with one fixed AROA role id for the partition, where AWS shows role ids of its own (inferred) |
+| SendMessage | partial | inferred, 9 of 28 claims | a message SNS or S3 delivers shows SenderId <role id>:AWS-CLOUDCAST or <role id>:S3-PROD-END with one fixed AROA role id for the partition, where AWS shows role ids of its own (inferred); a message takes the 100 message attributes AWS documents since 2026-12-21, and one with more is refused, here and as a SendMessageBatch entry, with the code and text AWS recorded for the limit of 10 and the new numbers (inferred: AWS's answer past 100 is unrecorded) |
 
 Internal operations:
 
@@ -1803,7 +1803,7 @@ Internal operations:
 
 Named behavior choice points, labelled by what backs their values, with the research they rest on and the parity scenario step that settles them, or why none does. A recorded deviation, where AWS was recorded doing otherwise, keeps the label of understudy's own choice and a reason that opens "AWS contradicts it". The count and order follow the label the code states; the Label column shows the recording's verdict where a replayed step settles or contradicts the switch.
 
-276 switches: 151 aws-recorded, 2 third-party-recorded, 22 aws-doc, 101 inferred.
+278 switches: 151 aws-recorded, 2 third-party-recorded, 23 aws-doc, 102 inferred.
 
 | Switch | Value | Label | Reference | Settled by |
 |---|---|---|---|---|
@@ -1981,6 +1981,7 @@ Named behavior choice points, labelled by what backs their values, with the rese
 | `sfn.status-event.dates` | `epoch-milliseconds-null-while-running` | aws-doc | docs/research/stepfunctions-api.md#67-status-change-events | none: unrecorded: SFN-17 waits in the recording queue (stepfunctions-api.md 14.18) |
 | `sfn.status-event.timed-out-error` | `States.Timeout` | aws-doc | docs/research/stepfunctions-api.md#67-status-change-events | none: unrecorded: SFN-17 waits in the recording queue (stepfunctions-api.md 14.18) |
 | `sfn.status-event.unsuccessful-detail` | `documented-examples` | aws-doc | docs/research/stepfunctions-api.md#67-status-change-events | none: unrecorded: SFN-17 waits in the recording queue (stepfunctions-api.md 14.18) |
+| `sqs.message-attributes.limit` | `100` | aws-doc | docs/research/sqs.md#61-sendmessage-validation-order-and-rules | none: unrecorded: SQS-07 waits in the recording queue (sqs.md 14.2); sqs/R11 x-send-11-attributes recorded the limit of 10 on 2026-10-14, before AWS raised it |
 | `sqs.policy.limits` | `bytes-and-statements` | aws-doc | docs/research/sqs.md#4-queue-attributes | none: unrecorded: no recording exceeds a Policy limit |
 | `apigateway.invoke.routing` | `{{403 {"message":"Forbidden"} ForbiddenException} {403 {"message":"Forbidden"} ForbiddenException} {true false}}` | inferred | docs/research/apigateway-rest.md#47-gateway-responses-and-error-bodies | none: unrecorded: the answer to an unknown API id, whose host does not resolve (APIGW1-07 recorded the rest) |
 | `apigateway.lambda.permission` | `{<api-id>/<stage>/<METHOD>/<resource path template without its leading slash>; ANY as written for an ANY method; an empty last segment for the root resource {500 {"message": "Internal server error"} InternalServerErrorException}}` | inferred | docs/research/apigateway-rest.md#54-how-api-gateway-invokes-the-function | none: unrecorded: the SourceARN form; APIGW1-15 granted <api-id>/* and recorded only the denial |
@@ -2077,6 +2078,7 @@ Named behavior choice points, labelled by what backs their values, with the rese
 | `sqs.fifo.duplicate` | `original-message-id-and-sequence` | inferred | docs/research/sqs.md#82-deduplication | none: unrecorded: no recording shows what a suppressed FIFO duplicate send answers |
 | `sqs.fifo.receipt-expiry` | `delete-and-change-visibility` | inferred | docs/research/sqs.md#72-receipt-handles-deletemessage-changemessagevisibility | none: sqs/R01#07-fifo-delete-expired and #07-fifo-delete-h1-after-rereceive record the DeleteMessage half only; ChangeMessageVisibility on an expired FIFO handle is unrecorded |
 | `sqs.fifo.sequence-number` | `20-digit-decimal-per-queue` | inferred | docs/research/sqs.md#3-identifiers-and-formats | none: sqs/R01#07-fifo-recv1 records the 20-digit form but not how the numbers count |
+| `sqs.message-attributes.over-limit` | `InvalidParameterValue-with-the-text-recorded-for-the-limit-of-10` | inferred | docs/research/sqs.md#61-sendmessage-validation-order-and-rules | none: unrecorded: SQS-07 waits in the recording queue (sqs.md 14.2); sqs/R11 x-send-11-attributes recorded the limit of 10 on 2026-10-14, before AWS raised it |
 | `sqs.queueDeletedRecently` | `ignore` | inferred | docs/ARCHITECTURE.md#9-the-clock | none: a deliberate departure from AWS (ARCHITECTURE.md 9), which a recording does not change |
 | `sqs.sse-kms.data-key` | `generate-on-every-send` | inferred | docs/research/sqs.md#4-queue-attributes | none: unrecorded: IAM-ENF-29 records a first send only |
 | `sqs.sse-kms.delivery-source-keys` | `as-send-message` | inferred | docs/research/iam-enforcement-surfaces.md#8.1 | none: unrecorded: for SNS, AWS documents a key policy on aws:SourceAccount and the AWS CDK writes one on aws:SourceArn, the topic's ARN; inferred for S3 (the bucket and its owner) and EventBridge (the rule and its account), which AWS only lists as supporting aws:SourceArn with an encrypted queue (iam-enforcement-surfaces.md 8.1) |
