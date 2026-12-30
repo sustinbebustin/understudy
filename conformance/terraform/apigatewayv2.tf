@@ -4,7 +4,8 @@
 # $default stage with automatic deployment, and a named stage serving an
 # explicit deployment (apigateway-http.md 13.6). The update step changes the
 # API's description and tags, the 2.0 integration's timeout, the named
-# stage's variables, and adds a route, which replaces the deployment: the
+# stage's variables, removes the description and version of a second API,
+# and adds a route, which replaces the deployment: the
 # deployment's triggers force a new one, create_before_destroy creates it and
 # repoints the stage before the old one is deleted, since understudy refuses
 # to delete a deployment a stage serves. run.sh calls the routes through the
@@ -123,6 +124,18 @@ resource "aws_apigatewayv2_api" "this" {
       error_message = "execution_arn is ${self.execution_arn}; apigateway-http.md 9.7 expects arn:${local.partition}:execute-api:${local.region}::${self.id} (no account) under this provider block."
     }
   }
+}
+
+# An API whose description and version the update removes. The provider
+# sends a removed argument as the empty string, both in one UpdateApi, and
+# AWS clears them: its acceptance test TestAccAPIGatewayV2API_allAttributesHTTP
+# takes these two steps (apigateway-http.md 2.4, 9.1; inferred, APIGW2-19).
+# The plan after the update is empty only if both then read back unset.
+resource "aws_apigatewayv2_api" "cleared" {
+  name          = "${var.name_prefix}-cleared"
+  protocol_type = "HTTP"
+  description   = local.updated ? null : "Removed by the update"
+  version       = local.updated ? null : "v1"
 }
 
 # integration_method is left out: Terraform suppresses the POST AWS reads

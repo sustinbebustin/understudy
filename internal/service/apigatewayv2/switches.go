@@ -175,6 +175,19 @@ type PayloadChoices struct {
 	V1Query  Pick
 }
 
+// EmptyUpdate is the value of apigatewayv2.api.empty-update: what
+// UpdateApi does with a description or a version sent as "", which is how
+// Terraform removes one (apigateway-http.md 2.4, 9.1).
+type EmptyUpdate struct {
+	// VersionMin is the fewest characters UpdateApi takes for a version,
+	// where CreateApi takes 1.
+	VersionMin int
+	// Clears removes the stored description or version, so the answer,
+	// GetApi and GetApis leave the member out; false stores "", which
+	// they answer.
+	Clears bool
+}
+
 // researchRef is the research note every switch points into.
 const researchRef = "docs/research/apigateway-http.md#"
 
@@ -331,6 +344,32 @@ func PayloadSwitch() fidelity.Switch[PayloadChoices] {
 	}
 }
 
+// EmptyUpdateSwitch is apigatewayv2.api.empty-update (2.4, 9.1). No
+// recording sends an empty version or description. The Terraform
+// provider's acceptance tests TestAccAPIGatewayV2API_allAttributesHTTP and
+// TestAccAPIGatewayV2API_allAttributesWebSocket remove both arguments from
+// an API, which sends one UpdateApi with both empty, and then read both
+// back empty; their passes against AWS are posted (runs of 2026-04-15 and
+// 2025-04-06). So AWS takes the call and clears the members, against the
+// model's documentation of the version's shape as 1 to 64 characters,
+// which no length trait enforces. Whether AWS then leaves the members out
+// or answers "" is not known, since the provider reads both alike;
+// understudy leaves them out, as it does one never set. CreateApi keeps
+// 1 to 64: nothing shows AWS taking an empty version there. APIGW2-19
+// would record all of it (14.19).
+func EmptyUpdateSwitch() fidelity.Switch[EmptyUpdate] {
+	return fidelity.Switch[EmptyUpdate]{
+		Name:   "apigatewayv2.api.empty-update",
+		Value:  EmptyUpdate{VersionMin: 0, Clears: true},
+		Label:  evidence.Inferred,
+		Ref:    researchRef + "24-constraints-what-the-model-carries-and-what-it-does-not",
+		Record: "APIGW2-19",
+		Ops:    []string{"apigatewayv2.UpdateApi", "apigatewayv2.GetApi", "apigatewayv2.GetApis"},
+		Settles: fidelity.NoScenario{Reason: "unrecorded: APIGW2-19 waits in the recording queue (apigateway-http.md 14.19); " +
+			"the Terraform provider's acceptance tests, whose passes against AWS are posted, need UpdateApi to take an empty version and description and both to read back empty"},
+	}
+}
+
 // Switches lists the behaviors the service chose without AWS-recorded
 // evidence.
 func (*Service) Switches() []fidelity.Entry {
@@ -340,5 +379,6 @@ func (*Service) Switches() []fidelity.Entry {
 		RouteMatchingSwitch().Entry(),
 		FrontAnswersSwitch().Entry(),
 		PayloadSwitch().Entry(),
+		EmptyUpdateSwitch().Entry(),
 	}
 }

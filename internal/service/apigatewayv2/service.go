@@ -63,6 +63,14 @@ const (
 		"corsConfiguration is stored and returned, and a data-plane request with an Origin header to an API that has one answers 501 (CORS is not applied); " +
 		"ipAddressType is stored without effect; " +
 		"ApiEndpoint names the emulator (http://<api-id>.execute-api.<region>.localhost:<port>), not amazonaws.com"
+	// createVersionNote and emptyUpdateNote disclose the two halves of
+	// checkAPIMembers' version minimum, neither recorded: CreateApi's 1 is
+	// Terraform's validator, and UpdateApi's 0 with the clearing is the
+	// apigatewayv2.api.empty-update switch (apigateway-http.md 2.4, 9.1).
+	createVersionNote = "an empty version is refused, which no source shows AWS doing on a create (inferred)"
+	emptyUpdateNote   = "an empty version or description clears the member, and the answer, GetApi and GetApis then leave it out " +
+		"(inferred from the Terraform provider's acceptance tests, which pass against AWS; unrecorded, APIGW2-19: " +
+		`whether AWS leaves the member out or answers "" is not known)`
 	routeNote = "authorizationType JWT and CUSTOM, authorizerId and authorizationScopes answer NotImplemented (authorizers are not emulated); " +
 		"a route with AWS_IAM is stored and a request it matches answers 501; " +
 		"WebSocket-only members are stored and echoed without effect"
@@ -118,13 +126,13 @@ func New(d kernel.ServiceDeps, o Options) *Service {
 		index:    apiIndex{scopes: map[string]aws.Scope{}},
 	}
 	b := apigatewayv2api.NewBinder(d.Binder)
-	b.CreateApi(s.createAPI, partial(apiNote+"; "+tagsNote), kernel.WithCheck(checkCreateAPI),
+	b.CreateApi(s.createAPI, partial(apiNote+"; "+createVersionNote+"; "+tagsNote), kernel.WithCheck(checkCreateAPI),
 		kernel.WithResources(apisCollection[apigatewayv2api.CreateApiInput]))
 	b.GetApis(s.getAPIs, partial("lists by id ascending, inferred: APIGW2-03 recorded one page, so the order is not recorded, but the nextToken form is"),
 		kernel.WithResources(apisCollection[apigatewayv2api.GetApisInput]))
 	b.GetApi(s.getAPI, registry.Partial{Note: baseNote},
 		kernel.WithResources(apiItem(func(in *apigatewayv2api.GetApiInput) string { return in.ApiId })))
-	b.UpdateApi(s.updateAPI, partial(apiNote), kernel.WithCheck(checkUpdateAPI),
+	b.UpdateApi(s.updateAPI, partial(apiNote+"; "+emptyUpdateNote), kernel.WithCheck(checkUpdateAPI),
 		kernel.WithResources(apiItem(func(in *apigatewayv2api.UpdateApiInput) string { return in.ApiId })))
 	b.DeleteApi(s.deleteAPI, registry.Partial{Note: baseNote},
 		kernel.WithResources(apiItem(func(in *apigatewayv2api.DeleteApiInput) string { return in.ApiId })))

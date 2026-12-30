@@ -17,10 +17,13 @@ import (
 )
 
 // Lengths of an API's members, in characters (apigateway-http.md 13.5).
+// minCreateVersionLen holds for CreateApi; UpdateApi's minimum is the
+// apigatewayv2.api.empty-update switch's.
 const (
-	maxNameLen        = 128
-	maxDescriptionLen = 1024
-	maxVersionLen     = 64
+	maxNameLen          = 128
+	maxDescriptionLen   = 1024
+	minCreateVersionLen = 1
+	maxVersionLen       = 64
 )
 
 // The selection expressions of an HTTP API. AWS returns the unbraced route
@@ -45,18 +48,20 @@ func checkCreateAPI(in *apigatewayv2api.CreateApiInput) *awserr.Error {
 	if err := refuseQuickCreate(op, in.Target, in.RouteKey, in.CredentialsArn); err != nil {
 		return err
 	}
-	if err := checkAPIMembers(&in.Name, in.Description, in.Version, in.RouteSelectionExpression); err != nil {
+	if err := checkAPIMembers(&in.Name, in.Description, in.Version, minCreateVersionLen, in.RouteSelectionExpression); err != nil {
 		return err
 	}
 	return checkTags("tags", in.Tags)
 }
 
-// checkUpdateAPI is checkCreateAPI for the members an UpdateApi carries.
+// checkUpdateAPI is checkCreateAPI for the members an UpdateApi carries,
+// except that its version may be empty, which is how Terraform removes
+// one: the apigatewayv2.api.empty-update switch (apigateway-http.md 2.4).
 func checkUpdateAPI(in *apigatewayv2api.UpdateApiInput) *awserr.Error {
 	if err := refuseQuickCreate("UpdateApi", in.Target, in.RouteKey, in.CredentialsArn); err != nil {
 		return err
 	}
-	return checkAPIMembers(in.Name, in.Description, in.Version, in.RouteSelectionExpression)
+	return checkAPIMembers(in.Name, in.Description, in.Version, EmptyUpdateSwitch().Value.VersionMin, in.RouteSelectionExpression)
 }
 
 // refuseQuickCreate refuses quick create: Target, RouteKey and
@@ -74,10 +79,12 @@ func refuseQuickCreate(op string, target, routeKey, credentials *string) *awserr
 }
 
 // checkAPIMembers checks the members of an API that are present: name
-// 1..128, description 0..1024 and version 1..64 characters (13.5), and a
-// route selection expression of an HTTP API. The texts are inferred
-// (APIGW2-01) and name the constraint.
-func checkAPIMembers(name, description, version, routeSelection *string) *awserr.Error {
+// 1..128, description 0..1024 and version minVersion..64 characters
+// (13.5), and a route selection expression of an HTTP API. The bounds are
+// Terraform's validators, which run on a configured value only, so they
+// are inferred for AWS (2.4); the texts are inferred too (APIGW2-01) and
+// name the constraint.
+func checkAPIMembers(name, description, version *string, minVersion int, routeSelection *string) *awserr.Error {
 	for _, l := range []struct {
 		member         string
 		value          *string
@@ -85,7 +92,7 @@ func checkAPIMembers(name, description, version, routeSelection *string) *awserr
 	}{
 		{"name", name, 1, maxNameLen},
 		{"description", description, 0, maxDescriptionLen},
-		{"version", version, 1, maxVersionLen},
+		{"version", version, minVersion, maxVersionLen},
 	} {
 		if l.value == nil {
 			continue
@@ -190,9 +197,11 @@ func (s *Service) getAPIs(_ context.Context, c *kernel.Call, in *apigatewayv2api
 }
 
 // updateAPI replaces the members an UpdateApi carries and keeps the rest; a
-// CORS configuration merges into the stored one (mergeCORS).
+// CORS configuration merges into the stored one (mergeCORS), and a
+// description or version sent empty is cleared (emptied).
 func (s *Service) updateAPI(_ context.Context, c *kernel.Call, in *apigatewayv2api.UpdateApiInput) (*apigatewayv2api.UpdateApiOutput, *awserr.Error) {
 	scope := c.Scope()
+	clears := EmptyUpdateSwitch().Value.Clears
 	api, err := writeAPI(s, c, in.ApiId, func(a *API, _ clock.Instant) (API, *awserr.Error) {
 		a.Name = deref(in.Name, a.Name)
 		a.RouteSelectionExpression = deref(in.RouteSelectionExpression, a.RouteSelectionExpression)
@@ -200,10 +209,10 @@ func (s *Service) updateAPI(_ context.Context, c *kernel.Call, in *apigatewayv2a
 		a.DisableExecuteAPIEndpoint = deref(in.DisableExecuteApiEndpoint, a.DisableExecuteAPIEndpoint)
 		a.IPAddressType = string(deref(in.IpAddressType, apigatewayv2api.IpAddressType(a.IPAddressType)))
 		if in.Description != nil {
-			a.Description = clonePtr(in.Description)
+			a.Description = emptied(in.Description, clears)
 		}
 		if in.Version != nil {
-			a.Version = clonePtr(in.Version)
+			a.Version = emptied(in.Version, clears)
 		}
 		if in.CorsConfiguration != nil {
 			stored := a.CORS
@@ -225,6 +234,18 @@ func (s *Service) updateAPI(_ context.Context, c *kernel.Call, in *apigatewayv2a
 	}
 	out := apigatewayv2api.UpdateApiOutput(api.output(scope, c.Endpoint()))
 	return &out, nil
+}
+
+// emptied is the description or version an UpdateApi sent, as the API
+// stores it: a copy, or none for an empty one when clears, so the outputs
+// leave the member out as they do one never set. The
+// apigatewayv2.api.empty-update switch decides clears (apigateway-http.md
+// 2.4, 9.1).
+func emptied(sent *string, clears bool) *string {
+	if clears && *sent == "" {
+		return nil
+	}
+	return clonePtr(sent)
 }
 
 // deleteAPI removes an API with its routes, integrations, stages and
