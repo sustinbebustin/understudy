@@ -1,0 +1,156 @@
+package ec2
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/sustinbebustin/understudy/internal/api/ec2api"
+	"github.com/sustinbebustin/understudy/internal/awserr"
+	"github.com/sustinbebustin/understudy/internal/paging"
+)
+
+// attributes are the filters a listing takes, each with the values of an
+// item it is matched against; tag:<key>, tag-key and tag come from tagsOf
+// (the filter documentation of the model, ec2.md 6). A nil function is a
+// filter AWS documents over something understudy does not hold.
+type attributes[T any] map[string]func(T) []string
+
+// matching returns the items every filter matches: one whose values hold a
+// pattern of the filter's, where * stands for any run of characters and ?
+// for one, and a backslash takes the next character as it is.
+func matching[T any](operation string, items []T, filters []ec2api.Filter, known attributes[T], tagsOf func(T) map[string]string) ([]T, *awserr.Error) {
+	for _, f := range filters {
+		values, err := attributeOf(operation, f, known, tagsOf)
+		if err != nil {
+			return nil, err
+		}
+		items = slices.DeleteFunc(slices.Clone(items), func(item T) bool {
+			held := values(item)
+			return !slices.ContainsFunc(f.Values, func(pattern string) bool {
+				return slices.ContainsFunc(held, func(v string) bool { return like(pattern, v) })
+			})
+		})
+	}
+	return items, nil
+}
+
+// attributeOf returns the values of an item that f is matched against.
+func attributeOf[T any](operation string, f ec2api.Filter, known attributes[T], tagsOf func(T) map[string]string) (func(T) []string, *awserr.Error) {
+	if f.Name == nil {
+		return nil, errInvalidFilter("null")
+	}
+	if key, ok := strings.CutPrefix(*f.Name, "tag:"); ok {
+		return func(item T) []string {
+			if v, ok := tagsOf(item)[key]; ok {
+				return []string{v}
+			}
+			return nil
+		}, nil
+	}
+	if *f.Name == "tag-key" {
+		return func(item T) []string {
+			tags := tagsOf(item)
+			keys := make([]string, 0, len(tags))
+			for k := range tags {
+				keys = append(keys, k)
+			}
+			return keys
+		}, nil
+	}
+	values, ok := known[*f.Name]
+	switch {
+	case !ok:
+		return nil, errInvalidFilter(*f.Name)
+	case values == nil:
+		return nil, errNotImplemented("the filter "+*f.Name, operation)
+	}
+	return values, nil
+}
+
+// like reports whether value matches the filter value pattern whole.
+func like(pattern, value string) bool {
+	// star and resume are where to go back to when a later part of the
+	// pattern fails: past the last * and one character further into value.
+	star, resume := -1, 0
+	p, v := 0, 0
+	for v < len(value) {
+		switch {
+		case p < len(pattern) && pattern[p] == '*':
+			star, resume = p+1, v
+			p++
+			continue
+		case p < len(pattern) && pattern[p] == '?':
+			p, v = p+1, v+1
+			continue
+		case p < len(pattern):
+			at := p
+			if pattern[p] == '\\' && p+1 < len(pattern) {
+				at = p + 1
+			}
+			if pattern[at] == value[v] {
+				p, v = at+1, v+1
+				continue
+			}
+		}
+		if star < 0 {
+			return false
+		}
+		resume++
+		p, v = star, resume
+	}
+	return strings.Trim(pattern[p:], "*") == ""
+}
+
+// one is the value list of an attribute an item always has.
+func one[T any](value func(T) string) func(T) []string {
+	return func(item T) []string { return []string{value(item)} }
+}
+
+// always is the value list of an attribute every item has with one value.
+func always[T any](value string) func(T) []string {
+	return func(T) []string { return []string{value} }
+}
+
+// none is the value list of an attribute no item here has, such as an IPv6
+// block: AWS matches the filter against nothing on such an item too.
+func none[T any](T) []string { return nil }
+
+// maxPage is the items a listing returns without MaxResults and the most
+// one may ask for (ec2.md 6).
+const maxPage = 1000
+
+// page cuts the page of items at token, MaxResults long, in id order. It
+// sorts pointers, so that every listing shares one copy of the sort code
+// (ADR 0001, amendment 2026-11-11).
+func page[T any](listing string, items []T, id func(T) string, maxResults *int32, token *string) (paging.Page[*T], *awserr.Error) {
+	limit := maxPage
+	if maxResults != nil {
+		limit = min(max(int(*maxResults), 1), maxPage)
+	}
+	refs := make([]*T, 0, len(items))
+	for i := range items {
+		refs = append(refs, &items[i])
+	}
+	p, err := paging.SortedKeyset(paging.Listing("ec2."+listing), refs, func(item *T) string { return id(*item) }, limit, token)
+	if err != nil {
+		return paging.Page[*T]{}, errInvalidToken()
+	}
+	return p, nil
+}
+
+// named keeps the items whose id is in ids, all of them when ids is empty;
+// an id no item has is refused with missing.
+func named[T any](items []T, ids []string, id func(T) string, missing func(string) *awserr.Error) ([]T, *awserr.Error) {
+	if len(ids) == 0 {
+		return items, nil
+	}
+	for _, want := range ids {
+		if !slices.ContainsFunc(items, func(item T) bool { return id(item) == want }) {
+			return nil, missing(want)
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(items), func(item T) bool { return !slices.Contains(ids, id(item)) }), nil
+}
+
+func boolText(b bool) string { return strconv.FormatBool(b) }
