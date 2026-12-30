@@ -11,9 +11,11 @@ import (
 )
 
 // attributes are the filters a listing takes, each with the values of an
-// item it is matched against; tag:<key>, tag-key and tag come from tagsOf
-// (the filter documentation of the model, ec2.md 6). A nil function is a
-// filter AWS documents over something understudy does not hold.
+// item it is matched against (the filter documentation of the model, ec2.md
+// 6). tag:<key> and tag-key come from tagsOf instead; tag alone is no
+// filter: the documentation uses it as the heading of tag:<key>. A nil
+// function is a filter AWS documents over something understudy does not
+// hold.
 type attributes[T any] map[string]func(T) []string
 
 // matching returns the items every filter matches: one whose values hold a
@@ -68,27 +70,29 @@ func attributeOf[T any](operation string, f ec2api.Filter, known attributes[T], 
 	return values, nil
 }
 
-// like reports whether value matches the filter value pattern whole.
+// like reports whether value matches the filter value pattern whole, by
+// character.
 func like(pattern, value string) bool {
+	pat, val := []rune(pattern), []rune(value)
 	// star and resume are where to go back to when a later part of the
 	// pattern fails: past the last * and one character further into value.
 	star, resume := -1, 0
 	p, v := 0, 0
-	for v < len(value) {
+	for v < len(val) {
 		switch {
-		case p < len(pattern) && pattern[p] == '*':
+		case p < len(pat) && pat[p] == '*':
 			star, resume = p+1, v
 			p++
 			continue
-		case p < len(pattern) && pattern[p] == '?':
+		case p < len(pat) && pat[p] == '?':
 			p, v = p+1, v+1
 			continue
-		case p < len(pattern):
+		case p < len(pat):
 			at := p
-			if pattern[p] == '\\' && p+1 < len(pattern) {
+			if pat[p] == '\\' && p+1 < len(pat) {
 				at = p + 1
 			}
-			if pattern[at] == value[v] {
+			if pat[at] == val[v] {
 				p, v = at+1, v+1
 				continue
 			}
@@ -99,7 +103,7 @@ func like(pattern, value string) bool {
 		resume++
 		p, v = star, resume
 	}
-	return strings.Trim(pattern[p:], "*") == ""
+	return !slices.ContainsFunc(pat[p:], func(r rune) bool { return r != '*' })
 }
 
 // one is the value list of an attribute an item always has.

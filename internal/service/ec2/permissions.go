@@ -25,18 +25,20 @@ func protocolOf(text *string) (string, *awserr.Error) {
 		return name, nil
 	case "all":
 		return allProtocols, nil
-	case "6":
-		return "tcp", nil
-	case "17":
-		return "udp", nil
-	case "1":
-		return "icmp", nil
-	case "58":
-		return "icmpv6", nil
 	}
 	n, err := strconv.ParseUint(name, 10, 8)
 	if err != nil {
 		return "", errInvalidValue("Invalid value '" + *text + "' for IP protocol. Unknown protocol.")
+	}
+	switch n {
+	case 1:
+		return "icmp", nil
+	case 6:
+		return "tcp", nil
+	case 17:
+		return "udp", nil
+	case 58:
+		return "icmpv6", nil
 	}
 	return strconv.FormatUint(n, 10), nil
 }

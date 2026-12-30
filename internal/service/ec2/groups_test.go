@@ -181,6 +181,7 @@ func TestDescribeSecurityGroups(t *testing.T) {
 	run(t, prod, func(h *harness) {
 		web := h.create("web", prodVPC)
 		db := h.create("db", prodVPC)
+		must(h, ec2api.OpCreateTags, &ec2api.CreateTagsInput{Resources: []string{db}, Tags: []ec2api.Tag{{Key: new("city"), Value: new("Zürich")}}})
 		must(h, ec2api.OpAuthorizeSecurityGroupIngress, &ec2api.AuthorizeSecurityGroupIngressInput{GroupId: &db, IpPermissions: []ec2api.IpPermission{
 			{IpProtocol: new("tcp"), FromPort: new(int32(5432)), ToPort: new(int32(5432)), UserIdGroupPairs: []ec2api.UserIdGroupPair{{GroupId: &web}}, IpRanges: []ec2api.IpRange{{CidrIp: new("10.0.0.0/16")}}},
 		}})
@@ -194,6 +195,7 @@ func TestDescribeSecurityGroups(t *testing.T) {
 			{"a rule's group", []ec2api.Filter{filter("ip-permission.group-id", web)}, []string{db}},
 			{"a rule's group by name", []ec2api.Filter{filter("ip-permission.group-name", "web")}, []string{db}},
 			{"a rule's block", []ec2api.Filter{filter("ip-permission.cidr", "10.0.0.0/16")}, []string{db}},
+			{"a question mark is a character, not a byte", []ec2api.Filter{filter("tag:city", "Z?rich")}, []string{db}},
 		} {
 			groups := must(h, ec2api.OpDescribeSecurityGroups, &ec2api.DescribeSecurityGroupsInput{Filters: c.filters}).SecurityGroups
 			got := make([]string, 0, len(groups))
