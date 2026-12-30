@@ -85,9 +85,11 @@ import (
 //   - One batch is in flight per mapping, so a FIFO queue's message groups
 //     are processed one batch at a time: stricter than AWS's one batch per
 //     group, and never out of order.
-//   - While a drain holds the function's invocations no step starts, so
-//     the messages stay in the queue and none spends a receive on an
-//     invocation the drain refuses.
+//   - While a drain holds the function's invocations no step starts, so a
+//     backlog stays in the queue and spends no receives on invocations the
+//     drain refuses. The drain does not wait for a step already under way:
+//     what that one receives after the hold began is refused, and returns
+//     to the queue with its visibility timeout.
 //   - After a reset or load, RearmPollers reconciles the pollers. A poller
 //     whose mapping's cell was replaced gives back what it held without
 //     invoking it, since those messages belong to the state before; a

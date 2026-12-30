@@ -251,8 +251,8 @@ func byCaller(s *script) map[string]int {
 	return n
 }
 
-// A poller that is running when a drain begins takes nothing more from its
-// queue until RearmPollers follows: a receive whose invocation the drain
+// A poller that is idle when a drain begins takes nothing from its queue
+// until RearmPollers follows: a receive whose invocation the drain
 // refuses would spend one of the message's receives. A poller working
 // through a backlog of the replaced state would otherwise go on receiving
 // up to the instant the hold ends, and so could take a message of the

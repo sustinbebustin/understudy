@@ -25,8 +25,9 @@ type Drainer interface {
 	Name() ref.ServiceID
 	// Drain returns once the running invocations of scope have ended and
 	// their environments are stopped. From its call on no invocation of
-	// scope starts, and no poller there begins to read its source, until
-	// PollerRearmer.RearmPollers.
+	// scope starts, and no poller there starts a step, until
+	// PollerRearmer.RearmPollers. It does not wait for a step already under
+	// way, which can still receive a batch whose invocation is refused.
 	Drain(ctx context.Context, scope kernel.ResetScope) error
 }
 
