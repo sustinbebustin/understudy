@@ -1429,7 +1429,8 @@ sleep 10
 inv 34-throttled "$U/s1/px"
 aws lambda delete-function-concurrency --function-name "$P-apigw1-echo"
 
-# a function in a VPC stays Pending while its network interface is made
+# a function in a VPC stays Pending while its network interface is made; the integration's
+# credentials role may invoke it from the start, so it needs no add-permission while Pending
 aws iam attach-role-policy --role-name "$P-role" --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
 sleep 15
 SN=$(aws ec2 describe-subnets --filters Name=default-for-az,Values=true --query 'Subnets[0].SubnetId' --output text)
@@ -1438,12 +1439,10 @@ SG=$(aws ec2 describe-security-groups --filters Name=vpc-id,Values="$VPC" Name=g
 PD=$(res pending)
 aws apigateway put-method --rest-api-id "$API" --resource-id "$PD" --http-method GET --authorization-type NONE >/dev/null
 aws apigateway put-integration --rest-api-id "$API" --resource-id "$PD" --http-method GET --type AWS_PROXY \
-  --integration-http-method POST --uri "${LURI/$P-apigw1-echo/$P-apigw1-pending}" >/dev/null
+  --integration-http-method POST --uri "${LURI/$P-apigw1-echo/$P-apigw1-pending}" --credentials "$CRED" >/dev/null
 deploy
 aws lambda create-function --function-name "$P-apigw1-pending" --runtime python3.13 --handler echo.handler \
   --role "arn:aws:iam::$A:role/$P-role" --zip-file fileb://echo.zip --vpc-config "SubnetIds=$SN,SecurityGroupIds=$SG" >/dev/null
-aws lambda add-permission --function-name "$P-apigw1-pending" --statement-id apigw1 --action lambda:InvokeFunction \
-  --principal apigateway.amazonaws.com --source-arn "arn:aws:execute-api:$R:$A:$API/*" >/dev/null
 for n in $(seq 1 30); do   # until a step after State reads Active; the interface can take two minutes
   aws lambda get-function-configuration --function-name "$P-apigw1-pending" --query State --output text >"34-state-$n.txt"
   inv "34-not-active-$n" "$U/s1/pending"
@@ -1451,7 +1450,7 @@ for n in $(seq 1 30); do   # until a step after State reads Active; the interfac
 done
 ```
 
-Expected: `34-throttled` is 500 `{"message": "Internal server error"}`; its `x-amzn-ErrorType` is the open point. A `34-not-active-<n>` counts only when `34-state-<n>.txt` reads `Pending`: a 500 then is either the refusal or a permission that has not propagated yet. A 200 in the first step after the state reads `Active` shows the permission was in place, so the last `Pending` step was the refusal. Cost USD 0.00, 5 minutes. Teardown: `aws lambda delete-function --function-name "$P-apigw1-pending"` and `aws iam detach-role-policy --role-name "$P-role" --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole`.
+Expected: `34-throttled` is 500 `{"message": "Internal server error"}`; its `x-amzn-ErrorType` is the open point. A `34-not-active-<n>` counts only when `34-state-<n>.txt` reads `Pending` before and after it (`<n>` and `<n+1>`). The integration names `$CRED`, whose policy allows `lambda:InvokeFunction` since 13.1, because a resource policy would leave two causes for a 500: [functions-states](https://docs.aws.amazon.com/lambda/latest/dg/functions-states.html) (read 2026-12-30) says that while a function is `Pending` "Any invocations or other API actions that operate on the function fail", so `AddPermission` may be refused, and the missing permission answers the 500 of APIGW1-15. A 200 once the state reads `Active` shows that the role works; without one the case settles nothing. Cost USD 0.00, 5 minutes. Teardown: `aws lambda delete-function --function-name "$P-apigw1-pending"` and `aws iam detach-role-policy --role-name "$P-role" --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole`.
 
 ### 13.25 APIGW1-35: an event over Lambda's 6 MB
 

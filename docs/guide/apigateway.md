@@ -363,7 +363,7 @@ aws lambda add-permission --function-name pets --statement-id apigateway --actio
 
 The function gets the REST proxy event (payload format 1.0) and answers in the REST proxy format: `statusCode` and `body`, with `Content-Type: application/json` unless it sets one. As on AWS, API Gateway may invoke the function only if its resource policy says so: before `add-permission` a request answers `500 {"message": "Internal server error"}` and the function does not run, whatever `iam.enforce` says.
 
-The status tells whether the function ran. When Lambda refuses the invocation, for example because the function's reserved concurrency is used up, the answer is the same 500; when the function ran and failed, or returned something that is not a proxy response, it is `502 {"message": "Internal server error"}`. Reserved concurrency 0 switches the function off:
+When Lambda refuses the invocation, for example because the function's reserved concurrency is used up, the answer is the same 500. When the function ran and failed, or returned something that is not a proxy response, it is `502 {"message": "Internal server error"}`. A request whose event would be over Lambda's 6 MB also answers that 502, although the function does not run; what AWS answers is unrecorded. Reserved concurrency 0 switches the function off:
 
 ```sh
 aws lambda put-function-concurrency --function-name pets --reserved-concurrent-executions 0
