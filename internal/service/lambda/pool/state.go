@@ -262,10 +262,23 @@ type FunctionVersion struct {
 	Version string
 }
 
+// InScope selects every environment of the functions in the accounts and
+// Regions it accepts, all versions and generations. It asks the pool, not
+// its caller's record of which functions have environments, so it reaches
+// one that entered the pool after that record was last read.
+type InScope func(aws.Scope) bool
+
 // All selects every environment.
 type All struct{}
 
 func (Key) isSelector()             {}
 func (Function) isSelector()        {}
 func (FunctionVersion) isSelector() {}
+func (InScope) isSelector()         {}
 func (All) isSelector()             {}
+
+// scopeOf is the account and Region f lives in, in the partition its ARN
+// names.
+func scopeOf(f launcher.Function) aws.Scope {
+	return aws.Scope{Partition: aws.PartitionAWS(), Account: f.Account, Region: f.Region}
+}
