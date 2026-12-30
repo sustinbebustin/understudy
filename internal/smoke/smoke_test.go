@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/xml"
 	"hash/crc32"
 	"net/http"
 	"net/url"
@@ -94,6 +95,7 @@ func (w *workload) run(t *testing.T) {
 		{"ses", w.ses},
 		{"sesv2", w.sesv2},
 		{"scheduler", w.scheduler},
+		{"ec2", w.ec2},
 		{"iam policy", w.policy},
 		{"coverage", w.coverage},
 	}
@@ -774,6 +776,56 @@ func (w *workload) scheduler(t *testing.T) {
 		}
 	}
 	t.Fatalf("ListScheduleGroups = %+v, want the default group ACTIVE (scheduler.md 3.1)", groups.ScheduleGroups)
+}
+
+// ec2 finds the default VPC over ec2Query, creates a security group in it,
+// allows https in and deletes the group; CreateVpc answers 501 in EC2's
+// error shape (ec2.md 2, 4; ADR 0021).
+func (w *workload) ec2(t *testing.T) {
+	t.Helper()
+	call := func(action string, params url.Values, want int, out any) {
+		t.Helper()
+		body := must(t, action, awsQuery(t, w.emu, "ec2", action, "2016-11-15", params), want).body
+		if err := xml.Unmarshal([]byte(body), out); err != nil {
+			t.Fatalf("%s answered %s, which does not decode: %v", action, body, err)
+		}
+	}
+	var vpcs struct {
+		IDs    []string `xml:"vpcSet>item>vpcId"`
+		Blocks []string `xml:"vpcSet>item>cidrBlock"`
+	}
+	call("DescribeVpcs", url.Values{"Filter.1.Name": {"is-default"}, "Filter.1.Value.1": {"true"}}, http.StatusOK, &vpcs)
+	if len(vpcs.IDs) != 1 || vpcs.Blocks[0] != "172.31.0.0/16" {
+		t.Fatalf("DescribeVpcs = %+v, want the default VPC, 172.31.0.0/16", vpcs)
+	}
+	var created struct {
+		ID string `xml:"groupId"`
+	}
+	call("CreateSecurityGroup", url.Values{"GroupName": {"smoke"}, "GroupDescription": {"smoke"}}, http.StatusOK, &created)
+	call("AuthorizeSecurityGroupIngress", url.Values{
+		"GroupId": {created.ID}, "IpPermissions.1.IpProtocol": {"tcp"}, "IpPermissions.1.FromPort": {"443"},
+		"IpPermissions.1.ToPort": {"443"}, "IpPermissions.1.IpRanges.1.CidrIp": {"10.0.0.0/8"},
+	}, http.StatusOK, &struct{}{})
+	var groups struct {
+		VPC      string `xml:"securityGroupInfo>item>vpcId"`
+		FromPort int    `xml:"securityGroupInfo>item>ipPermissions>item>fromPort"`
+	}
+	call("DescribeSecurityGroups", url.Values{"GroupId.1": {created.ID}}, http.StatusOK, &groups)
+	if groups.VPC != vpcs.IDs[0] || groups.FromPort != 443 {
+		t.Fatalf("DescribeSecurityGroups = %+v, want the group in %s with 443 open", groups, vpcs.IDs[0])
+	}
+	call("DeleteSecurityGroup", url.Values{"GroupId": {created.ID}}, http.StatusOK, &struct{}{})
+	var refused struct {
+		Code string `xml:"Errors>Error>Code"`
+	}
+	call("DescribeSecurityGroups", url.Values{"GroupId.1": {created.ID}}, http.StatusBadRequest, &refused)
+	if refused.Code != "InvalidGroup.NotFound" {
+		t.Fatalf("DescribeSecurityGroups after the delete = %q, want InvalidGroup.NotFound", refused.Code)
+	}
+	call("CreateVpc", url.Values{"CidrBlock": {"10.0.0.0/16"}}, http.StatusNotImplemented, &refused)
+	if refused.Code != "NotImplemented" {
+		t.Fatalf("CreateVpc = %q, want NotImplemented", refused.Code)
+	}
 }
 
 // policy asks the CLI for the smoke principal's least-privilege policy,
