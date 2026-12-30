@@ -41,9 +41,12 @@
 //     empty but for its own required members (smithy-protocol-tests.md
 //     14.6). An input that requires anything else fails the case.
 //   - Values a server mints are not held to a client's fixture: request id
-//     headers are compared for presence, a RequestId element's text is not
-//     compared, and an awsQuery ResponseMetadata element the expected body
-//     lacks is ignored, since AWS sends one on every response.
+//     headers are compared for presence, and the text of a request id
+//     element is not compared, however the protocol spells it (RequestId,
+//     and for ec2Query requestId in outputs and RequestID in errors). An
+//     awsQuery ResponseMetadata element or an ec2Query requestId element
+//     the expected body lacks is ignored, since AWS sends one on every
+//     response.
 //   - XML siblings of one name compare in order, except a map's entries,
 //     which compare as a multiset since a Go map has no order. The output
 //     schema names the map entry elements: entry for a wrapped map, the

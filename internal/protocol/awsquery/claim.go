@@ -13,8 +13,8 @@ import (
 	"github.com/sustinbebustin/understudy/internal/registry"
 )
 
-// Claim is the codec's answer to whether a request is an awsQuery request,
-// and for which operation.
+// Claim is a codec's answer to whether a request is one of its protocol,
+// awsQuery for Codec and ec2Query for EC2Codec, and for which operation.
 //
 //sumtype:decl
 type Claim interface{ isClaim() }
@@ -25,9 +25,10 @@ type Claimed struct {
 }
 
 // UnknownOperation is a request whose Version names a service that speaks
-// awsQuery, or that is SQS's without one, but whose Action names no modeled operation of it, or names one
-// the endpoint does not serve (CreateQueue on an SQS queue path). The
-// service's unknownOperationError answers it.
+// the codec's protocol, or that is SQS's without one, but whose Action
+// names no modeled operation of it, or names one the endpoint does not
+// serve (CreateQueue on an SQS queue path). The service's
+// unknownOperationError answers it.
 type UnknownOperation struct {
 	Service *registry.Service
 	// Operation is the Action the request carried.
@@ -44,7 +45,7 @@ func (Claimed) isClaim()          {}
 func (UnknownOperation) isClaim() {}
 func (Declined) isClaim()         {}
 
-// formMediaType is the awsQuery request media type.
+// formMediaType is the media type of a request of either Query protocol.
 const formMediaType = "application/x-www-form-urlencoded"
 
 // Claim decides whether r is an awsQuery request (ARCHITECTURE.md 4.1 rule
@@ -107,7 +108,8 @@ func actionAndVersion(r *http.Request) (action, version, reason string) {
 }
 
 // claimText returns the form text of r, the query string of a GET or the
-// body of a form request, or the reason r is not an awsQuery request.
+// body of a form request, or the reason r is a request of neither Query
+// protocol.
 func claimText(r *http.Request) (text, reason string) {
 	if r.Method == http.MethodGet {
 		return r.URL.RawQuery, ""

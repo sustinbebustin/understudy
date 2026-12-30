@@ -351,7 +351,8 @@ func mapVPCs(vpcs []config.VPC) []server.EC2VPC {
 	return out
 }
 
-// mapStaticKeys maps accounts.keys onto the server's static keys.
+// sesProductionAccess maps ses.productionAccess onto the accounts and
+// Regions the server takes out of the sandbox.
 func sesProductionAccess(p config.SESProductionAccess) server.SESProductionAccess {
 	out := server.SESProductionAccess{All: p.All}
 	for _, pair := range p.Pairs {
@@ -360,6 +361,7 @@ func sesProductionAccess(p config.SESProductionAccess) server.SESProductionAcces
 	return out
 }
 
+// mapStaticKeys maps accounts.keys onto the server's static keys.
 func mapStaticKeys(keys []config.StaticKey) []server.StaticKey {
 	out := make([]server.StaticKey, 0, len(keys))
 	for _, k := range keys {

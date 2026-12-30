@@ -251,8 +251,8 @@ resource "aws_lambda_function" "attached" {
   depends_on = [aws_iam_role_policy_attachment.ec2_vpc_access]
 }
 
-# Ids EC2 does not hold are accepted, and the function names no VPC. AWS
-# refuses them; a stack that applied before EC2 was emulated must still.
+# Ids EC2 does not hold, and a function that names no VPC. AWS refuses them;
+# understudy accepts them, so a stack whose VPC is not declared still applies.
 resource "aws_lambda_function" "made_up" {
   function_name    = "${var.name_prefix}-made-up"
   role             = aws_iam_role.ec2_exec.arn

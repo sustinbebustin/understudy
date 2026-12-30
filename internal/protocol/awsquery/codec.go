@@ -23,8 +23,8 @@ type Codec struct{}
 // Protocol returns the protocol id the codec registers under.
 func (Codec) Protocol() ref.ProtocolID { return ref.AWSQuery }
 
-// DefaultMaxRequestBytes is the awsQuery body cap for an operation whose
-// MaxRequestBytes is unset, the same 16 MiB as awsJson's.
+// DefaultMaxRequestBytes is the body cap of both Query protocols for an
+// operation whose MaxRequestBytes is unset, the same 16 MiB as awsJson's.
 const DefaultMaxRequestBytes int64 = 16 << 20
 
 // MaxRequestBytes is op's body cap: its own MaxRequestBytes, else
@@ -257,7 +257,7 @@ func writeProlog(buf *bytes.Buffer, svc *registry.Service) {
 	}
 }
 
-// errorStatus is the awsQuery status of an identity, falling back on the
+// errorStatus is the Query status of an identity, falling back on the
 // fault's default for an identity that carries none.
 func errorStatus(id awserr.Identity) int {
 	fallback := http.StatusBadRequest
