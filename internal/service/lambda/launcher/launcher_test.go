@@ -927,7 +927,7 @@ func TestEnsureImageNeverPullsOverALocalImageItCannotReplace(t *testing.T) {
 	l := newLauncher(t, d, bridge())
 
 	_, err := l.EnsureImage(t.Context(), ecrRef, launcher.X86, launcher.DeclaredOnly, nil)
-	if ecr, ok := errors.AsType[*launcher.ECRImageError](err); !ok || ecr.LocalArchitecture != "arm64" || !strings.Contains(ecr.Error(), "only for arm64") {
+	if ecr, ok := errors.AsType[*launcher.ECRImageError](err); !ok || ecr.LocalArchitecture != "arm64" || !strings.Contains(ecr.Error(), "only for arm64") || strings.Contains(ecr.Error(), "not emulated") {
 		t.Errorf("EnsureImage of an ECR image present for arm64 only = %v, want *ECRImageError naming arm64", err)
 	}
 	_, err = l.EnsureImage(t.Context(), localRef, launcher.X86, launcher.DeclaredOnly, nil)
@@ -1018,8 +1018,10 @@ func TestEnsureImageFailures(t *testing.T) {
 	d.AddRemoteImage("registry.example/broken:1", dockertest.Remote{Error: "toomanyrequests: rate limit"})
 	l := newLauncher(t, d, bridge())
 	_, err := l.EnsureImage(t.Context(), "123456789012.dkr.ecr.eu-west-1.amazonaws.com/app:latest", launcher.X86, launcher.DeclaredOnly, nil)
-	if ecr, ok := errors.AsType[*launcher.ECRImageError](err); !ok || !strings.Contains(ecr.Error(), "ECR is not emulated") {
-		t.Errorf("EnsureImage of an absent ECR image = %v, want *ECRImageError", err)
+	const absent = "image 123456789012.dkr.ecr.eu-west-1.amazonaws.com/app:latest is not present locally, and understudy has no ECR registry to pull it from; " +
+		"build or tag your local image as 123456789012.dkr.ecr.eu-west-1.amazonaws.com/app:latest"
+	if ecr, ok := errors.AsType[*launcher.ECRImageError](err); !ok || ecr.Error() != absent {
+		t.Errorf("EnsureImage of an absent ECR image = %v, want *ECRImageError saying %q", err, absent)
 	}
 	_, err = l.EnsureImage(t.Context(), "registry.example/broken:1", launcher.X86, launcher.DeclaredOnly, nil)
 	if pull, ok := errors.AsType[*launcher.PullError](err); !ok || !strings.Contains(pull.Error(), "rate limit") || !strings.Contains(pull.Error(), "registry.example/broken:1") {
