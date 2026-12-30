@@ -75,7 +75,13 @@ func drawSignedWire(t *rapid.T) signedWire {
 	c := specCredential{
 		key: rapid.StringMatching(`[A-Z0-9]{4,20}`).Draw(t, "key"), secret: rapid.StringMatching(`[A-Za-z0-9/+]{40}`).Draw(t, "secret"),
 		region:  rapid.SampledFrom([]string{"us-east-1", "eu-west-1"}).Draw(t, "region"),
-		service: rapid.SampledFrom([]string{"s3", "sqs", "lambda"}).Draw(t, "service"),
+		service: rapid.SampledFrom([]string{"s3", "sqs", "lambda", "iam", "sts"}).Draw(t, "service"),
+	}
+	// A client built with the pseudo-region signs it for IAM and STS, and
+	// auth then verifies against the scope as sent, as the specification
+	// does (sigv4-checksums-endpoints.md 1.4).
+	if (c.service == "iam" || c.service == "sts") && rapid.Bool().Draw(t, "global region") {
+		c.region = "aws-global"
 	}
 	now := time.Unix(rapid.Int64Range(946684800, 4102444800).Draw(t, "now"), 0).UTC()
 	stamp := now.Format(specStamp)

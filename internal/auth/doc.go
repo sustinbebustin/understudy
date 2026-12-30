@@ -68,6 +68,17 @@
 //     variant, UnknownRegion, carrying the name as sent, because S3 answers
 //     it with AuthorizationHeaderMalformed and the expected region, and the
 //     signing name, so the front door can still route it to S3.
+//   - One name the region table does not hold is accepted: aws-global in a
+//     scope signed for IAM or STS, which an SDK client built with that
+//     pseudo-region signs against an endpoint override
+//     (sigv4-checksums-endpoints.md 1.4). The request is served in the
+//     default region, which Credential.Region holds, and
+//     Credential.SignedRegion keeps the name as signed, since the
+//     signature covers it. It is a leniency of understudy's own, an
+//     exception to the region validation of ADR 0012: what AWS answers
+//     such a scope is unrecorded (UNVERIFIED), every other signing name
+//     stays refused, and IAM and STS each report it as a fidelity switch
+//     (GlobalRegionSwitch).
 //   - The Vocabulary also holds the identities of credentials the caller
 //     cannot verify (ADR 0012, amendment 2026-10-13): UnknownKey for a
 //     key with no secret, InvalidToken for temporary credentials sent
