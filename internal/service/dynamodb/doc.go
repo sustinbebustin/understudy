@@ -32,22 +32,24 @@
 // WarmThroughput Terraform waits on, of the table in DescribeTable and
 // UpdateTable answers and of each global secondary index, TableId,
 // TableClassSummary, SSEDescription, the table's on-demand maximums, which
-// Local drops on the next UpdateTable, the timestamps, CREATING on
-// CreateTable, UPDATING on UpdateTable and DELETING on DeleteTable, less
-// the on-demand maximums that are not set and the members AWS leaves out of
-// each operation's answer. An UpdateTable of only the members the shims own
-// is answered with Local's description instead of Local's "Nothing to
-// update". The TTL sweep runs on the emulator clock (ttl.go), and snapshot
-// export, import and reset reach Local table by table (snapshot.go,
-// reset.go).
+// Local drops on the next UpdateTable, the zero capacity of an on-demand
+// table's indexes, the timestamps, CREATING on CreateTable, UPDATING on
+// UpdateTable and DELETING on DeleteTable, less the on-demand maximums that
+// are not set and the members AWS leaves out of each operation's answer. An
+// UpdateTable of only the members the shims own is answered with Local's
+// description instead of Local's "Nothing to update". The TTL sweep runs on
+// the emulator clock (ttl.go), and snapshot export, import and reset reach
+// Local table by table (snapshot.go, reset.go).
 //
 // A client request is forwarded as its own bytes (FromClient), {} for an
 // empty body, so Local decodes exactly what the client sent (ADR 0014
-// amendment: byte-exact passthrough for every operation). An internal
-// caller's input (Synthesized) is encoded through the awsJson codec,
-// members in model order. The edge buffers a client body for every
-// operation bound with kernel.BindRaw and hands it over as the FromClient
-// wire (TestEdgeForwardsTheClientsBytes).
+// amendment: byte-exact passthrough for every operation), except an
+// UpdateTable back to PROVISIONED that gives an index the capacity Local
+// still stores and would refuse (forwardUpdate). An internal caller's input
+// (Synthesized) is encoded through the awsJson codec, members in model
+// order. The edge buffers a client body for every operation bound with
+// kernel.BindRaw and hands it over as the FromClient wire
+// (TestEdgeForwardsTheClientsBytes).
 //
 // Decisions the architecture leaves open:
 //

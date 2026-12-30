@@ -827,19 +827,22 @@ func TestAddedIndexesReportWarmThroughput(t *testing.T) {
 	})
 }
 
-// indexMaximums is the OnDemandThroughput of each global secondary index
-// desc, a decoded table description, lists, nil for an index without one.
-func indexMaximums(desc any) map[string]any {
+// indexMembers is the member name of each global secondary index desc, a
+// decoded table description, lists, nil for an index without one.
+func indexMembers(desc any, name string) map[string]any {
 	indexes, listed := path(desc, "GlobalSecondaryIndexes").([]any)
 	if !listed {
 		return nil
 	}
 	out := map[string]any{}
 	for _, index := range indexes {
-		out[fmt.Sprint(path(index, "IndexName"))] = path(index, "OnDemandThroughput")
+		out[fmt.Sprint(path(index, "IndexName"))] = path(index, name)
 	}
 	return out
 }
+
+// indexMaximums is the OnDemandThroughput of each global secondary index.
+func indexMaximums(desc any) map[string]any { return indexMembers(desc, "OnDemandThroughput") }
 
 // TestDescriptionsLeaveOutUnsetOnDemandMaximums: a table or an index with
 // no on-demand maximum for reads, for writes or for either is described
@@ -991,23 +994,30 @@ func TestAdoptedTablesKeepTheirMaximums(t *testing.T) {
 	})
 }
 
-// The service lists switch dynamodb.on-demand-throughput.unset, inferred,
-// for the four operations that describe a table, with the recording that
-// would settle it (dynamodb-local.md 6.1).
-func TestUnsetOnDemandMaximumSwitchIsListed(t *testing.T) {
+// TestDescriptionSwitchesAreListed: the service lists each choice its
+// descriptions make without a recording, inferred, for the four operations
+// that describe a table, with the recording that would settle it
+// (dynamodb-local.md 6.1, 6.2).
+func TestDescriptionSwitchesAreListed(t *testing.T) {
 	run(t, func(h *harness) {
-		entries := slices.DeleteFunc(h.svc.Switches(), func(e fidelity.Entry) bool { return e.Name != "dynamodb.on-demand-throughput.unset" })
-		if len(entries) != 1 {
-			h.Fatalf("the switch is listed %d times, want once", len(entries))
-		}
-		e := entries[0]
-		reason, unsettled := e.Settles.(fidelity.NoScenario)
-		if e.Value != "left-out" || e.Label != evidence.Inferred || e.Record != "DDB-ODT-01" ||
-			!unsettled || !strings.Contains(reason.Reason, "DDB-ODT-01 waits in the recording queue") {
-			h.Errorf("switch = %+v, want left-out, inferred, waiting for DDB-ODT-01", e)
-		}
-		if want := []string{"dynamodb.CreateTable", "dynamodb.DeleteTable", "dynamodb.DescribeTable", "dynamodb.UpdateTable"}; !slices.Equal(e.Ops, want) {
-			h.Errorf("switch governs %v, want %v", e.Ops, want)
+		for _, tt := range []struct{ name, value, record string }{
+			{"dynamodb.on-demand-throughput.unset", "left-out", "DDB-ODT-01"},
+			{"dynamodb.on-demand-index.provisioned-throughput", "zero", "DDB-GSI-01"},
+		} {
+			entries := slices.DeleteFunc(h.svc.Switches(), func(e fidelity.Entry) bool { return e.Name != tt.name })
+			if len(entries) != 1 {
+				h.Errorf("switch %s is listed %d times, want once", tt.name, len(entries))
+				continue
+			}
+			e := entries[0]
+			reason, unsettled := e.Settles.(fidelity.NoScenario)
+			if e.Value != tt.value || e.Label != evidence.Inferred || e.Record != tt.record ||
+				!unsettled || !strings.Contains(reason.Reason, tt.record+" waits in the recording queue") {
+				h.Errorf("switch = %+v, want %s, inferred, waiting for %s", e, tt.value, tt.record)
+			}
+			if want := []string{"dynamodb.CreateTable", "dynamodb.DeleteTable", "dynamodb.DescribeTable", "dynamodb.UpdateTable"}; !slices.Equal(e.Ops, want) {
+				h.Errorf("switch %s governs %v, want %v", tt.name, e.Ops, want)
+			}
 		}
 	})
 }
