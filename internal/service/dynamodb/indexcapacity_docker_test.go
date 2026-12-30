@@ -79,7 +79,10 @@ func TestIndexCapacityRoundTripOnTheRealImage(t *testing.T) {
 		}
 	}
 
-	resp, aerr := send(t, k, east, dynamodbapi.OpUpdateTableRaw, toProvisioned("Jobs", owner(7, 8)))
+	// The table's own capacity changes: Local refuses that repeated too, in
+	// the same words.
+	repeat := `{"TableName":"Jobs","BillingMode":"PROVISIONED",` + capacity(4, 4) + `,"GlobalSecondaryIndexUpdates":[` + owner(7, 8) + `]}`
+	resp, aerr := send(t, k, east, dynamodbapi.OpUpdateTableRaw, repeat)
 	if aerr != nil || resp.Status != http.StatusBadRequest || !strings.Contains(string(resp.Body), "The requested throughput value equals the current value") {
 		t.Errorf("UpdateTable repeating a provisioned table's index capacity = %d %s %v, want Local's 400", resp.Status, resp.Body, aerr)
 	}

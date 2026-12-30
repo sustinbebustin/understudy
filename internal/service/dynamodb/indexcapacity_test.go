@@ -211,7 +211,9 @@ func TestIndexCapacityIsRecordedOnTheWayBack(t *testing.T) {
 		h.mustCall("UpdateTable", toOnDemand("Jobs"))
 		same := capacityUpdate("ByOwner", capacity(3, 2))
 		h.mustCall("UpdateTable", toProvisioned("Jobs", same))
-		repeated := h.call("UpdateTable", toProvisioned("Jobs", same))
+		// The table's own capacity changes: Local refuses that repeated too,
+		// in the same words.
+		repeated := h.call("UpdateTable", `{"TableName":"Jobs","BillingMode":"PROVISIONED",`+capacity(4, 4)+`,"GlobalSecondaryIndexUpdates":[`+same+`]}`)
 		if repeated.Status != http.StatusBadRequest || !strings.Contains(repeated.Body, "The requested throughput value equals the current value") {
 			h.Errorf("UpdateTable repeating a provisioned table's capacity = %d %s, want Local's 400", repeated.Status, repeated.Body)
 		}

@@ -200,6 +200,9 @@ func newFakeTable(in localRequest) *fakeTable {
 	return t
 }
 
+// units is a request's ProvisionedThroughput.
+type units struct{ ReadCapacityUnits, WriteCapacityUnits int64 }
+
 // unchangedThroughput is how Local describes provisioned throughput that
 // never changed.
 func unchangedThroughput(reads, writes int64) map[string]any {
@@ -233,7 +236,13 @@ func (t *fakeTable) updateTable(body string) reply {
 		return reply{Status: http.StatusInternalServerError, Body: `{"__type":"com.amazonaws.dynamodb.v20120810#InternalFailure",` +
 			`"Message":"The request processing has failed because of an unknown error, exception or failure."}`}
 	}
-	if refused := t.updateIndexes(members["GlobalSecondaryIndexUpdates"]); refused != nil {
+	var throughput *units
+	if raw, has := members["ProvisionedThroughput"]; has {
+		if err := json.Unmarshal(raw, &throughput); err != nil {
+			return localErr("com.amazon.coral.service#SerializationException", err.Error())
+		}
+	}
+	if refused := t.updateIndexes(members["GlobalSecondaryIndexUpdates"], throughput); refused != nil {
 		return *refused
 	}
 	if err := t.switchBilling(members["BillingMode"]); err != nil {
@@ -242,11 +251,7 @@ func (t *fakeTable) updateTable(body string) reply {
 	if err := t.createIndexes(members["GlobalSecondaryIndexUpdates"]); err != nil {
 		return localErr("com.amazon.coral.service#SerializationException", err.Error())
 	}
-	var throughput struct{ ReadCapacityUnits, WriteCapacityUnits int64 }
-	if raw, has := members["ProvisionedThroughput"]; has {
-		if err := json.Unmarshal(raw, &throughput); err != nil {
-			return localErr("com.amazon.coral.service#SerializationException", err.Error())
-		}
+	if throughput != nil {
 		pt, provisioned := t.desc["ProvisionedThroughput"].(map[string]any)
 		if !provisioned {
 			return localErr("com.amazon.coral.validate#ValidationException", "the fake updates the throughput of a provisioned table only")
@@ -308,19 +313,21 @@ func (t *fakeTable) switchBilling(raw json.RawMessage) error {
 // GlobalSecondaryIndexUpdates, raw, give existing indexes; nil changes
 // nothing. It returns Local's refusal, with nothing changed, or nil. An
 // index keeps its capacity while the table is on-demand, and Local refuses
-// an update that repeats it in either mode (dynamodb-local.md 6.2).
-func (t *fakeTable) updateIndexes(raw json.RawMessage) *reply {
-	if raw == nil {
-		return nil
-	}
+// an update that repeats it in either mode. It refuses table, the capacity
+// the request gives the table itself, alike when that repeats the table's
+// (dynamodb-local.md 6.2). Local's index has no NumberOfDecreasesToday,
+// which this one has.
+func (t *fakeTable) updateIndexes(raw json.RawMessage, table *units) *reply {
 	var updates []struct {
 		Update *struct {
 			IndexName             string
-			ProvisionedThroughput *struct{ ReadCapacityUnits, WriteCapacityUnits int64 }
+			ProvisionedThroughput *units
 		}
 	}
-	if err := json.Unmarshal(raw, &updates); err != nil {
-		return new(localErr("com.amazon.coral.service#SerializationException", err.Error()))
+	if raw != nil {
+		if err := json.Unmarshal(raw, &updates); err != nil {
+			return new(localErr("com.amazon.coral.service#SerializationException", err.Error()))
+		}
 	}
 	invalid := func(text string) *reply { return new(localErr("com.amazon.coral.validate#ValidationException", text)) }
 	indexes := map[string]map[string]any{}
@@ -345,9 +352,14 @@ func (t *fakeTable) updateIndexes(raw json.RawMessage) *reply {
 		}
 		next[name] = unchangedThroughput(u.Update.ProvisionedThroughput.ReadCapacityUnits, u.Update.ProvisionedThroughput.WriteCapacityUnits)
 	}
+	const repeated = "The requested throughput value equals the current value"
+	if pt, described := t.desc["ProvisionedThroughput"].(map[string]any); described && table != nil &&
+		pt["ReadCapacityUnits"] == table.ReadCapacityUnits && pt["WriteCapacityUnits"] == table.WriteCapacityUnits {
+		return invalid(repeated)
+	}
 	for name, capacity := range next {
 		if equalJSON(indexes[name]["ProvisionedThroughput"], capacity) {
-			return invalid("The requested throughput value equals the current value")
+			return invalid(repeated)
 		}
 	}
 	for name, capacity := range next {
