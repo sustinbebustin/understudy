@@ -124,3 +124,9 @@ One more model is vendored verbatim from the same `api-models-aws` commit, `1cfd
 `actions.json` gains the `ecr` IAM prefix. The Service Reference has no versions to pin and `-service-reference` reads every service again, so the file also takes AWS's changes to the other services since 2026-10-26. In the generated tables those change secondary actions only, except that IAM's `UpdateDelegationRequest`, which is not bound, gains the action it lacked.
 
 The two networked modes were run on 2026-12-29; everything after them is offline as before. No Go dependency is added.
+
+## Amendment 2026-12-30: the EC2 model
+
+One more file is vendored verbatim from the same `api-models-aws` commit, `1cfdfb4bb9ea858e65623e66d73af04bec353201`: `models/ec2/service/2016-11-15/ec2-2016-11-15.json`, 6,733,928 bytes, 807 operations, sha256 `9646b72b8bcea10b42cf5a53534ce96539df5248519c64f945b2ead19c086641`, git blob `df6fd2193de90385897f446732f49fd7ecf9ea2b`. The 22 files before it, ECR's included, are unchanged. It speaks `ec2Query` (ADR 0021) and generates with `boundOperations` (ADR 0001, amendment of 2026-11-02): understudy binds 17 of the 807.
+
+`actions.json` gains the `ec2` IAM prefix, read from the Service Reference on 2026-12-29 as `ecr` was; the documents of the other services were the same in both reads. A maintainer allowed the two networked modes to be run for this change; everything after them is offline as before.

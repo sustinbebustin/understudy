@@ -77,6 +77,10 @@ const exampleFile = `  {
     "sqs": {"queueDeletedRecently": "ignore"},
     "sns": {"httpDelivery": {"allow": ["127.0.0.1:8080"]}},
     "ses": {"verifiedIdentities": ["sender@example.com", "example.org", "*@example.net"], "productionAccess": false},
+    "ec2": {"vpcs": [{"id": "vpc-0a1b2c3d4e5f60718", "cidr": "10.0.0.0/16", "account": "000000000000", "region": "us-east-1",
+                      "tags": {"Name": "prod"},
+                      "subnets": [{"id": "subnet-0a1b2c3d4e5f60718", "cidr": "10.0.1.0/24", "availabilityZone": "us-east-1a",
+                                   "tags": {"Tier": "private"}}]}]},
     "iam": {"assumeRole": "strict", "enforce": "off"},
     "dynamodb": {"enabled": true, "memoryLimit": 1073741824},
     "journal": {"capacity": 100000, "maxBytes": 134217728, "file": "/abs/path/to/journal.ndjson"},
@@ -112,6 +116,10 @@ const sectionChoices = `
                              any recipient, the production quota; senders are still checked.
                              A list of {"account": "<12 digits>", "region": "<region>"}
                              takes only those pairs out; false keeps the sandbox everywhere
+  ec2.vpcs                   VPCs and subnets that exist beside the default VPC, found by id,
+                             tag or any other filter; account, region, tags and subnets may
+                             be left out. An id is as AWS writes it: vpc- or subnet- and 8
+                             or 17 lower-case hex digits
   dynamodb.enabled           true, or false to turn DynamoDB off so DynamoDB Local is never
                              pulled; on, it is pulled on first use and runs under Amazon's
                              licence terms
@@ -293,6 +301,7 @@ func serverConfig(cfg config.Config, version string) server.Config {
 		s.HotReload = append(s.HotReload, server.HotReload{Account: h.Account.String(), Region: h.Region.String(), Function: h.Function, Dir: h.Dir})
 	}
 	s.HotReloadRoots = cfg.Lambda.HotReloadRoots
+	s.EC2VPCs = mapVPCs(cfg.EC2.VPCs)
 	if cfg.Log.Format == config.LogJSON {
 		s.LogFormat = server.LogJSON
 	}
@@ -327,7 +336,23 @@ func serverConfig(cfg config.Config, version string) server.Config {
 	return s
 }
 
-// mapStaticKeys maps accounts.keys onto the server's static keys.
+// mapVPCs maps ec2.vpcs onto the server's declared VPCs. A zero account or
+// region is empty text, which the server reads as its default.
+func mapVPCs(vpcs []config.VPC) []server.EC2VPC {
+	out := make([]server.EC2VPC, 0, len(vpcs))
+	for i := range vpcs {
+		v := &vpcs[i]
+		mapped := server.EC2VPC{Account: v.Account.String(), Region: v.Region.String(), ID: v.ID, CIDR: v.CIDR, Tags: v.Tags}
+		for _, s := range v.Subnets {
+			mapped.Subnets = append(mapped.Subnets, server.EC2Subnet(s))
+		}
+		out = append(out, mapped)
+	}
+	return out
+}
+
+// sesProductionAccess maps ses.productionAccess onto the accounts and
+// Regions the server takes out of the sandbox.
 func sesProductionAccess(p config.SESProductionAccess) server.SESProductionAccess {
 	out := server.SESProductionAccess{All: p.All}
 	for _, pair := range p.Pairs {
@@ -336,6 +361,7 @@ func sesProductionAccess(p config.SESProductionAccess) server.SESProductionAcces
 	return out
 }
 
+// mapStaticKeys maps accounts.keys onto the server's static keys.
 func mapStaticKeys(keys []config.StaticKey) []server.StaticKey {
 	out := make([]server.StaticKey, 0, len(keys))
 	for _, k := range keys {

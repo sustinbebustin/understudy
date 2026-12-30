@@ -428,6 +428,7 @@ func protocolTraits() map[string]ref.ProtocolID {
 		traitAWSJSON10: ref.AWSJSON10,
 		traitAWSJSON11: ref.AWSJSON11,
 		traitAWSQuery:  ref.AWSQuery,
+		traitEC2Query:  ref.EC2Query,
 		traitRESTJSON1: ref.RESTJSON1,
 		traitRESTXML:   ref.RESTXML,
 		traitRPCv2CBOR: ref.RPCv2CBOR,

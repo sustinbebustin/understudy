@@ -2,23 +2,24 @@
 // (`just smoke`). It builds the binary, starts `understudy serve` on
 // 127.0.0.1:0 with a ready file, a frozen clock, seed 1 and the TLS
 // listener, and drives a few raw HTTP requests per service with net/http:
-// SQS, DynamoDB and DynamoDB Streams over awsJson1_0, SNS publishing to the queue over
-// awsQuery with the delivery asserted in the journal, S3 over restXml (a
-// checksum header over HTTP, an aws-chunked trailer body over TLS,
-// SSE-KMS), Lambda and API Gateway HTTP and REST APIs over restJson1, CloudWatch
-// Logs, Secrets Manager, KMS, EventBridge and Kinesis over awsJson1_1, IAM
-// and STS over awsQuery, CloudWatch alarms over awsJson1_0 and rpcv2Cbor,
-// an SES email identity over awsQuery, and an SES v2 domain identity over
-// restJson1. It then asks `understudy iam policy` for the smoke
-// principal's policy and reads the coverage report.
+// SQS, DynamoDB, DynamoDB Streams and Step Functions over awsJson1_0, SNS
+// publishing to the queue over awsQuery with the delivery asserted in the
+// journal, S3 over restXml (a checksum header over HTTP, an aws-chunked
+// trailer body over TLS, SSE-KMS), Lambda, EventBridge Scheduler and API
+// Gateway HTTP and REST APIs over restJson1, CloudWatch Logs, Secrets
+// Manager, KMS, EventBridge, Kinesis, Parameter Store and ECR over
+// awsJson1_1, IAM and STS over awsQuery, CloudWatch alarms over awsJson1_0 and
+// rpcv2Cbor, an SES email identity over awsQuery, an SES v2 domain identity
+// over restJson1, and the default VPC and a security group of EC2 over
+// ec2Query. It then asks `understudy iam policy` for the smoke principal's
+// policy and reads the coverage report.
 //
 // With the docker tag as well, the workload invokes its zip function on a
 // provided.al2023 runtime, directly and through the HTTP and REST APIs'
 // execute-api path fallback (without Docker those requests answer 501
-// naming Docker),
-// and runs again against understudy inside the
-// image built from the repository's Dockerfile, with the Docker socket
-// mounted: the InContainer topology.
+// naming Docker), and runs again against understudy inside the image built
+// from the repository's Dockerfile, with the Docker socket mounted: the
+// InContainer topology.
 //
 // Choices this package makes:
 //

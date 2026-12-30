@@ -8,7 +8,7 @@ metadata:
 
 # understudy
 
-understudy is one binary that stands in for eighteen AWS services at `http://127.0.0.1:4566`. SDKs, the AWS CLI and Terraform reach it through `AWS_ENDPOINT_URL`, so application code that builds its clients from the SDK's default configuration runs against it unchanged.
+understudy is one binary that stands in for twenty AWS services at `http://127.0.0.1:4566`. SDKs, the AWS CLI and Terraform reach it through `AWS_ENDPOINT_URL`, so application code that builds its clients from the SDK's default configuration runs against it unchanged.
 
 The installed binary is the authority on flags: `understudy <command> --help` wins over this skill and the guide pages, which describe the release this plugin shipped with. `understudy version` prints the installed release.
 

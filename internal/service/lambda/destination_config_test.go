@@ -378,6 +378,7 @@ func TestDestinationAndLayerCoverageMarks(t *testing.T) {
 		trustModes  = ", else InvalidParameterValueException; under advise both are asked and a denial journaled, under off neither"
 		trustUpdate = " (inferred: only CreateFunction's trust check is recorded)"
 		deadLetter  = "; a dead-letter target must be an existing standard SQS queue or an SNS topic, and under iam.enforce=enforce the execution role must be allowed sqs:SendMessage or sns:Publish on it (advise journals a denial, off asks nothing); the answers for a missing topic and for the role's sns:Publish are inferred"
+		vpcIDs      = "a VpcConfig naming subnets or security groups EC2 does not hold is accepted, and VpcId is reported only when one VPC EC2 knows holds every subnet"
 		layerFound  = "a layer version is found only if it was published to understudy, which never fetches layers from AWS; "
 		location    = "Content.Location is a link understudy serves the archive at, not a presigned S3 URL"
 		roleChecked = "the execution role's sns:Publish on an SNS destination and sqs:SendMessage on an SQS one are checked when the configuration is stored"
@@ -398,11 +399,11 @@ func TestDestinationAndLayerCoverageMarks(t *testing.T) {
 		"RemoveLayerVersionPermission": registry.Full{},
 		"GetLayerVersionPolicy":        registry.Full{},
 		"CreateFunction": registry.Partial{
-			Note: layerFound + "PublishTo, TenancyConfig and DurableConfig are refused; code signing and VPC networking are stored only;" + trust + trustModes + deadLetter +
+			Note: layerFound + "PublishTo, TenancyConfig and DurableConfig are refused; code signing and VPC networking are stored only; " + vpcIDs + ";" + trust + trustModes + deadLetter +
 				" (inferred: only UpdateFunctionConfiguration's dead-letter checks are recorded)",
 		},
 		"UpdateFunctionConfiguration": registry.Partial{
-			Note: layerFound + "DurableConfig is refused; code signing and VPC networking are stored only; when the update passes a Role," + trust + trustUpdate + trustModes + deadLetter,
+			Note: layerFound + "DurableConfig is refused; code signing and VPC networking are stored only; " + vpcIDs + "; when the update passes a Role," + trust + trustUpdate + trustModes + deadLetter,
 		},
 		"PutFunctionEventInvokeConfig":    registry.Partial{Note: roleChecked + roleCheck + delivery},
 		"UpdateFunctionEventInvokeConfig": registry.Partial{Note: roleChecked + " (inferred: only PutFunctionEventInvokeConfig's check is recorded)" + roleCheck + delivery},

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sustinbebustin/understudy/internal/api/ec2api"
 	"github.com/sustinbebustin/understudy/internal/api/sesapi"
 	"github.com/sustinbebustin/understudy/internal/api/sesv2api"
 	"github.com/sustinbebustin/understudy/internal/api/snsapi"
@@ -175,8 +176,7 @@ func TestSESv2UnknownPathIsCoralsNotFound(t *testing.T) {
 // A request signed for a service understudy does not emulate is 501
 // NotImplemented, which no SDK retries, in the envelope of the protocol the
 // request was sent in, so the client can parse it, naming the service and
-// the emulated ones. One signed for ec2 is answered in EC2's error shape,
-// whatever its own. The rule trace stays in the journal.
+// the emulated ones. The rule trace stays in the journal.
 func TestServicesNotEmulatedAreNamedInTheRequestsProtocol(t *testing.T) {
 	form := http.Header{"Content-Type": {"application/x-www-form-urlencoded; charset=utf-8"}}
 	cases := []struct {
@@ -186,9 +186,6 @@ func TestServicesNotEmulatedAreNamedInTheRequestsProtocol(t *testing.T) {
 		// fields reads an XML error shape; nil leaves the shape unchecked.
 		fields func([]byte) (errorFields, error)
 	}{
-		{"ec2", http.MethodPost, "/", "Action=DescribeVpcs&Version=2016-11-15", "ec2", form, "text/xml", ec2Fields},
-		{"ec2 GET", http.MethodGet, "/?Action=DescribeVpcs&Version=2016-11-15", "", "ec2", nil, "text/xml", ec2Fields},
-		{"ec2 without Action", http.MethodGet, "/", "", "ec2", nil, "text/xml", ec2Fields},
 		{"query", http.MethodPost, "/", "Action=DescribeDBInstances&Version=2014-10-31", "rds", form, "text/xml", queryFields},
 		{"query GET", http.MethodGet, "/?Action=DescribeDBInstances&Version=2014-10-31", "", "rds", nil, "text/xml", queryFields},
 		// Services no planned item adds, so the examples stay not emulated.
@@ -239,6 +236,40 @@ func TestServicesNotEmulatedAreNamedInTheRequestsProtocol(t *testing.T) {
 			reasons := f.unclaimedReasons(t)
 			if !slices.ContainsFunc(reasons, func(r string) bool { return strings.HasPrefix(r, "rule 8: ") }) {
 				t.Errorf("journaled reasons = %q, want rule 8's", reasons)
+			}
+		})
+	}
+}
+
+// A request signed for ec2 that names no action of EC2's one version is
+// refused in EC2's error shape, whatever its own: aws-sdk-go-v2's EC2
+// client, which Terraform uses, reads the code and the message only there
+// and reports UnknownError for any other.
+func TestEC2RequestsNamingNoActionAreRefusedInEC2sShape(t *testing.T) {
+	form := http.Header{"Content-Type": {"application/x-www-form-urlencoded; charset=utf-8"}}
+	for _, c := range []struct {
+		name, method, path, body string
+		header                   http.Header
+	}{
+		{"unknown action", http.MethodPost, "/", "Action=DescribeNothing&Version=2016-11-15", form},
+		{"another version", http.MethodPost, "/", "Action=DescribeVpcs&Version=2009-10-31", form},
+		{"another version in a GET", http.MethodGet, "/?Action=DescribeVpcs&Version=2009-10-31", "", nil},
+		{"no action", http.MethodGet, "/", "", nil},
+		{"a JSON body", http.MethodPost, "/", "{}", http.Header{"Content-Type": {"application/x-amz-json-1.1"}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFront(t, server.Codecs(), ec2api.Service())
+			rec := httptest.NewRecorder()
+			f.handler.ServeHTTP(rec, request(t, c.method, c.path, c.header, c.body, "ec2"))
+			got, err := ec2Fields(rec.Body.Bytes())
+			if err != nil {
+				t.Fatalf("%d %s: %v", rec.Code, rec.Body, err)
+			}
+			if rec.Code != http.StatusBadRequest || got.code != "InvalidAction" || got.message == "" {
+				t.Errorf("answer = %d %s, want 400 InvalidAction", rec.Code, rec.Body)
+			}
+			if want := rec.Header().Get("X-Amzn-Requestid"); got.requestID == "" || got.requestID != want {
+				t.Errorf("request id = %q, want the header's %q", got.requestID, want)
 			}
 		})
 	}

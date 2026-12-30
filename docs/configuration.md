@@ -99,6 +99,29 @@ While `--tls` serves, the `SubscribeURL`, `UnsubscribeURL` and `SigningCertURL` 
 
 With the key set, the directory a call names must resolve, after every symbolic link in it and in each root, to one of the roots or a directory below one. Anything else is refused with `invalid_request` on `dir`, naming the setting and the resolved path, and nothing is bound; CreateFunction and UpdateFunctionCode refuse it with `InvalidParameterValueException` and store nothing. A link inside a root that leads out of it is judged by where it leads. The other checks still apply: the path is absolute, a directory, and owned by the user understudy runs as. Each entry must be an absolute path, and an empty list is refused; leave the key out to allow any directory that user owns, as `understudy lambda hot-reload` and Testcontainers expect. Bindings declared under `lambda.hotReload` are the operator's own and are not checked. Set it on a host with other local users: see [SECURITY.md](../SECURITY.md).
 
+## Declared VPCs
+
+Every account and Region has a default VPC (`172.31.0.0/16`, a subnet in each of the zones `a`, `b` and `c`, and a security group) without configuration. `ec2.vpcs`, a file key with no flag or variable, declares the VPCs that exist in AWS outside your configuration, so a stack that names one by id or finds one by tag plans here as it does there:
+
+```json
+{"ec2": {"vpcs": [{
+  "id": "vpc-0a1b2c3d4e5f60718", "cidr": "10.0.0.0/16", "tags": {"Name": "prod"},
+  "subnets": [
+    {"id": "subnet-0a1b2c3d4e5f60718", "cidr": "10.0.1.0/24", "availabilityZone": "us-east-1a", "tags": {"Tier": "private"}},
+    {"id": "subnet-0b2c3d4e5f6071829", "cidr": "10.0.2.0/24", "availabilityZone": "us-east-1b", "tags": {"Tier": "private"}}
+  ]
+}]}}
+```
+
+- `id` and `cidr` are required, and a subnet's `availabilityZone`. `account` defaults to `accounts.default` and `region` to `us-east-1`.
+- An id is written as AWS writes it: `vpc-` or `subnet-` and 8 or 17 lower-case hex digits. It is declared once in the file.
+- A CIDR block is an IPv4 `/16` to `/28` without host bits; a subnet's lies inside its VPC's and overlaps no other subnet's.
+- A zone is one of the VPC's Region, by name: `us-east-1a`, a Local Zone such as `us-west-2-lax-1a`, or a Wavelength Zone such as `us-east-1-wl1-bos-wlz-1`.
+- Tags are what EC2 could hold: at most 50, with keys of 1 to 127 characters that do not start with `aws:` and values of at most 256.
+- Anything else stops `serve` with exit code 2 and the entry at fault, such as `ec2.vpcs[0].id: "vpc-prod" is not vpc- and 8 or 17 lower-case hex digits`.
+
+A declared VPC gets a default security group of its own. No call changes or deletes a declared or default VPC or subnet, and all of them are there again after a reset. None of them carries traffic: see [Where understudy differs](guide/differences.md).
+
 ## Exit codes
 
 `serve` exits 2 when it refuses a flag, variable or file setting, and 1 when it fails after loading them, such as a port already in use. Every CLI command shares one table, which `understudy --help` prints:
@@ -211,6 +234,10 @@ setting has one; any key may be left out:
     "sqs": {"queueDeletedRecently": "ignore"},
     "sns": {"httpDelivery": {"allow": ["127.0.0.1:8080"]}},
     "ses": {"verifiedIdentities": ["sender@example.com", "example.org", "*@example.net"], "productionAccess": false},
+    "ec2": {"vpcs": [{"id": "vpc-0a1b2c3d4e5f60718", "cidr": "10.0.0.0/16", "account": "000000000000", "region": "us-east-1",
+                      "tags": {"Name": "prod"},
+                      "subnets": [{"id": "subnet-0a1b2c3d4e5f60718", "cidr": "10.0.1.0/24", "availabilityZone": "us-east-1a",
+                                   "tags": {"Tier": "private"}}]}]},
     "iam": {"assumeRole": "strict", "enforce": "off"},
     "dynamodb": {"enabled": true, "memoryLimit": 1073741824},
     "journal": {"capacity": 100000, "maxBytes": 134217728, "file": "/abs/path/to/journal.ndjson"},
@@ -244,6 +271,10 @@ setting has one; any key may be left out:
                              any recipient, the production quota; senders are still checked.
                              A list of {"account": "<12 digits>", "region": "<region>"}
                              takes only those pairs out; false keeps the sandbox everywhere
+  ec2.vpcs                   VPCs and subnets that exist beside the default VPC, found by id,
+                             tag or any other filter; account, region, tags and subnets may
+                             be left out. An id is as AWS writes it: vpc- or subnet- and 8
+                             or 17 lower-case hex digits
   dynamodb.enabled           true, or false to turn DynamoDB off so DynamoDB Local is never
                              pulled; on, it is pulled on first use and runs under Amazon's
                              licence terms

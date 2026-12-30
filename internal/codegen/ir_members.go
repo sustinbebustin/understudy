@@ -215,7 +215,7 @@ func memberWireTraits(mem *MemberIR, own, eff Traits) error {
 	for _, t := range []struct {
 		id  string
 		dst *string
-	}{{traitJSONName, &mem.JSONName}, {traitXMLName, &mem.XMLName}} {
+	}{{traitJSONName, &mem.JSONName}, {traitXMLName, &mem.XMLName}, {traitEC2QueryName, &mem.EC2QueryName}} {
 		if raw, ok := own[t.id]; ok {
 			if err := decodeTrait(raw, t.dst); err != nil {
 				return fmt.Errorf("%s: %w", t.id, err)

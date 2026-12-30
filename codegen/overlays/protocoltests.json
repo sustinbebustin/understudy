@@ -29,6 +29,13 @@
         "dev.understudy#evidence": {"label": "inferred", "source": "docs/research/smithy-protocol-tests.md#6-server-relevant-cases-worth-special-attention: the awsQuery corpus has no server-side validation case, so the Coral code AWS Query services send stands in"}
       }
     },
+    "aws.protocoltests.ec2#AwsEc2": {
+      "type": "apply",
+      "traits": {
+        "dev.understudy#validationError": {"code": "com.amazon.coral.validate#ValidationException"},
+        "dev.understudy#evidence": {"label": "inferred", "source": "docs/research/smithy-protocol-tests.md#6-server-relevant-cases-worth-special-attention: the ec2Query corpus has no server-side validation case, so the Coral code AWS Query services send stands in"}
+      }
+    },
     "aws.protocoltests.restjson#RestJson": {
       "type": "apply",
       "traits": {

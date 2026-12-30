@@ -132,7 +132,7 @@ func (s *Service) ActionEnded(ctx context.Context, c *kernel.Call, req delivery.
 func notRunWhy(k alarm.NotRunKind) string {
 	switch k {
 	case alarm.NotRunEC2:
-		return "understudy does not emulate EC2"
+		return "understudy does not emulate EC2 instances"
 	case alarm.NotRunAutoScaling:
 		return "understudy does not emulate EC2 Auto Scaling"
 	case alarm.NotRunSystemsManager:

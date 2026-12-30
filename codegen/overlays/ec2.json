@@ -1,0 +1,444 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.ec2#AmazonEC2": {
+      "type": "apply",
+      "traits": {
+        "dev.understudy#throttleError": "com.amazonaws.ec2#RequestLimitExceeded",
+        "dev.understudy#denialError": "com.amazonaws.ec2#UnauthorizedOperation",
+        "dev.understudy#validationError": [
+          {
+            "code": "com.amazonaws.ec2#MissingParameter",
+            "style": "missingParameter",
+            "constraints": [
+              "required"
+            ]
+          },
+          {
+            "code": "com.amazonaws.ec2#InvalidParameterValue"
+          }
+        ],
+        "dev.understudy#evidence": [
+          {
+            "label": "inferred",
+            "source": "docs/research/ec2.md#5-error-codes: the model's DryRun documentation names UnauthorizedOperation as the answer to a caller without permission; its HTTP status is not recorded",
+            "covers": [
+              "dev.understudy#denialError"
+            ]
+          },
+          {
+            "label": "inferred",
+            "source": "docs/research/ec2.md#5-error-codes: no recording holds EC2's throttling or parameter errors; the codes are the ones moto and the SDKs know, the texts understudy's",
+            "covers": [
+              "dev.understudy#throttleError",
+              "dev.understudy#validationError"
+            ]
+          }
+        ]
+      }
+    },
+    "com.amazonaws.ec2#SecretArn": {
+      "type": "apply",
+      "traits": {
+        "smithy.api#length": {"min": 20, "max": 2048},
+        "dev.understudy#patternValidator": {
+          "allOf": ["^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:\\d{12}:secret:[a-zA-Z0-9/_+=.@-]+$"]
+        },
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/smithy-models.md#62-regex-dialect-33-of-319-patterns-fail-in-go: the lookahead (?=.{20,2048}$) is the length constraint; only the unbound SQL Server high availability operations take the shape"
+        }
+      }
+    },
+    "com.amazonaws.ec2#DescribeTagsRequest$MaxResults": {
+      "type": "apply",
+      "traits": {
+        "smithy.api#range": {"min": 5, "max": 1000},
+        "dev.understudy#evidence": {
+          "label": "aws-doc",
+          "source": "docs/research/ec2.md#6-filters-and-paging: the member's documentation in the model gives the range that the other listings' MaxResults carry as a trait"
+        }
+      }
+    },
+    "com.amazonaws.ec2#InvalidGroupNotFound": {
+      "type": "structure",
+      "members": {
+        "message": {
+          "target": "smithy.api#String"
+        }
+      },
+      "traits": {
+        "smithy.api#error": "client",
+        "smithy.api#httpError": 400,
+        "aws.protocols#awsQueryError": {
+          "code": "InvalidGroup.NotFound",
+          "httpResponseCode": 400
+        },
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/ec2.md#5-error-codes: the code is one the Terraform AWS provider matches on; the HTTP status is not recorded"
+        }
+      }
+    },
+    "com.amazonaws.ec2#InvalidGroupDuplicate": {
+      "type": "structure",
+      "members": {
+        "message": {
+          "target": "smithy.api#String"
+        }
+      },
+      "traits": {
+        "smithy.api#error": "client",
+        "smithy.api#httpError": 400,
+        "aws.protocols#awsQueryError": {
+          "code": "InvalidGroup.Duplicate",
+          "httpResponseCode": 400
+        },
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/ec2.md#5-error-codes: the code moto sends for the case; no AWS recording"
+        }
+      }
+    },
+    "com.amazonaws.ec2#InvalidGroupIdMalformed": {
+      "type": "structure",
+      "members": {
+        "message": {
+          "target": "smithy.api#String"
+        }
+      },
+      "traits": {
+        "smithy.api#error": "client",
+        "smithy.api#httpError": 400,
+        "aws.protocols#awsQueryError": {
+          "code": "InvalidGroupId.Malformed",
+          "httpResponseCode": 400
+        },
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/ec2.md#5-error-codes: the code moto sends for the case; no AWS recording"
+        }
+      }
+    },
+    "com.amazonaws.ec2#CannotDelete": {
+      "type": "structure",
+      "members": {
+        "message": {
+          "target": "smithy.api#String"
+        }
+      },
+      "traits": {
+        "smithy.api#error": "client",
+        "smithy.api#httpError": 400,
+        "aws.protocols#awsQueryError": {
+          "code": "CannotDelete",
+          "httpResponseCode": 400
+        },
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/ec2.md#5-error-codes: no source names the code for this case beyond general knowledge of EC2; unrecorded"
+        }
+      }
+    },
+    "com.amazonaws.ec2#InvalidPermissionNotFound": {
+      "type": "structure",
+      "members": {
+        "message": {
+          "target": "smithy.api#String"
+        }
+      },
+      "traits": {
+        "smithy.api#error": "client",
+        "smithy.api#httpError": 400,
+        "aws.protocols#awsQueryError": {
+          "code": "InvalidPermission.NotFound",
+          "httpResponseCode": 400
+        },
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/ec2.md#5-error-codes: the EC2 model's own documentation names the code; the HTTP status is not recorded"
+        }
+      }
+    },
+    "com.amazonaws.ec2#InvalidPermissionDuplicate": {
+      "type": "structure",
+      "members": {
+        "message": {
+          "target": "smithy.api#String"
+        }
+      },
+      "traits": {
+        "smithy.api#error": "client",
+        "smithy.api#httpError": 400,
+        "aws.protocols#awsQueryError": {
+          "code": "InvalidPermission.Duplicate",
+          "httpResponseCode": 400
+        },
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/ec2.md#5-error-codes: the code is one the Terraform AWS provider matches on; the HTTP status is not recorded"
+        }
+      }
+    },
+    "com.amazonaws.ec2#InvalidSecurityGroupRuleIdNotFound": {
+      "type": "structure",
+      "members": {
+        "message": {
+          "target": "smithy.api#String"
+        }
+      },
+      "traits": {
+        "smithy.api#error": "client",
+        "smithy.api#httpError": 400,
+        "aws.protocols#awsQueryError": {
+          "code": "InvalidSecurityGroupRuleId.NotFound",
+          "httpResponseCode": 400
+        },
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/ec2.md#5-error-codes: the code is one the Terraform AWS provider matches on; the HTTP status is not recorded"
+        }
+      }
+    },
+    "com.amazonaws.ec2#InvalidVpcIDNotFound": {
+      "type": "structure",
+      "members": {
+        "message": {
+          "target": "smithy.api#String"
+        }
+      },
+      "traits": {
+        "smithy.api#error": "client",
+        "smithy.api#httpError": 400,
+        "aws.protocols#awsQueryError": {
+          "code": "InvalidVpcID.NotFound",
+          "httpResponseCode": 400
+        },
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/ec2.md#5-error-codes: the code is one the Terraform AWS provider matches on; the HTTP status is not recorded"
+        }
+      }
+    },
+    "com.amazonaws.ec2#InvalidSubnetIDNotFound": {
+      "type": "structure",
+      "members": {
+        "message": {
+          "target": "smithy.api#String"
+        }
+      },
+      "traits": {
+        "smithy.api#error": "client",
+        "smithy.api#httpError": 400,
+        "aws.protocols#awsQueryError": {
+          "code": "InvalidSubnetID.NotFound",
+          "httpResponseCode": 400
+        },
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/ec2.md#5-error-codes: the code is one the Terraform AWS provider matches on; the HTTP status is not recorded"
+        }
+      }
+    },
+    "com.amazonaws.ec2#InvalidNetworkInterfaceIDNotFound": {
+      "type": "structure",
+      "members": {
+        "message": {
+          "target": "smithy.api#String"
+        }
+      },
+      "traits": {
+        "smithy.api#error": "client",
+        "smithy.api#httpError": 400,
+        "aws.protocols#awsQueryError": {
+          "code": "InvalidNetworkInterfaceID.NotFound",
+          "httpResponseCode": 400
+        },
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/ec2.md#5-error-codes: the code is one the Terraform AWS provider matches on; the HTTP status is not recorded"
+        }
+      }
+    },
+    "com.amazonaws.ec2#InvalidID": {
+      "type": "structure",
+      "members": {
+        "message": {
+          "target": "smithy.api#String"
+        }
+      },
+      "traits": {
+        "smithy.api#error": "client",
+        "smithy.api#httpError": 400,
+        "aws.protocols#awsQueryError": {
+          "code": "InvalidID",
+          "httpResponseCode": 400
+        },
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/ec2.md#5-error-codes: the code moto sends for the case; no AWS recording"
+        }
+      }
+    },
+    "com.amazonaws.ec2#InvalidParameterValue": {
+      "type": "structure",
+      "members": {
+        "message": {
+          "target": "smithy.api#String"
+        }
+      },
+      "traits": {
+        "smithy.api#error": "client",
+        "smithy.api#httpError": 400,
+        "aws.protocols#awsQueryError": {
+          "code": "InvalidParameterValue",
+          "httpResponseCode": 400
+        },
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/ec2.md#5-error-codes: the code moto sends for the case; no AWS recording"
+        }
+      }
+    },
+    "com.amazonaws.ec2#InvalidParameterCombination": {
+      "type": "structure",
+      "members": {
+        "message": {
+          "target": "smithy.api#String"
+        }
+      },
+      "traits": {
+        "smithy.api#error": "client",
+        "smithy.api#httpError": 400,
+        "aws.protocols#awsQueryError": {
+          "code": "InvalidParameterCombination",
+          "httpResponseCode": 400
+        },
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/ec2.md#5-error-codes: the code moto sends for the case; no AWS recording"
+        }
+      }
+    },
+    "com.amazonaws.ec2#InvalidNextToken": {
+      "type": "structure",
+      "members": {
+        "message": {
+          "target": "smithy.api#String"
+        }
+      },
+      "traits": {
+        "smithy.api#error": "client",
+        "smithy.api#httpError": 400,
+        "aws.protocols#awsQueryError": {
+          "code": "InvalidNextToken",
+          "httpResponseCode": 400
+        },
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/ec2.md#5-error-codes: no source names the code for this case beyond general knowledge of EC2; unrecorded"
+        }
+      }
+    },
+    "com.amazonaws.ec2#MissingParameter": {
+      "type": "structure",
+      "members": {
+        "message": {
+          "target": "smithy.api#String"
+        }
+      },
+      "traits": {
+        "smithy.api#error": "client",
+        "smithy.api#httpError": 400,
+        "aws.protocols#awsQueryError": {
+          "code": "MissingParameter",
+          "httpResponseCode": 400
+        },
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/ec2.md#5-error-codes: the code moto sends for the case; no AWS recording"
+        }
+      }
+    },
+    "com.amazonaws.ec2#TagLimitExceeded": {
+      "type": "structure",
+      "members": {
+        "message": {
+          "target": "smithy.api#String"
+        }
+      },
+      "traits": {
+        "smithy.api#error": "client",
+        "smithy.api#httpError": 400,
+        "aws.protocols#awsQueryError": {
+          "code": "TagLimitExceeded",
+          "httpResponseCode": 400
+        },
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/ec2.md#5-error-codes: the code moto sends for the case; no AWS recording"
+        }
+      }
+    },
+    "com.amazonaws.ec2#DryRunOperation": {
+      "type": "structure",
+      "members": {
+        "message": {
+          "target": "smithy.api#String"
+        }
+      },
+      "traits": {
+        "smithy.api#error": "client",
+        "smithy.api#httpError": 412,
+        "aws.protocols#awsQueryError": {
+          "code": "DryRunOperation",
+          "httpResponseCode": 412
+        },
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/ec2.md#5-error-codes: the EC2 model's own documentation names the code; the HTTP status is not recorded"
+        }
+      }
+    },
+    "com.amazonaws.ec2#UnauthorizedOperation": {
+      "type": "structure",
+      "members": {
+        "message": {
+          "target": "smithy.api#String"
+        }
+      },
+      "traits": {
+        "smithy.api#error": "client",
+        "smithy.api#httpError": 403,
+        "aws.protocols#awsQueryError": {
+          "code": "UnauthorizedOperation",
+          "httpResponseCode": 403
+        },
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/ec2.md#5-error-codes: the EC2 model's own documentation names the code; the HTTP status is not recorded"
+        }
+      }
+    },
+    "com.amazonaws.ec2#RequestLimitExceeded": {
+      "type": "structure",
+      "members": {
+        "message": {
+          "target": "smithy.api#String"
+        }
+      },
+      "traits": {
+        "smithy.api#error": "server",
+        "smithy.api#httpError": 503,
+        "aws.protocols#awsQueryError": {
+          "code": "RequestLimitExceeded",
+          "httpResponseCode": 503
+        },
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/ec2.md#5-error-codes: no source names the code for this case beyond general knowledge of EC2; unrecorded"
+        }
+      }
+    }
+  }
+}

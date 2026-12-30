@@ -37,9 +37,12 @@ type Member struct {
 	// Default is the default trait value, or nil when the member has none.
 	// document.Null is an explicit null default, which removes a default the
 	// target shape declares.
-	Default         document.Value
-	JSONName        string
-	XMLName         string
+	Default  document.Value
+	JSONName string
+	XMLName  string
+	// EC2QueryName is the ec2QueryName trait, the member's key in an
+	// ec2Query request; an ec2Query response never uses it.
+	EC2QueryName    string
 	XMLFlattened    bool
 	XMLAttribute    bool
 	XMLNamespace    *XMLNamespace

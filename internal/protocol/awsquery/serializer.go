@@ -32,9 +32,9 @@ type nsDecl struct {
 }
 
 // memberDecls is the xmlNamespace of a member, declared on the member's
-// element. Unlike restXml, awsQuery ignores a namespace on the member's
-// target shape: the corpus writes such a nested structure without one
-// (XmlNamespaces).
+// element. Unlike restXml, the Query protocols ignore a namespace on the
+// member's target shape: the corpus writes such a nested structure without
+// one (XmlNamespaces).
 func memberDecls(m *smithy.Member) []nsDecl {
 	if m == nil || m.XMLNamespace == nil {
 		return nil
@@ -66,7 +66,8 @@ type writeFrame struct {
 	members int
 }
 
-// serializer implements smithy.Serializer for awsQuery XML bodies
+// serializer implements smithy.Serializer for the XML bodies of both Query
+// protocols, which differ only in the envelope the codec writes around it
 // (wire-json-query.md 8.3): members under their xmlName or member name,
 // lists as <member> items (or the list member's xmlName), maps as
 // <entry><key/><value/></entry>, flattened collections as repeated

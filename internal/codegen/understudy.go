@@ -452,7 +452,7 @@ func parseMessageByProtocol(raw json.RawMessage) (map[ref.ProtocolID]string, err
 }
 
 func allProtocols() []ref.ProtocolID {
-	return []ref.ProtocolID{ref.AWSJSON10, ref.AWSJSON11, ref.AWSQuery, ref.RESTJSON1, ref.RESTXML, ref.RPCv2CBOR}
+	return []ref.ProtocolID{ref.AWSJSON10, ref.AWSJSON11, ref.AWSQuery, ref.EC2Query, ref.RESTJSON1, ref.RESTXML, ref.RPCv2CBOR}
 }
 
 func protocolByID(s string) (ref.ProtocolID, bool) {

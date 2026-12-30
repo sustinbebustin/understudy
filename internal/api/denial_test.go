@@ -49,6 +49,7 @@ func TestEveryServiceNamesItsDenialIdentity(t *testing.T) {
 		"apigateway":      {evidence.AWSRecorded, "testdata/parity/apigateway/IAM-ENF/33-apigateway.json"},
 		"apigatewayv2":    {evidence.AWSRecorded, "testdata/parity/apigatewayv2/IAM-ENF/34-apigatewayv2.json"},
 		"dynamodbstreams": {evidence.AWSRecorded, "testdata/parity/dynamodb/IAM-ENF/35-streams.json"},
+		"ec2":             {evidence.Inferred, "the model's DryRun documentation names UnauthorizedOperation; no recording holds its status (ec2.md 5)"},
 		"ecr":             {evidence.Inferred, "switch ecr.denial.status, case ECR-10"},
 		"kinesis":         {evidence.AWSRecorded, "testdata/parity/kinesis/IAM-ENF/36-kinesis.json"},
 		"scheduler":       {evidence.AWSRecorded, "testdata/parity/scheduler/SCH/10-01-denied-get.json"},

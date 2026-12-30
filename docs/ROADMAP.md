@@ -21,6 +21,7 @@ The order follows from what understudy is for: fast, deterministic, free tests o
 - **EventBridge Scheduler:** universal targets.
 - **SES:** configuration sets and receipt rules.
 - **ECR:** stays a control plane with no registry: repositories, tags, settings and policies, so Terraform that defines image functions applies. Pushes, pulls, layers, manifests and authorization tokens are not planned; an image function runs an image from the local Docker image store.
+- **EC2:** stays at lookups and security groups, stored-only, with no networking: what Terraform needs in front of a Lambda function's `vpc_config`. A managed `aws_vpc` or `aws_subnet` is the next step if configurations call for one.
 
 ## Platform
 
@@ -36,7 +37,7 @@ The order follows from what understudy is for: fast, deterministic, free tests o
 
 - **ECS.** High demand and a large surface. Fargate `RunTask` and services could reuse the Lambda launcher and land logs in CloudWatch Logs, but a faithful ECS needs VPC, load balancers and service discovery to mean anything in a test, so most of it would be stored-only.
 - **RDS.** The engine cannot be emulated. The realistic shape is a control plane over a Postgres or MySQL container, as DynamoDB uses DynamoDB Local. Most teams already run the database from Compose, so the gain is a clean Terraform plan and connection details.
-- **Cognito, EC2 and VPC.** Cognito is a token issuer and a hosted UI, a product of its own. EC2 and VPC only make sense stored-only, for Terraform.
+- **Cognito.** A token issuer and a hosted UI, a product of its own.
 - **CloudFormation and CDK deploys.** The largest adoption lever and the largest build. It belongs after the services it would create exist.
 
 ## How items get in

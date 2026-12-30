@@ -12,6 +12,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/basedomain"
 	"github.com/sustinbebustin/understudy/internal/egress"
 	"github.com/sustinbebustin/understudy/internal/fault"
+	"github.com/sustinbebustin/understudy/internal/service/ec2"
 	"github.com/sustinbebustin/understudy/internal/service/lambda"
 	"github.com/sustinbebustin/understudy/internal/service/s3"
 	"github.com/sustinbebustin/understudy/internal/service/ses"
@@ -121,8 +122,10 @@ type Config struct {
 	// SESProductionAccess is ses.productionAccess: which accounts and
 	// Regions are out of the SES sandbox; the zero value is none.
 	SESProductionAccess SESProductionAccess
-	LogFormat           LogFormat
-	LogLevel            slog.Level
+	// EC2VPCs are the VPCs that exist beside the default ones (ec2.vpcs).
+	EC2VPCs   []EC2VPC
+	LogFormat LogFormat
+	LogLevel  slog.Level
 	// ReadyFile, when set, receives {"endpoint", "pid"} once the listeners
 	// accept, plus "tlsEndpoint" with the TLS listener, and is removed at
 	// shutdown.
@@ -413,6 +416,17 @@ type HotReload struct {
 	Dir      string
 }
 
+// EC2VPC declares a VPC with its subnets (ec2.vpcs). An empty Account means
+// Config.DefaultAccount and an empty Region us-east-1.
+type EC2VPC struct {
+	Account string
+	Region  string
+	ID      string
+	CIDR    netip.Prefix
+	Tags    map[string]string
+	Subnets []EC2Subnet
+}
+
 // LambdaLimits bound the Lambda execution environments (lambda.*); a zero
 // field takes the default: 16 starts at once, 10 minutes idle, 64
 // environments.
@@ -473,6 +487,8 @@ type (
 	SESProductionAccess = ses.ProductionAccess
 	// SESAccountRegion is one pair of a ses.productionAccess list.
 	SESAccountRegion = ses.AccountRegion
+	// EC2Subnet is a subnet of an ec2.vpcs entry, re-exported likewise.
+	EC2Subnet = ec2.Subnet
 )
 
 // Switch values, each the service's own constant.

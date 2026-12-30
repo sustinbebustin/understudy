@@ -241,7 +241,7 @@ func minimalRequest(op *registry.Operation) (wireRequest, error) {
 			"Content-Type": "application/x-amz-json-" + version[:1] + "." + version[2:],
 			"X-Amz-Target": svc.JSONTargetPrefix + "." + op.ID.Name,
 		}}, nil
-	case ref.AWSQuery:
+	case ref.AWSQuery, ref.EC2Query:
 		return wireRequest{
 			method: http.MethodPost, uri: "/",
 			body:    url.Values{"Action": {op.ID.Name}, "Version": {svc.QueryVersion}}.Encode(),

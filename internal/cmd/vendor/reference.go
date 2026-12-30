@@ -47,6 +47,7 @@ func referenceServices() map[string]referenceService {
 		"cloudwatch-logs":  {Prefix: "logs"},
 		"dynamodb":         {Prefix: "dynamodb"},
 		"dynamodb-streams": {Prefix: "dynamodb"},
+		"ec2":              {Prefix: "ec2"},
 		"ecr":              {Prefix: "ecr"},
 		"eventbridge":      {Prefix: "events"},
 		"iam":              {Prefix: "iam"},

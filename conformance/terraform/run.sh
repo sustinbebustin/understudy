@@ -55,7 +55,7 @@ phase_timeout="${CONFORMANCE_PHASE_TIMEOUT:-900}"
 
 # Each service runs in an account of its own: understudy derives the account
 # from a 12-digit access key, so services never see each other's resources.
-all_services=(sqs sns s3 dynamodb kms secretsmanager iam lambda logs events cloudwatch apigatewayv2 dynamodbstreams ssm sfn kinesis ses apigateway scheduler ecr)
+all_services=(sqs sns s3 dynamodb kms secretsmanager iam lambda logs events cloudwatch apigatewayv2 dynamodbstreams ssm sfn kinesis ses apigateway scheduler ecr ec2)
 declare -A accounts=(
   [sqs]=100000000001
   [sns]=100000000002
@@ -77,6 +77,7 @@ declare -A accounts=(
   [apigateway]=100000000018
   [scheduler]=100000000019
   [ecr]=100000000020
+  [ec2]=100000000021
 )
 phases=(apply-create plan-create-no-changes apply-update plan-update-no-changes destroy nothing-left)
 
@@ -199,7 +200,18 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=127.0.0.1" -addext 
 
 # ses.tf's domain is verified by configuration, so its
 # aws_ses_domain_identity_verification completes (docs/research/ses.md 11.7).
-printf '%s\n' '{"ses": {"verifiedIdentities": ["ses-verified.example.org"]}}' >"$run_dir/understudy.json"
+# ec2.tf looks up a VPC Terraform does not manage, declared in its account.
+jq -n --arg account "${accounts[ec2]}" '{
+  ses: {verifiedIdentities: ["ses-verified.example.org"]},
+  ec2: {vpcs: [{
+    id: "vpc-0a1b2c3d4e5f60718", cidr: "10.0.0.0/16", account: $account, tags: {Name: "prod"},
+    subnets: [
+      {id: "subnet-0a1b2c3d4e5f60718", cidr: "10.0.1.0/24", availabilityZone: "us-east-1a", tags: {Tier: "private"}},
+      {id: "subnet-0b2c3d4e5f6071829", cidr: "10.0.2.0/24", availabilityZone: "us-east-1b", tags: {Tier: "private"}},
+      {id: "subnet-0c3d4e5f60718293a", cidr: "10.0.101.0/24", availabilityZone: "us-east-1a", tags: {Tier: "public"}}
+    ]
+  }]}
+}' >"$run_dir/understudy.json"
 
 echo "==> starting understudy on $endpoint (data in $data_dir)"
 env "${conformance_serve_env[@]}" "$binary" serve --config "$run_dir/understudy.json" --listen "127.0.0.1:$port" --persist "$data_dir" \
@@ -373,8 +385,9 @@ plan_clean() {
 # nothing_left SERVICE checks the state is empty and understudy holds no
 # resource in the service's account, except what AWS keeps after a delete:
 # customer managed keys waiting out their deletion window, AWS managed
-# keys, which cannot be deleted, and a deleted table's stream, which AWS
-# deletes 24 hours after its table (dynamodb-streams.md 5.4).
+# keys, which cannot be deleted, a deleted table's stream, which AWS
+# deletes 24 hours after its table (dynamodb-streams.md 5.4), and the VPC and
+# subnets the configuration file declares.
 nothing_left() {
   local svc=$1 acct=${accounts[$1]} log="$logs_dir/$1/nothing-left.log"
   local state remaining kept="" arn manager problems=""
@@ -387,7 +400,7 @@ nothing_left() {
     return
   fi
   cp -- "$run_dir/resources-$svc.json" "$log.resources.json"
-  remaining=$(jq -r '.resources[] | select(.service != "kms" or .summary != "PendingDeletion") | select(.service != "dynamodb" or (.arn | test(":table/[^/]+/stream/") | not)) | "\(.service) \(.arn) (\(.summary))"' "$run_dir/resources-$svc.json")
+  remaining=$(jq -r '.resources[] | select(.service != "kms" or .summary != "PendingDeletion") | select(.service != "dynamodb" or (.arn | test(":table/[^/]+/stream/") | not)) | select(.service != "ec2" or (.arn | test(":(vpc|subnet)/") | not)) | "\(.service) \(.arn) (\(.summary))"' "$run_dir/resources-$svc.json")
   while IFS= read -r line; do
     [[ -z "$line" ]] && continue
     arn=$(cut -d' ' -f2 <<<"$line")
@@ -507,6 +520,42 @@ check_apigateway() {
     echo "the update kept deployment $deployment; its triggers should have replaced it"
     return 1
   fi
+}
+
+# check_ec2 STEP reads the attached function's VpcId from Lambda, then
+# applies unsupported/ec2.tf, whose creates understudy does not implement:
+# Terraform must fail with the message naming each operation, which it can
+# only read from EC2's own error shape (ADR 0021).
+check_ec2() {
+  local step=$1 function vpc op dir="$work_dir/ec2-unsupported" log="$logs_dir/ec2/unsupported-$1.log"
+  function=$(tf ec2 output -raw ec2_attached_function) || {
+    echo "terraform output ec2_attached_function failed"
+    return 1
+  }
+  vpc=$("$sealed" --endpoint "$endpoint" --access-key-id "${accounts[ec2]}" \
+    aws lambda get-function --function-name "$function" --query Configuration.VpcConfig.VpcId --output text) || return 1
+  if [[ "$vpc" != vpc-0a1b2c3d4e5f60718 ]]; then
+    echo "GetFunction reports VpcId $vpc; expected vpc-0a1b2c3d4e5f60718"
+    return 1
+  fi
+  mkdir -p -- "$dir"
+  cp -- "$suite_dir/provider.tf" "$suite_dir/unsupported/ec2.tf" "$suite_dir/.terraform.lock.hcl" "$work_dir/ec2/terraform.tfvars.json" "$dir/"
+  "$sealed" --endpoint "$endpoint" --access-key-id "${accounts[ec2]}" \
+    terraform -chdir="$dir" init -lockfile=readonly -no-color >"$log" 2>&1 || {
+    echo "terraform init of unsupported/ec2.tf failed; see $log"
+    return 1
+  }
+  if timeout --signal=INT --kill-after=60 "$phase_timeout" "$sealed" --endpoint "$endpoint" --access-key-id "${accounts[ec2]}" \
+    terraform -chdir="$dir" apply -auto-approve -var "step=$step" -no-color >"$log" 2>&1; then
+    echo "terraform apply of unsupported/ec2.tf succeeded; expected 501 NotImplemented"
+    return 1
+  fi
+  for op in CreateVpc CreateSubnet; do
+    tr -s '\n│ ' ' ' <"$log" | grep -q "NotImplemented: understudy does not implement ec2\.$op" || {
+      echo "Terraform does not print why $op failed: $(error_summary "$log")"
+      return 1
+    }
+  done
 }
 
 # check_ecr STEP: the repository's URL is the one the image was tagged under,

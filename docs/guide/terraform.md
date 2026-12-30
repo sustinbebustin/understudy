@@ -89,6 +89,75 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "data" {
 
 [examples/sns-sqs-lambda-terraform](../../examples/sns-sqs-lambda-terraform/) adds a Lambda function fed by the queue.
 
+## Functions in a VPC
+
+A Lambda function with a `vpc_config` usually looks its VPC and subnets up and creates a security group. understudy answers the lookups and stores the group and its rules; there is no network behind them ([differences](differences.md#ec2)).
+
+Every account and Region has a default VPC with three subnets, so `data "aws_vpc"` with `default = true`, and an `aws_security_group` without `vpc_id`, need no setup. Declare any other VPC your configuration names in `understudy.json`, with the ids and tags it has in AWS ([every member](../configuration.md#declared-vpcs)):
+
+```json
+{"ec2": {"vpcs": [{
+  "id": "vpc-0a1b2c3d4e5f60718", "cidr": "10.0.0.0/16", "tags": {"Name": "prod"},
+  "subnets": [
+    {"id": "subnet-0a1b2c3d4e5f60718", "cidr": "10.0.1.0/24", "availabilityZone": "us-east-1a", "tags": {"Tier": "private"}},
+    {"id": "subnet-0b2c3d4e5f6071829", "cidr": "10.0.2.0/24", "availabilityZone": "us-east-1b", "tags": {"Tier": "private"}}
+  ]
+}]}}
+```
+
+```hcl
+data "aws_vpc" "prod" {
+  tags = { Name = "prod" }
+}
+
+data "aws_subnets" "private" {
+  filter {
+    name   = "vpc-id"
+    values = [data.aws_vpc.prod.id]
+  }
+  tags = { Tier = "private" }
+}
+
+resource "aws_security_group" "worker" {
+  name   = "worker"
+  vpc_id = data.aws_vpc.prod.id
+
+  egress {
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_lambda_function" "worker" {
+  function_name = "worker"
+  role          = aws_iam_role.worker.arn
+  runtime       = "python3.13"
+  handler       = "handler.handler"
+  filename      = "worker.zip"
+
+  vpc_config {
+    subnet_ids         = data.aws_subnets.private.ids
+    security_group_ids = [aws_security_group.worker.id]
+  }
+}
+
+resource "aws_iam_role" "worker" {
+  name = "worker"
+  assume_role_policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Action = "sts:AssumeRole", Principal = { Service = "lambda.amazonaws.com" } }]
+  })
+}
+```
+
+`aws_vpc_security_group_ingress_rule` and `aws_vpc_security_group_egress_rule` work too. A managed `aws_vpc` or `aws_subnet` fails with a 501:
+
+```text
+api error NotImplemented: understudy does not implement ec2.CreateVpc. Run 'understudy coverage --service ec2' for what is supported; ...
+```
+
 ## Why some resources take seconds
 
 understudy answers every call at once, and resources are in their final state before the creating call returns (`Active` functions, `ENABLED` TTL, readable bucket subresources). What remains is the provider's own polling, which it does against any backend:
@@ -112,7 +181,8 @@ eval "$(understudy env --sdk terraform --account 100000000001)"
 ## Known gaps
 
 - `terraform import` of an SQS queue fails: the provider accepts only `https://sqs.<region>.<host>/...` queue URLs, and understudy's are `http://localhost:4566/...`. Create, read and destroy work.
-- Resource types outside the emulated services fail with the 501 the provider receives for their first call. An `aws_security_group`, for example, reports `operation error EC2: CreateSecurityGroup, https response error StatusCode: 501, ..., api error NotImplemented: This request is signed for the AWS service ec2, which understudy does not emulate. ...`.
+- Resource types outside the emulated services fail with the 501 the provider receives for their first call. So do the resource types of an emulated service whose operations it does not implement, such as `aws_vpc` ([Functions in a VPC](#functions-in-a-vpc)).
+- `referenced_security_group_id` of an `aws_vpc_security_group_ingress_rule` or `_egress_rule` shows a change on every plan, from `<account>/sg-...` to `sg-...`. EC2 returns the referenced group's account, and the provider drops it only when it knows that the account is its own, which the two skip settings keep it from learning. Give those rules a second provider block without the settings: `provider "aws" { alias = "account" }`, and `provider = aws.account` in the rule. Security groups in an `aws_security_group`'s inline rules are not affected.
 - `aws_ses_domain_identity_verification` waits up to 45 minutes and fails unless its domain is listed in `ses.verifiedIdentities`, since understudy never checks DNS ([SES](ses-email.md#terraforms-45-minute-wait)).
 - Without an account id, the provider writes an API Gateway API's `execution_arn` as `arn:aws:execute-api:us-east-1::<api-id>`, so a Lambda permission built from it never matches; build the source ARN from `data.aws_caller_identity` ([API Gateway](apigateway.md#terraform)). A stage's `invoke_url` names `amazonaws.com`; call an HTTP API at `api_endpoint` and a REST API at its local invoke URL ([Calling a REST API](apigateway.md#calling-a-rest-api)).
 - An `aws_apigatewayv2_api` with `body` fails to apply: the provider creates the API, then imports the OpenAPI definition with `ReimportApi`, which answers 501. The API is left tainted, and `destroy` removes it.

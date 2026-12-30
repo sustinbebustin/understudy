@@ -62,6 +62,7 @@ One file per service, so a fix can own one service.
 | `tests/test_apigateway.py` | REST APIs: create defaults, the recorded refusals, tags by escaped ARN, a MOCK method with literal templates, the live-deployment rule, and a Lambda proxy invocation through the execute-api path fallback |
 | `tests/test_events.py` | `put_events` on the default bus; custom buses: lifecycle, default-bus tags, rules and events per bus, the schedule refusal, event bus targets and bus policies |
 | `tests/test_scheduler.py` | EventBridge Scheduler: a `rate()` schedule with an SQS target, invoked on the emulator clock |
+| `tests/test_ec2.py` | EC2: the default VPC, a security group and its rules, and the 501 of an unimplemented operation |
 | `tests/test_cloudwatch.py` | alarm evaluation and `GetMetricStatistics` |
 | `tests/test_s3_lock.py` | S3 Object Lock and SSE-C |
 | `tests/test_ssm.py` | SSM Parameter Store |

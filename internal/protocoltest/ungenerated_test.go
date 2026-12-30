@@ -40,6 +40,7 @@ func TestUngeneratedCasesReconcileWithTheCorpusCounts(t *testing.T) {
 		{ref.AWSJSON10, protocoltest.Request}: 26, {ref.AWSJSON10, protocoltest.Response}: 23,
 		{ref.AWSJSON11, protocoltest.Request}: 58, {ref.AWSJSON11, protocoltest.Response}: 45,
 		{ref.AWSQuery, protocoltest.Request}: 35, {ref.AWSQuery, protocoltest.Response}: 31,
+		{ref.EC2Query, protocoltest.Request}: 27, {ref.EC2Query, protocoltest.Response}: 26,
 		{ref.RESTJSON1, protocoltest.Request}: 137, {ref.RESTJSON1, protocoltest.Response}: 92,
 		{ref.RESTXML, protocoltest.Request}: 101, {ref.RESTXML, protocoltest.Response}: 77,
 		{ref.RPCv2CBOR, protocoltest.Request}: 39, {ref.RPCv2CBOR, protocoltest.Response}: 29,

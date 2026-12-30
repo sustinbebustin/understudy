@@ -229,7 +229,7 @@ func (h *Handler) claim(r *http.Request, a auth.Auth, parseErr auth.ParseError) 
 	if rt, ok := c.s3Control(); ok {
 		return rt
 	}
-	for _, rule := range []func() (route, bool){c.rpcv2cbor, c.awsJSON, c.awsQuery, c.rest} {
+	for _, rule := range []func() (route, bool){c.rpcv2cbor, c.awsJSON, c.query, c.rest} {
 		if rt, ok := rule(); ok {
 			return rt
 		}
@@ -568,13 +568,20 @@ func refusedScope(id ref.ServiceID) string {
 	return ""
 }
 
-// awsQuery is rule 7: a form body, or a GET with Action.
-func (c *claimer) awsQuery() (route, bool) {
+// query is rule 7: a form body, or a GET with Action, which awsQuery and
+// ec2Query share. The Version parameter names a service of one of them, so
+// at most one codec claims the request.
+func (c *claimer) query() (route, bool) {
 	if !queryShaped(c.r) {
 		c.decline(7, "neither a form body nor a GET with Action")
 		return nil, false
 	}
-	return c.codecClaim(ref.AWSQuery, 7)
+	for _, p := range []ref.ProtocolID{ref.AWSQuery, ref.EC2Query} {
+		if rt, ok := c.codecClaim(p, 7); ok {
+			return rt, true
+		}
+	}
+	return nil, false
 }
 
 // smithyProtocolHeader reports whether r names rpcv2Cbor in its
@@ -583,8 +590,8 @@ func smithyProtocolHeader(r *http.Request) bool {
 	return strings.EqualFold(r.Header.Get("Smithy-Protocol"), "rpc-v2-cbor")
 }
 
-// queryShaped reports whether r has awsQuery's shape: a form body, or a GET
-// with Action.
+// queryShaped reports whether r has the shape of awsQuery and ec2Query: a
+// form body, or a GET with Action.
 func queryShaped(r *http.Request) bool {
 	if mediaType(r.Header.Get("Content-Type")) == "application/x-www-form-urlencoded" {
 		return true

@@ -275,21 +275,31 @@ func xmlMapEntries(shape *smithy.Schema) mapEntries {
 }
 
 // Elements whose content a server mints rather than serializes from the
-// case: the request id, and the awsQuery ResponseMetadata wrapper around it.
+// case: the request id, as awsQuery and restXml, ec2Query outputs and
+// ec2Query errors spell it, and the awsQuery ResponseMetadata wrapper
+// around it.
 const (
-	requestIDElement        = "RequestId"
-	responseMetadataElement = "ResponseMetadata"
+	requestIDElement         = "RequestId"
+	ec2RequestIDElement      = "requestId"
+	ec2ErrorRequestIDElement = "RequestID"
+	responseMetadataElement  = "ResponseMetadata"
 )
+
+// isRequestID reports whether name is an element holding the request id.
+func isRequestID(name string) bool {
+	return name == requestIDElement || name == ec2RequestIDElement || name == ec2ErrorRequestIDElement
+}
 
 // equalElement compares two elements on their names resolved to namespace
 // URI and local name, whatever prefixes bind them: attributes as a set,
 // differently named children in any order, and text (trimmed only around
 // child elements, where it is indentation). Same-named children compare
 // in order when they are a list's members and as a multiset when they are
-// a map's entries, which have no order on the wire. A RequestId's text is
+// a map's entries, which have no order on the wire. A request id's text is
 // minted by the server, so only its presence is compared, and a
-// ResponseMetadata child the expected body lacks is ignored: AWS sends one
-// on every awsQuery response and clients skip it.
+// ResponseMetadata or requestId child the expected body lacks is ignored:
+// AWS sends one on every awsQuery and ec2Query response, three ec2Query
+// cases leave theirs out, and clients skip it.
 func (e mapEntries) equalElement(where string, want, got *xmlElement) error {
 	where += want.Name.Local
 	if want.Name != got.Name {
@@ -302,12 +312,14 @@ func (e mapEntries) equalElement(where string, want, got *xmlElement) error {
 	if len(want.Children) > 0 || len(got.Children) > 0 {
 		wantText, gotText = strings.TrimSpace(wantText), strings.TrimSpace(gotText)
 	}
-	if wantText != gotText && want.Name.Local != requestIDElement {
+	if wantText != gotText && !isRequestID(want.Name.Local) {
 		return &MismatchError{Where: where + " text", Want: fmt.Sprintf("%q", wantText), Got: fmt.Sprintf("%q", gotText)}
 	}
 	gotChildren := got.Children
-	if _, ok := want.child(responseMetadataElement); !ok {
-		gotChildren = slices.DeleteFunc(slices.Clone(gotChildren), func(n *xmlElement) bool { return n.Name.Local == responseMetadataElement })
+	for _, minted := range []string{responseMetadataElement, ec2RequestIDElement} {
+		if _, ok := want.child(minted); !ok {
+			gotChildren = slices.DeleteFunc(slices.Clone(gotChildren), func(n *xmlElement) bool { return n.Name.Local == minted })
+		}
 	}
 	wc, gc := byName(want.Children), byName(gotChildren)
 	if len(wc) != len(gc) {

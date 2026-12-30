@@ -78,7 +78,7 @@ func (s *Service) putParameter(ctx context.Context, c *kernel.Call, in *ssmapi.P
 	case in.Policies != nil:
 		return nil, errUnsupported(op, "parameter Policies")
 	case in.DataType != nil && *in.DataType == dataTypeEC2Image:
-		return nil, errUnsupported(op, "DataType aws:ec2:image, since understudy has no EC2 to validate an AMI,")
+		return nil, errUnsupported(op, "DataType aws:ec2:image, since understudy holds no AMI to check,")
 	case len(in.Tags) > 0 && overwrite:
 		return nil, errTagsWithOverwrite()
 	}

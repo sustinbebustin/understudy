@@ -495,4 +495,5 @@ On a Linux host functions reach only the AWS API and the read-only health and cl
 - `EphemeralStorage` is validated but not enforced. Reserved concurrency is enforced; the provisioned concurrency operations answer 501.
 - AWS-published layers, such as Powertools, exist only once you publish their content to understudy ([Layers](#layers)).
 - An alias's weighted routing is stored but not applied: an invoke always runs the primary version.
+- `VpcConfig` is stored and returned and changes no networking. Any subnet and security group ids are accepted; `VpcId` is returned when EC2 holds every subnet and they share a VPC ([Functions in a VPC](terraform.md#functions-in-a-vpc)).
 - A fault rule scoped to a resource matches Lambda's `Invoke` only; scope rules on other Lambda operations by operation, account or region.

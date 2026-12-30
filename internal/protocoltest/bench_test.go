@@ -20,6 +20,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/protocol/smithy"
 	"github.com/sustinbebustin/understudy/internal/protocoltest/gen"
 	"github.com/sustinbebustin/understudy/internal/protocoltest/gen/awsquery"
+	"github.com/sustinbebustin/understudy/internal/protocoltest/gen/ec2query"
 	"github.com/sustinbebustin/understudy/internal/protocoltest/gen/jsonprotocol"
 	"github.com/sustinbebustin/understudy/internal/protocoltest/gen/jsonrpc10"
 	"github.com/sustinbebustin/understudy/internal/protocoltest/gen/nonquerycompatiblerpcv2protocol"
@@ -47,6 +48,7 @@ type corpusService struct {
 func corpusServices() []corpusService {
 	return []corpusService{
 		{awsquery.Suite, func(b *kernel.Binder) any { return awsquery.NewBinder(b) }},
+		{ec2query.Suite, func(b *kernel.Binder) any { return ec2query.NewBinder(b) }},
 		{jsonprotocol.Suite, func(b *kernel.Binder) any { return jsonprotocol.NewBinder(b) }},
 		{jsonrpc10.Suite, func(b *kernel.Binder) any { return jsonrpc10.NewBinder(b) }},
 		{nonquerycompatiblerpcv2protocol.Suite, func(b *kernel.Binder) any { return nonquerycompatiblerpcv2protocol.NewBinder(b) }},

@@ -89,6 +89,11 @@ const (
 	// KindFlexOffset draws a Scheduler flexible-window offset when a fire is
 	// armed (scheduler.md 14.3.7), apart from delivery jitter (KindJitter).
 	KindFlexOffset
+	// KindSecurityGroupID is the ids of the EC2 security groups a caller
+	// creates; the predefined ones are derived (PredefinedEC2ID).
+	KindSecurityGroupID
+	// KindSecurityGroupRuleID is the ids of EC2 security group rules.
+	KindSecurityGroupRuleID
 
 	// endKind follows the last kind and is no kind: kindCount counts up to
 	// it, so a new kind is one line above it plus its String case.
@@ -182,6 +187,10 @@ func (k Kind) String() string {
 		return "scheduler-role-session"
 	case KindFlexOffset:
 		return "scheduler-flex-offset"
+	case KindSecurityGroupID:
+		return "ec2-security-group-id"
+	case KindSecurityGroupRuleID:
+		return "ec2-security-group-rule-id"
 	}
 	return fmt.Sprintf("kind(%d)", uint8(k))
 }

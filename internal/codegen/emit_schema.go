@@ -227,7 +227,7 @@ func (f *file) memberFields(m *MemberIR) (string, error) {
 		}
 		parts = append(parts, "Default: "+lit)
 	}
-	for _, s := range []struct{ name, v string }{{"JSONName", m.JSONName}, {"XMLName", m.XMLName}} {
+	for _, s := range []struct{ name, v string }{{"JSONName", m.JSONName}, {"XMLName", m.XMLName}, {"EC2QueryName", m.EC2QueryName}} {
 		if s.v != "" {
 			parts = append(parts, s.name+": "+goString(s.v))
 		}

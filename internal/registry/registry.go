@@ -21,7 +21,10 @@ type Registry struct {
 	byQuery   map[queryKey]*Operation
 }
 
-type queryKey struct{ action, version string }
+type queryKey struct {
+	protocol        ref.ProtocolID
+	action, version string
+}
 
 // DescriptorProblem says what is wrong with a descriptor New was given.
 type DescriptorProblem uint8
@@ -65,8 +68,9 @@ func (e *DescriptorError) Error() string {
 }
 
 // New indexes services. It fails on a nil or duplicate service, a JSON target
-// prefix two services share, an awsQuery service with no QueryVersion or
-// with an Action and Version another service holds, a nil operation, an
+// prefix two services share, an awsQuery or ec2Query service with no
+// QueryVersion or with an Action and Version another service of the
+// protocol holds, a nil operation, an
 // operation whose Ordinal is not its index, operations out of name order, an
 // operation of another service or of an unknown kind, an invalid route, two
 // routes no request can tell apart, and a signing name shared with an
@@ -111,11 +115,27 @@ func (r *Registry) ByJSONTarget(prefix string) (*Service, bool) {
 	return s, ok
 }
 
-// ByQueryAction finds the modeled operation an awsQuery request names with
-// its Action and Version parameters.
-func (r *Registry) ByQueryAction(action, version string) (*Operation, bool) {
-	op, ok := r.byQuery[queryKey{action: action, version: version}]
+// ByQueryAction finds the modeled operation a request of p, awsQuery or
+// ec2Query, names with its Action and Version parameters.
+func (r *Registry) ByQueryAction(p ref.ProtocolID, action, version string) (*Operation, bool) {
+	op, ok := r.byQuery[queryKey{protocol: p, action: action, version: version}]
 	return op, ok
+}
+
+// ByQueryVersion finds the one service that speaks p, awsQuery or ec2Query,
+// at version; false when none does or more than one.
+func (r *Registry) ByQueryVersion(p ref.ProtocolID, version string) (*Service, bool) {
+	var found *Service
+	for _, s := range r.services {
+		if s.QueryVersion != version || !slices.Contains(s.Protocols, p) {
+			continue
+		}
+		if found != nil {
+			return nil, false
+		}
+		found = s
+	}
+	return found, found != nil
 }
 
 // BySigningName returns the services whose SigV4 credential-scope name is
@@ -169,30 +189,43 @@ func (r *Registry) checkService(s *Service) error {
 	if other, dup := r.byTarget[s.JSONTargetPrefix]; dup {
 		return fail(DuplicateJSONTarget, fmt.Sprintf("JSON target prefix %q is also service %q's", s.JSONTargetPrefix, other.ID))
 	}
-	if slices.Contains(s.Protocols, ref.AWSQuery) && s.QueryVersion == "" {
-		return fail(MissingQueryVersion, "the service speaks awsquery but has no QueryVersion")
+	for _, p := range s.queryProtocols() {
+		if s.QueryVersion == "" {
+			return fail(MissingQueryVersion, fmt.Sprintf("the service speaks %s but has no QueryVersion", p))
+		}
 	}
 	return nil
 }
 
-// indexQuery adds the (Action, Version) of every modeled operation of an
-// awsQuery service.
-func (r *Registry) indexQuery(s *Service) error {
-	if !slices.Contains(s.Protocols, ref.AWSQuery) {
-		return nil
+// queryProtocols are the protocols of s whose requests name an operation
+// with Action and Version.
+func (s *Service) queryProtocols() []ref.ProtocolID {
+	var out []ref.ProtocolID
+	for _, p := range s.Protocols {
+		if p == ref.AWSQuery || p == ref.EC2Query {
+			out = append(out, p)
+		}
 	}
-	for _, op := range s.Operations {
-		if op.Kind != Modeled {
-			continue
-		}
-		k := queryKey{action: op.ID.Name, version: s.QueryVersion}
-		if other, dup := r.byQuery[k]; dup {
-			return &DescriptorError{
-				Problem: DuplicateQueryAction, Service: s.ID, Operation: op.ID.Name,
-				Detail: fmt.Sprintf("Action %q at Version %q is also service %q's", k.action, k.version, other.Service.ID),
+	return out
+}
+
+// indexQuery adds the (Action, Version) of every modeled operation of an
+// awsQuery or ec2Query service.
+func (r *Registry) indexQuery(s *Service) error {
+	for _, p := range s.queryProtocols() {
+		for _, op := range s.Operations {
+			if op.Kind != Modeled {
+				continue
 			}
+			k := queryKey{protocol: p, action: op.ID.Name, version: s.QueryVersion}
+			if other, dup := r.byQuery[k]; dup {
+				return &DescriptorError{
+					Problem: DuplicateQueryAction, Service: s.ID, Operation: op.ID.Name,
+					Detail: fmt.Sprintf("Action %q at Version %q is also service %q's", k.action, k.version, other.Service.ID),
+				}
+			}
+			r.byQuery[k] = op
 		}
-		r.byQuery[k] = op
 	}
 	return nil
 }

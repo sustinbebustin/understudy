@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"encoding/xml"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sustinbebustin/understudy/admin"
@@ -128,10 +128,18 @@ const unknownOperationXML = "<UnknownOperationException/>\n"
 // claimed, as svc's own front end does (ADR 0013): a POST with no body, or
 // a body in a JSON media type svc speaks, is an unknown operation in that
 // JSON envelope; anything else, the other awsJson version included, is
-// Coral's 404. The request is journaled as Unclaimed with every rule's
-// reason.
+// Coral's 404. An ec2Query service answers InvalidAction in EC2's error
+// shape, the only one aws-sdk-go-v2's EC2 client reads a message from (ADR
+// 0021). The request is journaled as Unclaimed with every rule's reason.
 func (h *Handler) answerForService(ctx context.Context, x *exchange, svc *registry.Service, reasons []reason) {
 	h.journalUnclaimed(ctx, x, reasons)
+	if codec, ok := h.opts.Codecs[ref.EC2Query]; ok && slices.Contains(svc.Protocols, ref.EC2Query) {
+		e := h.unknownOperation(svc, ref.EC2Query, "")
+		e.Message = "The request names no action of " + string(svc.ID) + " version " + svc.QueryVersion +
+			": send Action and Version=" + svc.QueryVersion + " as a form body or in the query string of a GET."
+		h.write(ctx, x, codec.EncodeError(x.r, svc, string(x.id), e))
+		return
+	}
 	mt := mediaType(x.r.Header.Get("Content-Type"))
 	if x.r.Method == http.MethodPost {
 		for _, p := range svc.Protocols {
@@ -167,7 +175,7 @@ func jsonMediaType(p ref.ProtocolID) string {
 		return "application/x-amz-json-1.0"
 	case ref.AWSJSON11:
 		return "application/x-amz-json-1.1"
-	case ref.AWSQuery, ref.RESTJSON1, ref.RESTXML, ref.RPCv2CBOR, ref.Raw:
+	case ref.AWSQuery, ref.EC2Query, ref.RESTJSON1, ref.RESTXML, ref.RPCv2CBOR, ref.Raw:
 	}
 	return ""
 }
@@ -202,7 +210,7 @@ func (h *Handler) legacyQuery(ctx context.Context, x *exchange, rt legacyQuery) 
 }
 
 // notEmulated answers a request signed for a service understudy does not
-// emulate (ec2, rds, firehose, ...) with 501 NotImplemented, outside every
+// emulate (rds, firehose, ...) with 501 NotImplemented, outside every
 // SDK's retry set, naming the service and the ones understudy emulates.
 // The rule trace stays in the Unclaimed journal event: the client needs
 // only the one fact.
@@ -219,39 +227,7 @@ func (h *Handler) notEmulated(ctx context.Context, x *exchange, rt notEmulated) 
 			h.emulated + "; run 'understudy coverage' for the operations of each. Nothing was changed.",
 		Origin: awserr.Generic{},
 	}
-	if rt.signingName == ec2SigningName {
-		h.write(ctx, x, ec2Error(string(x.id), e))
-		return
-	}
 	h.answerUnrouted(ctx, x, e)
-}
-
-// ec2SigningName is the signing name of EC2, which understudy does not
-// emulate and whose clients read ec2Error's shape.
-const ec2SigningName = "ec2"
-
-// ec2Error renders e in EC2's error shape,
-// <Response><Errors><Error><Code/><Message/></Error></Errors><RequestID/></Response>
-// (the case Ec2InvalidGreetingError of
-// third_party/smithy-protocol-tests/model.json). aws-sdk-go-v2's EC2 client,
-// which Terraform uses, reads the code and the message only there and
-// reports UnknownError for the awsQuery ErrorResponse. It writes this one
-// error; it is not a codec of the ec2Query protocol.
-func ec2Error(requestID string, e *awserr.Error) Response {
-	body, err := xml.Marshal(struct {
-		XMLName   xml.Name `xml:"Response"`
-		Code      string   `xml:"Errors>Error>Code"`
-		Message   string   `xml:"Errors>Error>Message"`
-		RequestID string   `xml:"RequestID"`
-	}{Code: e.ID.Shape.Name(), Message: e.Message, RequestID: requestID})
-	if err != nil {
-		return plainError(e.ID.Status, e.Message)
-	}
-	return Response{
-		Status: e.ID.Status,
-		Header: http.Header{"Content-Type": {"text/xml;charset=UTF-8"}},
-		Body:   bytes.NewReader(body),
-	}
 }
 
 // misscoped answers a request whose credential is scoped to a service name

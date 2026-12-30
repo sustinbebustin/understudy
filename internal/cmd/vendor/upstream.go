@@ -25,7 +25,7 @@ type model struct {
 
 // pinnedModels are the twelve models of smithy-models.md 3.1 and the models
 // of the services added since (API Gateway, Step Functions, DynamoDB
-// Streams, Kinesis, SSM, SES, EventBridge Scheduler and ECR), sorted by
+// Streams, Kinesis, SSM, SES, EventBridge Scheduler, ECR and EC2), sorted by
 // directory name.
 func pinnedModels() []model {
 	return []model{
@@ -35,6 +35,7 @@ func pinnedModels() []model {
 		{Dir: "cloudwatch-logs", Path: "models/cloudwatch-logs/service/2014-03-28/cloudwatch-logs-2014-03-28.json"},
 		{Dir: "dynamodb", Path: "models/dynamodb/service/2012-08-10/dynamodb-2012-08-10.json"},
 		{Dir: "dynamodb-streams", Path: "models/dynamodb-streams/service/2012-08-10/dynamodb-streams-2012-08-10.json"},
+		{Dir: "ec2", Path: "models/ec2/service/2016-11-15/ec2-2016-11-15.json"},
 		{Dir: "ecr", Path: "models/ecr/service/2015-09-21/ecr-2015-09-21.json"},
 		{Dir: "eventbridge", Path: "models/eventbridge/service/2015-10-07/eventbridge-2015-10-07.json"},
 		{Dir: "iam", Path: "models/iam/service/2010-05-08/iam-2010-05-08.json"},

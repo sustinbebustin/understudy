@@ -74,6 +74,11 @@ func TestNewRejectsInconsistentDescriptors(t *testing.T) {
 			s.Protocols = []ref.ProtocolID{ref.AWSQuery}
 			return []*registry.Service{s}
 		}, registry.MissingQueryVersion},
+		{"ec2query without a version", func() []*registry.Service {
+			s := service("ec2", "DescribeVpcs")
+			s.Protocols = []ref.ProtocolID{ref.EC2Query}
+			return []*registry.Service{s}
+		}, registry.MissingQueryVersion},
 		{"nil operation", func() []*registry.Service {
 			s := service("sqs", "SendMessage")
 			s.Operations = append(s.Operations, nil)
@@ -307,13 +312,22 @@ func TestRegistryLookups(t *testing.T) {
 	if got := r.BySigningName("cloudwatch"); len(got) != 0 {
 		t.Errorf("BySigningName(cloudwatch) = %v; CloudWatch signs as monitoring", got)
 	}
-	if op, ok := r.ByQueryAction("SendMessage", "2012-11-05"); !ok || op != sqs.Operations[2] {
-		t.Errorf("ByQueryAction(SendMessage, 2012-11-05) = %v, %v", op, ok)
+	if op, ok := r.ByQueryAction(ref.AWSQuery, "SendMessage", "2012-11-05"); !ok || op != sqs.Operations[2] {
+		t.Errorf("ByQueryAction(awsquery, SendMessage, 2012-11-05) = %v, %v", op, ok)
 	}
-	if _, ok := r.ByQueryAction("SendMessage", "2010-08-01"); ok {
+	if _, ok := r.ByQueryAction(ref.EC2Query, "SendMessage", "2012-11-05"); ok {
+		t.Error("ByQueryAction matched SQS's action over ec2Query, which SQS does not speak")
+	}
+	if s, ok := r.ByQueryVersion(ref.AWSQuery, "2010-08-01"); !ok || s != cw {
+		t.Errorf("ByQueryVersion(awsquery, 2010-08-01) = %v, %v; want CloudWatch", s, ok)
+	}
+	if _, ok := r.ByQueryVersion(ref.EC2Query, "2010-08-01"); ok {
+		t.Error("ByQueryVersion found CloudWatch over ec2Query, which it does not speak")
+	}
+	if _, ok := r.ByQueryAction(ref.AWSQuery, "SendMessage", "2010-08-01"); ok {
 		t.Error("ByQueryAction matched SQS's action under CloudWatch's version")
 	}
-	if _, ok := r.ByQueryAction("HoldVisibility", "2012-11-05"); ok {
+	if _, ok := r.ByQueryAction(ref.AWSQuery, "HoldVisibility", "2012-11-05"); ok {
 		t.Error("ByQueryAction found an internal operation; the edge must never claim one")
 	}
 	if op, ok := r.Operation(ref.OperationID{Service: "sqs", Name: "HoldVisibility"}); !ok || op != sqs.Operations[1] {

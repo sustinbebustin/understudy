@@ -25,7 +25,8 @@ func Codecs() map[ref.ProtocolID]edge.Codec {
 	out := map[ref.ProtocolID]edge.Codec{}
 	for _, c := range []edge.Codec{
 		JSONCodec(awsjson.V10), JSONCodec(awsjson.V11),
-		queryCodec{},
+		queryCodec{c: awsquery.Codec{}},
+		queryCodec{c: awsquery.EC2Codec{}},
 		cborCodec{},
 		restJSONCodec{c: restjson.Codec{ClientFaultFields: clientFaultFields}},
 		restXMLCodec{c: restxml.Codec{Dialect: dialect}},
@@ -102,8 +103,17 @@ func (j jsonCodec) EncodeError(r *http.Request, svc *registry.Service, requestID
 	return response(resp.Status, resp.Header, resp.Body)
 }
 
-// queryCodec adapts the awsQuery codec.
-type queryCodec struct{ c awsquery.Codec }
+// queryCodec adapts the codecs of the two Query protocols, awsQuery and
+// ec2Query.
+type queryCodec struct {
+	c interface {
+		Protocol() ref.ProtocolID
+		Claim(r *http.Request, reg *registry.Registry, signedFor string) awsquery.Claim
+		Decode(r *http.Request, op *registry.Operation, in smithy.Deserializable) *awserr.Error
+		Encode(op *registry.Operation, requestID string, out smithy.Serializable, status int) (awsquery.Response, *awserr.Error)
+		EncodeError(svc *registry.Service, requestID string, e *awserr.Error) awsquery.Response
+	}
+}
 
 func (q queryCodec) Protocol() ref.ProtocolID { return q.c.Protocol() }
 
@@ -116,7 +126,7 @@ func (q queryCodec) Claim(r *http.Request, reg *registry.Registry, signedFor str
 	case awsquery.Declined:
 		return edge.Declined{Reason: c.Reason}
 	}
-	return edge.Declined{Reason: "the awsQuery codec gave no answer"}
+	return edge.Declined{Reason: "the " + string(q.Protocol()) + " codec gave no answer"}
 }
 
 func (queryCodec) BodyLimit(op *registry.Operation) int64 { return awsquery.MaxRequestBytes(op) }

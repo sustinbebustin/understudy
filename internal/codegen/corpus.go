@@ -31,8 +31,8 @@ const corpusOrigin = "smithy-protocol-tests@1.74.0"
 // layer is proven against (ARCHITECTURE.md 5.6): one per protocol the
 // emulated services speak, the awsJson1_0 query-compatible variant, the
 // validation and namespace variants, the S3 slice and the rpcv2Cbor
-// query-compatible pair (wire-cbor.md 6). ec2Query, rpcv2Json and the
-// Glacier and Machine Learning slices serve no emulated service; the API
+// query-compatible pair (wire-cbor.md 6). rpcv2Json and the Glacier and
+// Machine Learning slices serve no emulated service; the API
 // Gateway slice's one case is the Accept header customization, which the
 // generated API Gateway service meets (protocoltest.UngeneratedCases).
 func CorpusServices() []ServiceConfig {
@@ -44,6 +44,7 @@ func CorpusServices() []ServiceConfig {
 		svc("aws.protocoltests.json10#QueryCompatibleJsonRpc10", "querycompatiblejsonrpc10"),
 		svc("aws.protocoltests.json#JsonProtocol", "jsonprotocol"),
 		svc("aws.protocoltests.query#AwsQuery", "awsquery"),
+		svc("aws.protocoltests.ec2#AwsEc2", "ec2query"),
 		svc("aws.protocoltests.restjson#RestJson", "restjson"),
 		svc("aws.protocoltests.restjson.validation#RestJsonValidation", "restjsonvalidation"),
 		svc("aws.protocoltests.restxml#RestXml", "restxml"),

@@ -7,15 +7,14 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"slices"
 
 	"github.com/sustinbebustin/understudy/internal/protocol/form"
 	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/registry"
 )
 
-// Claim is the codec's answer to whether a request is an awsQuery request,
-// and for which operation.
+// Claim is a codec's answer to whether a request is one of its protocol,
+// awsQuery for Codec and ec2Query for EC2Codec, and for which operation.
 //
 //sumtype:decl
 type Claim interface{ isClaim() }
@@ -26,9 +25,10 @@ type Claimed struct {
 }
 
 // UnknownOperation is a request whose Version names a service that speaks
-// awsQuery, or that is SQS's without one, but whose Action names no modeled operation of it, or names one
-// the endpoint does not serve (CreateQueue on an SQS queue path). The
-// service's unknownOperationError answers it.
+// the codec's protocol, or that is SQS's without one, but whose Action
+// names no modeled operation of it, or names one the endpoint does not
+// serve (CreateQueue on an SQS queue path). The service's
+// unknownOperationError answers it.
 type UnknownOperation struct {
 	Service *registry.Service
 	// Operation is the Action the request carried.
@@ -45,7 +45,7 @@ func (Claimed) isClaim()          {}
 func (UnknownOperation) isClaim() {}
 func (Declined) isClaim()         {}
 
-// formMediaType is the awsQuery request media type.
+// formMediaType is the media type of a request of either Query protocol.
 const formMediaType = "application/x-www-form-urlencoded"
 
 // Claim decides whether r is an awsQuery request (ARCHITECTURE.md 4.1 rule
@@ -61,20 +61,9 @@ const formMediaType = "application/x-www-form-urlencoded"
 // when its Content-Encoding says so, and then put back as sent, so r.Body
 // reads from the start again.
 func (Codec) Claim(r *http.Request, reg *registry.Registry, signedFor string) Claim {
-	text, reason := claimText(r)
+	action, version, reason := actionAndVersion(r)
 	if reason != "" {
 		return Declined{Reason: reason}
-	}
-	action, _, perr := form.Lookup(text, "Action")
-	if perr != nil {
-		return Declined{Reason: "the Action parameter cannot be decoded: " + perr.Error()}
-	}
-	if action == "" {
-		return Declined{Reason: "the form has no Action parameter"}
-	}
-	version, _, perr := form.Lookup(text, "Version")
-	if perr != nil {
-		return Declined{Reason: "the Version parameter cannot be decoded: " + perr.Error()}
 	}
 	if version == "" {
 		svc, ok := unversionedSQS(r, reg, signedFor)
@@ -83,9 +72,9 @@ func (Codec) Claim(r *http.Request, reg *registry.Registry, signedFor string) Cl
 		}
 		version = svc.QueryVersion
 	}
-	op, ok := reg.ByQueryAction(action, version)
+	op, ok := reg.ByQueryAction(ref.AWSQuery, action, version)
 	if !ok {
-		svc, ok := serviceAtVersion(reg, version)
+		svc, ok := reg.ByQueryVersion(ref.AWSQuery, version)
 		if !ok {
 			return Declined{Reason: fmt.Sprintf("Version %q names no service that speaks awsQuery, or more than one", version)}
 		}
@@ -97,8 +86,30 @@ func (Codec) Claim(r *http.Request, reg *registry.Registry, signedFor string) Cl
 	return Claimed{Op: op}
 }
 
+// actionAndVersion returns r's Action and Version parameters, Version
+// possibly empty, or the reason r names no action of a Query service.
+func actionAndVersion(r *http.Request) (action, version, reason string) {
+	text, reason := claimText(r)
+	if reason != "" {
+		return "", "", reason
+	}
+	action, _, perr := form.Lookup(text, "Action")
+	if perr != nil {
+		return "", "", "the Action parameter cannot be decoded: " + perr.Error()
+	}
+	if action == "" {
+		return "", "", "the form has no Action parameter"
+	}
+	version, _, perr = form.Lookup(text, "Version")
+	if perr != nil {
+		return "", "", "the Version parameter cannot be decoded: " + perr.Error()
+	}
+	return action, version, ""
+}
+
 // claimText returns the form text of r, the query string of a GET or the
-// body of a form request, or the reason r is not an awsQuery request.
+// body of a form request, or the reason r is a request of neither Query
+// protocol.
 func claimText(r *http.Request) (text, reason string) {
 	if r.Method == http.MethodGet {
 		return r.URL.RawQuery, ""
@@ -148,19 +159,4 @@ func peekBody(r *http.Request) ([]byte, error) {
 type replayBody struct {
 	io.Reader
 	io.Closer
-}
-
-// serviceAtVersion finds the one service that speaks awsQuery at version.
-func serviceAtVersion(reg *registry.Registry, version string) (*registry.Service, bool) {
-	var found *registry.Service
-	for _, svc := range reg.Services() {
-		if svc.QueryVersion != version || !slices.Contains(svc.Protocols, ref.AWSQuery) {
-			continue
-		}
-		if found != nil {
-			return nil, false
-		}
-		found = svc
-	}
-	return found, found != nil
 }

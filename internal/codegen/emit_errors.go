@@ -291,7 +291,7 @@ func messageKeyConst(shape smithy.ShapeID, k awserr.MessageKey) (string, error) 
 // protocolConst is the ref constant naming protocol p.
 func protocolConst(p ref.ProtocolID) string {
 	names := map[ref.ProtocolID]string{
-		ref.AWSJSON10: "AWSJSON10", ref.AWSJSON11: "AWSJSON11", ref.AWSQuery: "AWSQuery",
+		ref.AWSJSON10: "AWSJSON10", ref.AWSJSON11: "AWSJSON11", ref.AWSQuery: "AWSQuery", ref.EC2Query: "EC2Query",
 		ref.RESTJSON1: "RESTJSON1", ref.RESTXML: "RESTXML", ref.RPCv2CBOR: "RPCv2CBOR", ref.Raw: "Raw",
 	}
 	return names[p]

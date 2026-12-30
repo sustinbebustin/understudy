@@ -104,6 +104,8 @@ export const idKindLabels: Readonly<Record<string, string>> = {
   "scheduler-execution-id": "Scheduler execution id",
   "scheduler-role-session": "Scheduler role session name",
   "scheduler-flex-offset": "Scheduler flexible-window offset",
+  "ec2-security-group-id": "EC2 security group id",
+  "ec2-security-group-rule-id": "EC2 security group rule id",
 };
 
 // label returns table's label for name, or name when it has none.

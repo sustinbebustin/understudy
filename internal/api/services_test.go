@@ -13,6 +13,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/api/cloudwatchapi"
 	"github.com/sustinbebustin/understudy/internal/api/dynamodbapi"
 	"github.com/sustinbebustin/understudy/internal/api/dynamodbstreamsapi"
+	"github.com/sustinbebustin/understudy/internal/api/ec2api"
 	"github.com/sustinbebustin/understudy/internal/api/ecrapi"
 	"github.com/sustinbebustin/understudy/internal/api/eventbridgeapi"
 	"github.com/sustinbebustin/understudy/internal/api/iamapi"
@@ -48,8 +49,8 @@ func services() []*registry.Service {
 // are generated but not wired yet.
 func generated() []*registry.Service {
 	return append(services(),
-		apigatewayapi.Service(), apigatewayv2api.Service(), dynamodbstreamsapi.Service(), ecrapi.Service(), kinesisapi.Service(),
-		schedulerapi.Service(), sesapi.Service(), sesv2api.Service(), sfnapi.Service(), ssmapi.Service(),
+		apigatewayapi.Service(), apigatewayv2api.Service(), dynamodbstreamsapi.Service(), ec2api.Service(), ecrapi.Service(),
+		kinesisapi.Service(), schedulerapi.Service(), sesapi.Service(), sesv2api.Service(), sfnapi.Service(), ssmapi.Service(),
 	)
 }
 
@@ -115,6 +116,7 @@ func TestEveryModeledOperationNamesItsIAMActions(t *testing.T) {
 		"apigatewayv2.TagResource":   "apigateway:PATCH",
 		"apigatewayv2.ImportApi":     "apigateway:PUT",
 		"dynamodbstreams.GetRecords": "dynamodb:GetRecords",
+		"ec2.CreateSecurityGroup":    "ec2:CreateSecurityGroup",
 		"ecr.CreateRepository":       "ecr:CreateRepository",
 		"kinesis.PutRecords":         "kinesis:PutRecords",
 		"scheduler.CreateSchedule":   "scheduler:CreateSchedule",
@@ -350,8 +352,8 @@ func TestGenericVocabularyMatchesTheCatalogue(t *testing.T) {
 		"iam": iamapi.GenericErrors, "kms": kmsapi.GenericErrors, "lambda": lambdaapi.GenericErrors, "logs": logsapi.GenericErrors,
 		"secretsmanager": secretsmanagerapi.GenericErrors, "sns": snsapi.GenericErrors, "sqs": sqsapi.GenericErrors, "sts": stsapi.GenericErrors,
 		"apigateway": apigatewayapi.GenericErrors, "apigatewayv2": apigatewayv2api.GenericErrors, "dynamodbstreams": dynamodbstreamsapi.GenericErrors,
-		"ecr": ecrapi.GenericErrors, "kinesis": kinesisapi.GenericErrors, "scheduler": schedulerapi.GenericErrors, "ses": sesapi.GenericErrors, "sesv2": sesv2api.GenericErrors,
-		"sfn": sfnapi.GenericErrors, "ssm": ssmapi.GenericErrors,
+		"ec2": ec2api.GenericErrors, "ecr": ecrapi.GenericErrors, "kinesis": kinesisapi.GenericErrors, "scheduler": schedulerapi.GenericErrors,
+		"ses": sesapi.GenericErrors, "sesv2": sesv2api.GenericErrors, "sfn": sfnapi.GenericErrors, "ssm": ssmapi.GenericErrors,
 	}
 	byShape := func(ids []awserr.Identity) map[string]awserr.Identity {
 		out := make(map[string]awserr.Identity, len(ids))

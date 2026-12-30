@@ -101,7 +101,8 @@ func awsJSON(t *testing.T, emu *emulator, version, service, target, body string)
 	})
 }
 
-// awsQuery sends an awsQuery call of action at version with params.
+// awsQuery sends an awsQuery or ec2Query call of action at version with
+// params; the two are written alike.
 func awsQuery(t *testing.T, emu *emulator, service, action, version string, params url.Values) response {
 	t.Helper()
 	form := url.Values{"Action": {action}, "Version": {version}}

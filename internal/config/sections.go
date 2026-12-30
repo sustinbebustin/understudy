@@ -23,6 +23,7 @@ func (d *draft) applySections(s fileSections, name string) *Error {
 		func() *Error { return d.applyS3(s.S3, name+": s3") },
 		func() *Error { return d.applyLambda(s.Lambda, name+": lambda") },
 		func() *Error { return d.applySES(s.SES, name+": ses") },
+		func() *Error { return d.applyEC2(s.EC2, name+": ec2") },
 		func() *Error { return d.applyDynamoDB(s.DynamoDB, name+": dynamodb") },
 		func() *Error { return d.applyJournal(s.Journal, name+": journal") },
 		func() *Error { return d.applyFaults(s.Faults, name+": faults") },
@@ -190,8 +191,7 @@ func (d *draft) applyHotReloadRoots(roots *[]string, where string) *Error {
 	return nil
 }
 
-// hotReload parses one mapping; its region may be one of the configured
-// extra regions, which applyRegions has already read.
+// hotReload parses one mapping.
 func (d *draft) hotReload(h fileHotReload, at string) (HotReload, *Error) {
 	switch {
 	case h.Function == "":
@@ -199,28 +199,37 @@ func (d *draft) hotReload(h fileHotReload, at string) (HotReload, *Error) {
 	case !filepath.IsAbs(h.Dir):
 		return HotReload{}, &Error{Where: at + ".dir", Reason: quote(h.Dir) + " is not an absolute path", Hint: "write the directory's absolute host path"}
 	}
-	m := HotReload{Function: h.Function, Dir: h.Dir}
-	if h.Account != "" {
-		acct, err := aws.ParseAccountID(h.Account)
-		if err != nil {
-			return HotReload{}, &Error{Where: at + ".account", Reason: quote(h.Account) + " is not a 12-digit account id", Hint: "write it as 000000000000, or remove it for the default account"}
-		}
-		m.Account = acct
+	account, region, err := d.accountRegion(h.Account, h.Region, at)
+	if err != nil {
+		return HotReload{}, err
 	}
-	if h.Region != "" {
+	return HotReload{Function: h.Function, Dir: h.Dir, Account: account, Region: region}, nil
+}
+
+// accountRegion parses the account and region of the entry at, each zero
+// when the entry leaves it out. The region may be one of the configured
+// extra regions, which applyRegions has already read.
+func (d *draft) accountRegion(account, region, at string) (acct aws.AccountID, reg aws.Region, refused *Error) {
+	if account != "" {
+		var err error
+		if acct, err = aws.ParseAccountID(account); err != nil {
+			return acct, reg, &Error{Where: at + ".account", Reason: quote(account) + " is not a 12-digit account id", Hint: "write it as 000000000000, or remove it for the default account"}
+		}
+	}
+	if region != "" {
 		extra := make([]string, len(d.cfg.Regions))
 		for i, r := range d.cfg.Regions {
 			extra[i] = r.String()
 		}
 		table, err := aws.KnownRegions().WithExtra(extra...)
 		if err == nil {
-			m.Region, err = table.Parse(h.Region)
+			reg, err = table.Parse(region)
 		}
 		if err != nil {
-			return HotReload{}, &Error{Where: at + ".region", Reason: err.Error(), Hint: "name an AWS region such as us-east-1, or add it to regions"}
+			return acct, reg, &Error{Where: at + ".region", Reason: err.Error(), Hint: "name an AWS region such as us-east-1, or add it to regions"}
 		}
 	}
-	return m, nil
+	return acct, reg, nil
 }
 
 func (d *draft) applyNetwork(l *fileLambda, where string) *Error {

@@ -243,6 +243,20 @@ By design:
 - Unrecorded, and so possibly different from AWS's: a send's invalid-address answers other than an empty `Source`, recipient-count answers, the daily quota error, the production quota values -1 and 14, and a v2 send's answer for a missing configuration set, `NotFoundException` with v1's recorded text "Configuration set <name> does not exist." (v1's, checked before the sender, is recorded and matched: `ses/SES-17/02-unverified.json`). The order of the identities in the unverified-identity `MessageRejected` text follows a rule inferred from two recorded lists (`ses/SES-03`).
 - A v2 `SendEmail` with `EndpointId`, which the SDKs sign with SigV4A, answers `sesv2`'s unknown operation, since understudy does not accept SigV4A; AWS would route it to a multi-region endpoint.
 
+## EC2
+
+EC2 here is VPC, subnet and security group lookups, and security groups with their rules, for Terraform in front of a Lambda function's `vpc_config` ([Functions in a VPC](terraform.md#functions-in-a-vpc)). Nothing was recorded against AWS: [the research note](../research/ec2.md) labels the source of each behavior.
+
+- Nothing is a network. A security group rule allows or blocks nothing, a function with a `VpcConfig` runs and connects as one without, and no network interface exists: `DescribeNetworkInterfaces` is always empty.
+- Every Region has the zones `a`, `b` and `c`, with a default subnet in each, whatever zones the real Region has. AWS's Regions have between two and six. A zone's id follows its letter (`use1-az1` for `us-east-1a`), where AWS maps them differently in each account.
+- The ids of the default VPC, its subnets and its security group are derived from the account and Region, so they never change; AWS's are random.
+- `CreateVpc`, `CreateSubnet` and every other operation that changes a VPC or subnet answer 501. Declare the VPCs your configuration looks up in [`ec2.vpcs`](../configuration.md#declared-vpcs). Their tags come from there too: `CreateTags` on a VPC or subnet answers 501.
+- `DeleteSecurityGroup` never answers `DependencyViolation`. AWS refuses to delete a group that a function's network interface or another group's rule still uses; understudy deletes it, and the rule keeps naming it.
+- Lambda accepts subnet and security group ids EC2 does not hold, where AWS refuses them. `GetFunction` returns a `VpcId` only when EC2 holds every subnet the function names and they share a VPC.
+- `DescribeVpcs` leaves out `DhcpOptionsId`, and `DescribeRouteTables` answers 501, so Terraform's `data "aws_vpc"` has an empty `dhcp_options_id` and `main_route_table_id`.
+- A rule that names a group of another account or over a peering connection answers 501. The quotas on groups and on rules per group are not applied.
+- Four answers are understudy's choice, since AWS's are not recorded: a security group named `default` is refused with `InvalidParameterValue` (`Default`, or any other casing, with `InvalidGroup.Duplicate`), a rule naming a group of another VPC of the account with `InvalidGroup.NotFound`, and a `MaxResults` outside 5 to 1000 with `InvalidParameterValue`; ports sent when revoking a rule for all protocols are ignored.
+
 ## KMS, Secrets Manager, IAM and STS
 
 - AWS refuses a policy naming a principal that does not exist: IAM a trust policy naming a missing role with 400 `MalformedPolicyDocument` "Invalid principal in policy: ...", SQS a queue policy naming a missing user with 400 `InvalidAttributeValue` "Invalid value for the parameter Policy." (`iam/IAM-EVAL-24/01-missing-role.json`, `sqs/IAM-EVAL-24/05-sqs-missing-user.json`). AWS also shows a principal deleted after the save as its `AROA...` unique id (`iam/IAM-EVAL-24/03-after-delete.json`). understudy stores and shows such a policy as sent, so policies naming roles never created in understudy keep working.

@@ -41,7 +41,9 @@ type Config struct {
 	SQS          SQS
 	SNS          SNS
 	// SES is read from the file's ses section only.
-	SES      SES
+	SES SES
+	// EC2 is read from the file's ec2 section only.
+	EC2      EC2
 	IAM      IAM
 	DynamoDB DynamoDB
 	Journal  Journal
@@ -387,6 +389,32 @@ type HotReload struct {
 	Dir      string
 	Account  aws.AccountID
 	Region   aws.Region
+}
+
+// EC2 holds the EC2 settings.
+type EC2 struct {
+	// VPCs are the VPCs that exist beside the default ones (ec2.vpcs).
+	VPCs []VPC
+}
+
+// VPC is a VPC declared under ec2.vpcs. A zero Account is the default
+// account and a zero Region us-east-1.
+type VPC struct {
+	ID      string
+	CIDR    netip.Prefix
+	Account aws.AccountID
+	Region  aws.Region
+	Tags    map[string]string
+	Subnets []Subnet
+}
+
+// Subnet is a subnet of a declared VPC, inside its CIDR block and in Zone,
+// an Availability Zone of its Region.
+type Subnet struct {
+	ID   string
+	CIDR netip.Prefix
+	Zone string
+	Tags map[string]string
 }
 
 // SQS holds the SQS settings.

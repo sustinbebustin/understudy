@@ -112,6 +112,7 @@ func TestServeHelpExampleFileLoads(t *testing.T) {
 		"journal.maxBytes":          {cfg.Journal.MaxBytes, def.Journal.MaxBytes},
 		"regions (count)":           {len(cfg.Regions), 1},
 		"lambda.hotReload (count)":  {len(cfg.Lambda.HotReload), 1},
+		"ec2.vpcs (count)":          {len(cfg.EC2.VPCs), 1},
 		"faults (count)":            {len(cfg.Faults), 1},
 		"s3.baseDomains (appended)": {len(cfg.S3.BaseDomains), len(def.S3.BaseDomains) + 1},
 	}

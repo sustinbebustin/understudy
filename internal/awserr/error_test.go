@@ -186,6 +186,7 @@ func TestFamilyOf(t *testing.T) {
 		{ref.RESTJSON1, awserr.JSONFamily, true},
 		{ref.RPCv2CBOR, awserr.JSONFamily, true},
 		{ref.AWSQuery, awserr.QueryFamily, true},
+		{ref.EC2Query, awserr.QueryFamily, true},
 		{ref.RESTXML, 0, false},
 		{ref.Raw, 0, false},
 	}

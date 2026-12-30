@@ -61,6 +61,13 @@
       "sha256": "3633993d4ef8b4cf785f7efb3c2e5636ad3fdf91a1911ea6112e83729b2c8921"
     },
     {
+      "dir": "ec2",
+      "path": "models/ec2/service/2016-11-15/ec2-2016-11-15.json",
+      "bytes": 6733928,
+      "gitBlobSha1": "df6fd2193de90385897f446732f49fd7ecf9ea2b",
+      "sha256": "9646b72b8bcea10b42cf5a53534ce96539df5248519c64f945b2ead19c086641"
+    },
+    {
       "dir": "ecr",
       "path": "models/ecr/service/2015-09-21/ecr-2015-09-21.json",
       "bytes": 455043,
