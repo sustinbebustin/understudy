@@ -4,6 +4,8 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
 ### Added
 
 - `s3.baseDomains` takes any DNS name when the main listener is beyond loopback, as it is by default inside a container, so with a Compose service name in it (`{"s3": {"baseDomains": ["understudy"]}}`) virtual-hosted S3 requests to `<bucket>.understudy` act on the bucket and `<api-id>.execute-api.understudy` reaches API Gateway. The name is not looked up. A request from a browser is still refused at such a name. Under a loopback listener the names that resolve to loopback by themselves remain the only ones accepted, and the refusal says a listener beyond loopback is what another name needs.
