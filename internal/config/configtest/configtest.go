@@ -1,6 +1,7 @@
 // Package configtest connects Docker-tagged tests to the Docker Engine
 // serve would use, resolved by config so the tests and serve agree on
-// which UNDERSTUDY_DOCKER and DOCKER_HOST values are usable.
+// which UNDERSTUDY_DOCKER and DOCKER_HOST values are usable. It also builds
+// the container images those tests run as Lambda functions.
 package configtest
 
 import (
