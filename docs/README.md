@@ -33,5 +33,6 @@ Each note in `research/` records what AWS does in one area, with a source for ev
 | DynamoDB and streams | [dynamodb-local](research/dynamodb-local.md), [dynamodb-local-terms](research/dynamodb-local-terms.md), [dynamodb-streams](research/dynamodb-streams.md), [kinesis](research/kinesis.md) |
 | Lambda | [lambda-api](research/lambda-api.md), [lambda-events](research/lambda-events.md), [lambda-stream-sources](research/lambda-stream-sources.md), [lambda-destinations-layers](research/lambda-destinations-layers.md), [lambda-runtime-contract](research/lambda-runtime-contract.md), [containers](research/containers.md) |
 | API Gateway and Step Functions | [apigateway-http](research/apigateway-http.md), [apigateway-rest](research/apigateway-rest.md), [stepfunctions-api](research/stepfunctions-api.md), [stepfunctions-asl](research/stepfunctions-asl.md) |
+| Networking lookups | [ec2](research/ec2.md) |
 | Identity and permissions | [iam-sts-kms](research/iam-sts-kms.md), [iam-evaluation](research/iam-evaluation.md), [iam-enforcement-surfaces](research/iam-enforcement-surfaces.md) |
 | Terraform and test tooling | [tf-compute](research/tf-compute.md), [tf-messaging](research/tf-messaging.md), [tf-storage](research/tf-storage.md), [tf-remaining](research/tf-remaining.md), [testcontainers](research/testcontainers.md) |
