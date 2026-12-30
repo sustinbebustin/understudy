@@ -146,7 +146,7 @@ Every operation in scope declares `InvalidParameterException`, "The specified pa
 ## 9. IAM
 
 - Each operation in scope authorizes the action of its own name; `CreateRepository` also authorizes `ecr:TagResource` [A], which is inferred to apply only when the call carries tags, as for the other services' creates ([iam-enforcement-surfaces.md 10.2](iam-enforcement-surfaces.md)) [N].
-- The resource is the repository ARN [P]. `DescribeRepositories` without names lists the registry, so it names no repository [N]; what a denial of it names is **UNVERIFIED** (ECR-10).
+- The resource is the repository ARN [P]. `DescribeRepositories` without names lists the registry, so it names no repository; its denial is inferred to name `repository/*`, as the recorded denials of the listings of other services name their resource type ([iam-enforcement-surfaces.md 12.3](iam-enforcement-surfaces.md)) [N]. Whether a policy that allows the action on repository ARNs alone allows a listing is **UNVERIFIED**, as is the denial (ECR-10).
 - The model declares no access-denied shape [M], so the denial is inferred to be the generic `com.amazon.coral.service#AccessDeniedException` with status 400 and body key `Message`, as recorded for the other awsJson services without a shape of their own ([iam-enforcement-surfaces.md 12.3](iam-enforcement-surfaces.md)) [N]. **UNVERIFIED** (ECR-10).
 - The throttling error is likewise the generic `ThrottlingException`: the model declares none [M][N].
 - A repository policy grants or denies a principal beside its identity policies ("resource-based permissions using IAM") [M, service documentation]. understudy does not evaluate it (section 11).
