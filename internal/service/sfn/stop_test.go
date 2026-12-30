@@ -3,6 +3,7 @@ package sfn_test
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 
 	"github.com/sustinbebustin/understudy/internal/api/eventbridgeapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
@@ -120,6 +121,54 @@ func TestStoppingInvokesNoTask(t *testing.T) {
 		}
 	})
 	reinvoked(t, sections, exec, 1)
+}
+
+// A stop keeps a result only for the execution whose task invoked the
+// function. The answer of a function that an execution dropped by a reset
+// had invoked is still dropped when it arrives while understudy stops, a
+// result included: the execution started after the reset under the same
+// names stays RUNNING until its own function answers, and that result,
+// which also arrives during the stop, is kept.
+func TestStoppingDropsTheAnswerOfAnExecutionAResetDropped(t *testing.T) {
+	const own = `{"from":"the execution started after the reset"}`
+	for _, tc := range []struct {
+		name string
+		late heldAnswer
+	}{
+		{"result", answered(`{"from":"the dropped execution"}`)},
+		{"service error", heldAnswer{err: lambdaapi.ErrServiceException("from the dropped execution")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run(t, func(h *harness) {
+				held := heldInvokes(h, tc.late, answered(own))
+				defer held.releaseAll()
+				machine := h.legacyTaskMachine("m", h.functionArn("f"))
+				must(h, sfnapi.OpStartExecution, &sfnapi.StartExecutionInput{StateMachineArn: machine, Name: new("x")})
+				<-held.started[0]
+				h.svc.Reset(kernel.ResetScope{})
+				h.Kernel.Timers().Scheduler().Clear()
+				machine = h.legacyTaskMachine("m", h.functionArn("f"))
+				exec := must(h, sfnapi.OpStartExecution, &sfnapi.StartExecutionInput{StateMachineArn: machine, Name: new("x")}).ExecutionArn
+				<-held.started[1]
+				before := h.history(exec)
+				h.Kernel.BeginStop()
+				held.release(0)
+				synctest.Wait()
+				if d := h.describeExecution(exec); d.Status != sfnapi.ExecutionStatusRunning {
+					h.Errorf("after the dropped execution's function answered during the stop: %s, output %s, want RUNNING: its own function has not answered", d.Status, val(d.Output))
+				}
+				if after := h.history(exec); shape(after) != shape(before) {
+					h.Errorf("history =\n%s\nwant it unchanged:\n%s", shape(after), shape(before))
+				}
+				held.release(1)
+				h.settled()
+				if d := h.describeExecution(exec); d.Status != sfnapi.ExecutionStatusSucceeded || !sameJSON(h, val(d.Output), own) {
+					h.Errorf("execution = %s, output %s, want SUCCEEDED with its own function's %s; history:\n%s",
+						d.Status, val(d.Output), own, shape(h.history(exec)))
+				}
+			})
+		})
+	}
 }
 
 // A result that arrives as the kernel ends its work is still the
