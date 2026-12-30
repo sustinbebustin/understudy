@@ -466,8 +466,8 @@ func wantRequestIDs(tb testing.TB, rec *httptest.ResponseRecorder, what string) 
 
 // wantAnswer checks a response API Gateway writes itself:
 // the answer's status and exact body, Content-Type application/json
-// (apigateway-rest.md 4.8), x-amzn-ErrorType when the answer has one
-// (4.7), and the request id headers.
+// (apigateway-rest.md 4.8), the answer's x-amzn-ErrorType, absent when it
+// has none (4.7), and the request id headers.
 func wantAnswer(tb testing.TB, rec *httptest.ResponseRecorder, want apigateway.GatewayAnswer, what string) {
 	tb.Helper()
 	if rec.Code != want.Status || rec.Body.String() != want.Body {
@@ -476,7 +476,7 @@ func wantAnswer(tb testing.TB, rec *httptest.ResponseRecorder, want apigateway.G
 	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
 		tb.Errorf("%s: Content-Type = %q, want application/json", what, ct)
 	}
-	if want.ErrorType != "" && rec.Header().Get("X-Amzn-Errortype") != want.ErrorType {
+	if rec.Header().Get("X-Amzn-Errortype") != want.ErrorType {
 		tb.Errorf("%s: x-amzn-ErrorType = %q, want %q", what, rec.Header().Get("X-Amzn-Errortype"), want.ErrorType)
 	}
 	wantRequestIDs(tb, rec, what)

@@ -16,6 +16,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/api/apigatewayapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/awserr"
+	"github.com/sustinbebustin/understudy/internal/fault"
 	"github.com/sustinbebustin/understudy/internal/journal"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
@@ -363,7 +364,6 @@ func TestRefusedInvocation(t *testing.T) {
 		{"a function that is not Active", lambdaapi.ErrResourceConflictException("The operation cannot be performed at this time. The function is currently in the following state: Pending")},
 		{"a function deleted since the permission check", lambdaapi.ErrResourceNotFoundException("Function not found: arn:aws:lambda:us-east-1:000000000000:function:fn:$LATEST")},
 		{"understudy stopping, replacing Lambda's state, or unable to start an environment", lambdaapi.ErrServiceException("Lambda starts no invocation")},
-		{"a fault rule on lambda.Invoke", &awserr.Error{ID: lambdaapi.IdentityTooManyRequestsException(), Message: "injected", Origin: awserr.Injected{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var log bytes.Buffer
@@ -385,6 +385,27 @@ func TestRefusedInvocation(t *testing.T) {
 			}, kerneltest.Log(slog.New(slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))))
 		})
 	}
+}
+
+// A fault rule that throttles lambda.Invoke is answered as the throttle it
+// stands for (apigateway-rest.md 5.3): the function does not run, and the
+// journaled Invoke names the rule.
+func TestInjectedRefusal(t *testing.T) {
+	run(t, func(h *harness) {
+		id, _ := h.proxyAPI()
+		rule, err := h.Faults.Add(fault.Rule{
+			Match: fault.Match{Operations: []ref.OperationID{lambdaapi.OpInvoke.Descriptor().ID}}, Phase: fault.Request,
+			Action: fault.Throttle{}, Trigger: fault.Always{},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantAnswer(t, h.get(id, "/s/"), apigateway.GatewayAnswer{Status: 500, Body: `{"message": "Internal server error"}`, ErrorType: "InternalServerErrorException"}, "an invocation a fault rule throttles")
+		h.notInvoked("an invocation a fault rule throttles")
+		if got, ok := h.invokeOutcome().(journal.Injected); !ok || got.Rule != rule || got.Identity.Shape != string(lambdaapi.IdentityTooManyRequestsException().Shape) {
+			t.Errorf("the journaled Invoke ended %#v, want a TooManyRequestsException injected by rule %s", h.invokeOutcome(), rule)
+		}
+	})
 }
 
 // A failure of the emulator while it invokes the function is no refusal of
@@ -525,8 +546,8 @@ func TestHostForm(t *testing.T) {
 
 // A body over 10485760 bytes answers REQUEST_TOO_LARGE 413 before any
 // lookup, an unknown API included (aws-doc, apigateway-rest.md 2.6, 4.7);
-// an event over Lambda's 6 MB limit is refused without invoking (status
-// only: inferred).
+// an event over Lambda's 6 MB limit answers 502 without invoking, not a
+// refused invocation's 500 (inferred, 5.3; APIGW1-35 records it).
 func TestSizeLimits(t *testing.T) {
 	run(t, func(h *harness) {
 		id, _ := h.proxyAPI("/upload")
@@ -538,9 +559,7 @@ func TestSizeLimits(t *testing.T) {
 			}
 		}
 		rec := h.send(h.request(http.MethodPost, pathURL(id, "/s/upload"), strings.Repeat("x", 6_291_457)))
-		if rec.Code != apigateway.EventTooLarge().Status {
-			t.Errorf("an event over 6 MB = %d, want %d", rec.Code, apigateway.EventTooLarge().Status)
-		}
+		wantAnswer(t, rec, apigateway.GatewayAnswer{Status: 502, Body: `{"message": "Internal server error"}`}, "an event over 6 MB")
 		h.notInvoked("oversized requests")
 	})
 }

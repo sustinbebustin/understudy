@@ -99,13 +99,16 @@ func TestSwitchValuesKeepTheDocumentedParts(t *testing.T) {
 // configuration error 500 (aws-recorded,
 // test_apigateway_integrations.snapshot.json:L554-L582, 4.7) and
 // REQUEST_TOO_LARGE 413 "HTTP content length exceeded 10485760 bytes"
-// (aws-doc supported-gateway-response-types, 2.6). The API-key 403 and the
-// oversized-event answer are inferred: status only.
+// (aws-doc supported-gateway-response-types, 2.6). The API-key 403 is
+// inferred: status only. The 502 of an event over Lambda's 6 MB is inferred
+// too and unrecorded (5.3; APIGW1-35); it is asserted whole because the
+// guide and the coverage note tell users about it.
 func TestFixedAnswers(t *testing.T) {
 	for name, c := range map[string]struct{ got, want apigateway.GatewayAnswer }{
 		"MissingAuthenticationToken": {apigateway.MissingAuthenticationToken(), apigateway.GatewayAnswer{Status: 403, Body: `{"message":"Missing Authentication Token"}`, ErrorType: "MissingAuthenticationTokenException"}},
 		"ProxyFailure":               {apigateway.ProxyFailure(), apigateway.GatewayAnswer{Status: 502, Body: `{"message": "Internal server error"}`}},
 		"ConfigurationError":         {apigateway.ConfigurationError(), apigateway.GatewayAnswer{Status: 500, Body: `{"message":"Internal server error"}`, ErrorType: "InternalServerErrorException"}},
+		"EventTooLarge":              {apigateway.EventTooLarge(), apigateway.GatewayAnswer{Status: 502, Body: `{"message": "Internal server error"}`}},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s = %+v, want %+v", name, c.got, c.want)
@@ -119,9 +122,6 @@ func TestFixedAnswers(t *testing.T) {
 	}
 	if a := apigateway.APIKeyRequired(); a.Status != http.StatusForbidden {
 		t.Errorf("APIKeyRequired status = %d, want 403", a.Status)
-	}
-	if a := apigateway.EventTooLarge(); a.Status < 500 {
-		t.Errorf("EventTooLarge status = %d, want a 5xx", a.Status)
 	}
 }
 
