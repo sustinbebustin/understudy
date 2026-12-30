@@ -350,6 +350,24 @@ Rule behind it: botocore sets `ForcePathStyle` when an endpoint is given and `ad
 
 Object keys are percent-encoded in the path with everything except `A-Za-z0-9-._~` and `/` encoded using uppercase hex: key `a b/c+d$e!f'g(h)i*j~k;l@m&n=o,p:q%r` + `é` + `中` becomes `a%20b/c%2Bd%24e%21f%27g%28h%29i%2Aj~k%3Bl%40m%26n%3Do%2Cp%3Aq%25r%C3%A9%E4%B8%AD`. Query values use the same strict encoding (`+` is `%2B`, space is `%20`); `prefix=a b+c/é~!*'()` is sent as `prefix=...%20...%2B...%2F%C3%A9~%21%2A%27%28%29`. Differences: Go and JS add `x-id=<Operation>` (path-style Go: `/mybucket?...`; JS adds a trailing slash: `/mybucket/?delimiter=...`), botocore and the CLI add `encoding-type=url` to list calls, Go sends `?uploads=`, botocore `?uploads`. Because clients agree on the encoding, using the raw request path as received for the S3 canonical URI reproduces every client's signature.
 
+### 6.4 Which local certificates each client's TLS accepts (WIRE, 2026-12-30)
+
+Each client made one HTTPS request to a loopback listener for each certificate shape below, trusting only the certificate named "trusted", at `https://127.0.0.1`, `https://[::1]`, `https://localhost` and `https://bucket.localhost`. "NC" is a critical name constraint. Every presented certificate had `serverAuth` and the names `localhost`, `127.0.0.1` and `::1`.
+
+| Shape | Refused by, at `127.0.0.1`, `::1` and `localhost` |
+|---|---|
+| One self-signed certificate with cA true, presented and trusted (understudy 0.2.1) | rustls: `CaUsedAsEndEntity` |
+| One self-signed certificate with cA false, no NC, presented and trusted | bun: `UNABLE_TO_VERIFY_LEAF_SIGNATURE` |
+| The same with an NC to `localhost` and loopback addresses | bun: the same |
+| CA with that NC trusted, a cA false certificate presented | bun: `UNSUPPORTED_CONSTRAINT_TYPE` |
+| The same with `*.localhost` among the presented names | bun: the same; rustls: `MalformedDnsIdentifier`, at every host |
+| CA with an NC to `localhost` alone trusted; a cA false certificate presented, and another holding only `*.localhost` to clients that ask for such a name | none |
+
+- **Clients:** Go 1.27.5, curl 8.5.0 (OpenSSL 3.0.13), Python's `ssl` (3.12.3 with `VERIFY_X509_STRICT`, 3.13.16), boto3 1.34.89, AWS CLI 2.43.7, Node 24.24.0, bun 1.4.3 (BoringSSL), the AWS SDK for Rust (`aws-sdk-sqs` 1.127.0, rustls 0.23.49, rustls-webpki 0.103.17), Java 21 (JSSE), .NET 10, Ruby 3.4, PHP 8.5 with curl 8.24.0. macOS's and Windows's own TLS stacks and GnuTLS: UNVERIFIED.
+- **rustls** is the default TLS client of the AWS SDK for Rust ("By default, the SDK for Rust uses an HTTPS client based on hyper, rustls, and aws-lc-rs", [DOC](https://docs.aws.amazon.com/sdk-for-rust/latest/dg/http.html)). SRC rustls-webpki 0.103.17: `src/verify_cert.rs` refuses a cA true certificate as an end entity before it looks at the roots. `src/trust_anchor.rs` makes a trust anchor of any certificate with no check of cA, and says "Webpki has no support for self-signed certificates". `src/subject_name/dns_name.rs` calls a wildcard with fewer than two labels after it malformed, which skips that name in a host match and is fatal under a DNS name constraint.
+- **`*.localhost` as a certificate name** matches `bucket.localhost` for Go, Java, Ruby, boto3 and the AWS CLI. It never does for curl, Python's `ssl`, PHP, .NET, Node, bun or rustls, whatever the shape, so virtual-hosted S3 over TLS at `localhost` cannot work in those.
+- **What a key can vouch for:** each client was also shown a certificate for `localhost` and `example.com` signed with the key behind the presented certificate, which a local server has to keep. rustls accepted the one signed with the key of the cA false self-signed certificate without an NC, since the anchor's cA is not checked. Java accepted the one signed with the key of the cA true certificate, since it does not apply a root's NC. Every client refused the ones signed with the key of a cA false certificate that a CA had issued.
+
 ## 7. Account ids from access keys
 
 - `sts:GetAccessKeyInfo` "returns the ID of the AWS account to which the keys belong" for `AKIA` (long-term) and `ASIA` (temporary) keys, 16 to 128 characters ([DOC](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetAccessKeyInfo.html)).
