@@ -388,6 +388,8 @@ func (x *Execution) onAsync(c *kernel.Call, key clock.TimerKey, due clock.Instan
 				// error of its own. The event stays as it was queued, so the
 				// final checkpoint saves it and the next start attempts it
 				// again.
+				x.k.Log().LogAttrs(ctx, slog.LevelInfo, "an asynchronous Lambda invocation got no result while understudy was stopping; it stays queued with no retry spent, and a restart with --persist attempts it again",
+					slog.String("function", functionARN(scope, got.event.Function)), slog.String("request_id", string(got.event.RequestID)))
 				return
 			}
 			writes.Lock()

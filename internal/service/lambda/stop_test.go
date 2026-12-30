@@ -1,9 +1,11 @@
 package lambda_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/api/sqsapi"
 	"github.com/sustinbebustin/understudy/internal/fault"
+	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/esm"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/runtimeapi"
 	"github.com/sustinbebustin/understudy/internal/store"
@@ -26,10 +29,32 @@ import (
 // (ADR 0022): Lambda is about to refuse invocations, and a function that
 // fails may have failed on a call understudy no longer serves.
 
-// Once understudy is stopping no step of a poller starts, so the backlog
-// stays in the queue unreceived. The batch in flight still ends: a function
-// that succeeds has its messages deleted.
+// Once understudy is stopping no step of a poller starts: a batch held for
+// its batching window is not invoked when the window closes, since Lambda
+// would refuse it. Its messages stay in flight, as received (ADR 0022).
 func TestStoppingPollerStartsNoStep(t *testing.T) {
+	rec := &recorder{}
+	runESM(t, rec, func(h *execHarness) {
+		url, arn := h.queue("orders", nil)
+		h.mapQueue(arn, lambdaapi.CreateEventSourceMappingInput{MaximumBatchingWindowInSeconds: new(int32(5))})
+		h.send(url, "held")
+		h.quiesce()
+		if visible, inFlight := h.depth(url); visible != 0 || inFlight != 1 {
+			h.Fatalf("queue holds %d visible and %d in flight, want the message held for its window", visible, inFlight)
+		}
+		h.Kernel.BeginStop()
+		h.advancePolled(5 * time.Second)
+		wantBodies(h, rec.bodies(), nil)
+		if visible, inFlight := h.depth(url); visible != 0 || inFlight != 1 {
+			h.Errorf("queue holds %d visible and %d in flight, want 0 and 1", visible, inFlight)
+		}
+	})
+}
+
+// A backlog stays in its queue unreceived once understudy is stopping. The
+// batch in flight still ends: a function that succeeds has its messages
+// deleted.
+func TestStoppingPollerLeavesTheBacklog(t *testing.T) {
 	rec := &recorder{}
 	runESM(t, rec, func(h *execHarness) {
 		rec.answer = func(context.Context, sqsEvent) runtimeapi.Outcome {
@@ -84,10 +109,28 @@ func (h *execHarness) asyncSections() []store.Section {
 	return sections
 }
 
+// logTo sends the kernel's diagnostics to b.
+func logTo(b *bytes.Buffer) kerneltest.Option {
+	return kerneltest.Log(slog.New(slog.NewTextHandler(b, nil)))
+}
+
+// wantKeptLine checks that logs has one line starting with msg when the
+// stop kept the work for the next start, and none otherwise.
+func wantKeptLine(t *testing.T, logs, msg string, kept bool) {
+	t.Helper()
+	want := 0
+	if kept {
+		want = 1
+	}
+	if got := strings.Count(logs, `msg="`+msg); got != want {
+		t.Errorf("the log has %d lines %q, want %d:\n%s", got, msg, want, logs)
+	}
+}
+
 // An asynchronous attempt that ends while understudy stops keeps a result
 // and counts nothing else: a failure and an attempt cut short leave the
 // event queued as it was, with no retry spent, no requeue that could bring
-// it to its maximum age, and nothing sent.
+// it to its maximum age, and nothing sent. The log says that it was kept.
 func TestStoppingKeepsAnAsyncResultAndCountsNoFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -100,6 +143,7 @@ func TestStoppingKeepsAnAsyncResultAndCountsNoFailure(t *testing.T) {
 		{"cut short", nil, errors.New("the environment was removed"), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
 			var gate chan struct{}
 			handler := func(context.Context, runtimeapi.Invocation) (runtimeapi.Outcome, error) {
 				<-gate
@@ -139,7 +183,8 @@ func TestStoppingKeepsAnAsyncResultAndCountsNoFailure(t *testing.T) {
 				if diff := cmp.Diff(before, h.asyncSections()); diff != "" {
 					h.Errorf("the queue as a snapshot saves it changed (-before +after):\n%s", diff)
 				}
-			})
+			}, logTo(&logs))
+			wantKeptLine(t, logs.String(), "an asynchronous Lambda invocation got no result while understudy was stopping", tc.sent == "")
 		})
 	}
 }
@@ -166,7 +211,8 @@ func TestStoppingStartsNoAsyncAttempt(t *testing.T) {
 // it has no retry left: its on-failure destination gets nothing and the
 // checkpoint stays before what failed, so the next start reads it again. A
 // success, and the records before the lowest a function reports, move the
-// checkpoint as ever (lambda-stream-sources.md 5.5).
+// checkpoint as ever (lambda-stream-sources.md 5.5). The log says that the
+// rest was kept.
 func TestStoppingDiscardsNoStreamBatch(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -180,6 +226,7 @@ func TestStoppingDiscardsNoStreamBatch(t *testing.T) {
 		}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
 			runRealKinesis(t, esm.StreamFidelity{}, func(h *realKinesisHarness) {
 				h.createStream(1)
 				url, failed := h.queue("failed", nil)
@@ -217,7 +264,8 @@ func TestStoppingDiscardsNoStreamBatch(t *testing.T) {
 				if !slices.Equal(moves, want) {
 					h.Errorf("checkpoint moves = %q, want %q", moves, want)
 				}
-			})
+			}, logTo(&logs))
+			wantKeptLine(t, logs.String(), "an event source mapping keeps the stream batch that failed while understudy was stopping", tc.passed < 3)
 		})
 	}
 }

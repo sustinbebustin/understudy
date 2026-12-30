@@ -80,14 +80,17 @@ type destHarness struct {
 	sink *sink
 }
 
-func runDestinations(t *testing.T, handler pooltest.Handler, fn func(h *destHarness)) {
+func runDestinations(t *testing.T, handler pooltest.Handler, fn func(h *destHarness), opts ...kerneltest.Option) {
 	t.Helper()
 	s := &sink{}
+	opts = append([]kerneltest.Option{
+		kerneltest.Services(lambdaapi.Service(), iamapi.Service(), logsapi.Service(), sqsapi.Service(), snsapi.Service(), eventbridgeapi.Service(), s3api.Service()),
+		kerneltest.Deliver(s),
+	}, opts...)
 	kerneltest.Run(t, func(k *kerneltest.K) {
 		stubDestinationLookups(k, nil)
 		withExec(k, handler, nil, func(h *execHarness) { fn(&destHarness{execHarness: h, sink: s}) })
-	}, kerneltest.Services(lambdaapi.Service(), iamapi.Service(), logsapi.Service(), sqsapi.Service(), snsapi.Service(), eventbridgeapi.Service(), s3api.Service()),
-		kerneltest.Deliver(s))
+	}, opts...)
 }
 
 // lookup is one destination lookup a stub received.
