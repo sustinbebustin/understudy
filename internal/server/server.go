@@ -463,13 +463,15 @@ func (s *Server) logStopping(ctx context.Context) {
 // shutdown marks the kernel as stopping, ends requests in flight, stops the
 // background work, removes the Lambda environments and DynamoDB Local,
 // stops the kernel, saves the state with persistence and removes the ready
-// file. The mark comes first, so that no function failure the steps after
-// it cause is saved as a Step Functions task's own (kernel.Kernel.Stopping):
-// from the closed listeners on, a function's calls to understudy fail, and
-// then its environment goes. No other caller of Lambda reads the mark. The
-// background work stops before the containers are removed, so a DynamoDB
-// Local start it began is stopped with the container rather than launching
-// after it.
+// file. The mark comes first, so that what the steps after it do to a
+// function is not saved as the function's own failure
+// (kernel.Kernel.Stopping): from the closed listeners on, a function's
+// calls to understudy fail, and then its environment goes. Step Functions'
+// tasks, Lambda's asynchronous queue and its event source mappings read the
+// mark; a batch an SQS mapping has already received still spends that
+// receive (ADR 0022). The background work stops before the containers are
+// removed, so a DynamoDB Local start it began is stopped with the container
+// rather than launching after it.
 func (s *Server) shutdown(ctx context.Context, sess *session) error {
 	w := s.wired
 	w.kernel.BeginStop()

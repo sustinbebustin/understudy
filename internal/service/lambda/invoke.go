@@ -54,7 +54,8 @@ const defaultLogSettle = 20 * time.Millisecond
 const invokeNote = "an alias with weighted routing always runs its primary version; " +
 	"after a crash or a timeout the next invocation runs in a new execution environment with an empty /tmp, where AWS documents that it may reset the same one and keep /tmp; " +
 	"a runtime that answers an invocation and then neither asks for another nor exits within the function's timeout fails the next one with ServiceException; " +
-	"LoggingConfig reaches the function as AWS_LAMBDA_LOG_FORMAT and AWS_LAMBDA_LOG_LEVEL, but Lambda's own INIT_START, START, END and REPORT lines stay text and SystemLogLevel filters nothing"
+	"LoggingConfig reaches the function as AWS_LAMBDA_LOG_FORMAT and AWS_LAMBDA_LOG_LEVEL, but Lambda's own INIT_START, START, END and REPORT lines stay text and SystemLogLevel filters nothing; " +
+	"an asynchronous invocation queued or in flight when understudy stopped is attempted again after a restart with --persist: a failure that reaches it during the stop spends no retry, a result is kept"
 
 // The data plane's decisions the architecture leaves open:
 //
