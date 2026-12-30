@@ -19855,6 +19855,1047 @@
       ]
     },
     {
+      "prefix": "ecr",
+      "url": "https://servicereference.us-east-1.amazonaws.com/v1/ecr/ecr.json",
+      "version": "v1.5",
+      "modified": 1797441169,
+      "sha256": "9c5761b91b43f57bc03a3cc0dd839fef467e70c771724e5faa7568216803b6b7",
+      "operations": [
+        {
+          "name": "BatchCheckLayerAvailability",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:BatchCheckLayerAvailability"
+          ]
+        },
+        {
+          "name": "BatchDeleteImage",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:BatchDeleteImage"
+          ]
+        },
+        {
+          "name": "BatchGetImage",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:BatchGetImage",
+            "ecr:BatchImportUpstreamImage",
+            "ecr:CreateRepository",
+            "ecr:TagResource"
+          ]
+        },
+        {
+          "name": "BatchGetRepositoryScanningConfiguration",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:BatchGetRepositoryScanningConfiguration"
+          ]
+        },
+        {
+          "name": "CompleteLayerUpload",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:CompleteLayerUpload"
+          ]
+        },
+        {
+          "name": "CreatePullThroughCacheRule",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:CreatePullThroughCacheRule",
+            "iam:PassRole"
+          ]
+        },
+        {
+          "name": "CreateRepository",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:CreateRepository",
+            "ecr:TagResource"
+          ]
+        },
+        {
+          "name": "CreateRepositoryCreationTemplate",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:CreateRepository",
+            "ecr:CreateRepositoryCreationTemplate",
+            "iam:PassRole",
+            "ecr:PutLifecyclePolicy",
+            "ecr:SetRepositoryPolicy"
+          ]
+        },
+        {
+          "name": "DeleteLifecyclePolicy",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DeleteLifecyclePolicy"
+          ]
+        },
+        {
+          "name": "DeletePullThroughCacheRule",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DeletePullThroughCacheRule"
+          ]
+        },
+        {
+          "name": "DeleteRegistryPolicy",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DeleteRegistryPolicy"
+          ]
+        },
+        {
+          "name": "DeleteRepository",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DeleteRepository"
+          ]
+        },
+        {
+          "name": "DeleteRepositoryCreationTemplate",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DeleteRepositoryCreationTemplate"
+          ]
+        },
+        {
+          "name": "DeleteRepositoryPolicy",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DeleteRepositoryPolicy"
+          ]
+        },
+        {
+          "name": "DeleteSigningConfiguration",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DeleteSigningConfiguration"
+          ]
+        },
+        {
+          "name": "DeregisterPullTimeUpdateExclusion",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DeregisterPullTimeUpdateExclusion"
+          ]
+        },
+        {
+          "name": "DescribeImageReplicationStatus",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DescribeImageReplicationStatus"
+          ]
+        },
+        {
+          "name": "DescribeImageScanFindings",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DescribeImageScanFindings"
+          ]
+        },
+        {
+          "name": "DescribeImageSigningStatus",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DescribeImageSigningStatus"
+          ]
+        },
+        {
+          "name": "DescribeImages",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DescribeImages"
+          ]
+        },
+        {
+          "name": "DescribePullThroughCacheRules",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DescribePullThroughCacheRules"
+          ]
+        },
+        {
+          "name": "DescribeRegistry",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DescribeRegistry"
+          ]
+        },
+        {
+          "name": "DescribeReplicationBackfillResults",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DescribeReplicationBackfillResults"
+          ]
+        },
+        {
+          "name": "DescribeRepositories",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DescribeRepositories"
+          ]
+        },
+        {
+          "name": "DescribeRepositoryCreationTemplates",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:DescribeRepositoryCreationTemplates"
+          ]
+        },
+        {
+          "name": "GetAccountSetting",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:GetAccountSetting"
+          ]
+        },
+        {
+          "name": "GetAuthorizationToken",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:GetAuthorizationToken"
+          ]
+        },
+        {
+          "name": "GetDownloadUrlForLayer",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:BatchImportUpstreamImage",
+            "ecr:GetDownloadUrlForLayer"
+          ]
+        },
+        {
+          "name": "GetLifecyclePolicy",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:GetLifecyclePolicy"
+          ]
+        },
+        {
+          "name": "GetLifecyclePolicyPreview",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:GetLifecyclePolicyPreview"
+          ]
+        },
+        {
+          "name": "GetRegistryPolicy",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:GetRegistryPolicy"
+          ]
+        },
+        {
+          "name": "GetRegistryScanningConfiguration",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:GetRegistryScanningConfiguration"
+          ]
+        },
+        {
+          "name": "GetRepositoryPolicy",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:GetRepositoryPolicy"
+          ]
+        },
+        {
+          "name": "GetSigningConfiguration",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:GetSigningConfiguration"
+          ]
+        },
+        {
+          "name": "InitiateLayerUpload",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:InitiateLayerUpload"
+          ]
+        },
+        {
+          "name": "ListImageReferrers",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:BatchGetImage",
+            "ecr:BatchImportUpstreamImage",
+            "ecr:CreateRepository"
+          ]
+        },
+        {
+          "name": "ListImages",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:ListImages"
+          ]
+        },
+        {
+          "name": "ListPullTimeUpdateExclusions",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:ListPullTimeUpdateExclusions"
+          ]
+        },
+        {
+          "name": "ListReplicationBackfills",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:ListReplicationBackfills"
+          ]
+        },
+        {
+          "name": "ListTagsForResource",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:ListTagsForResource"
+          ]
+        },
+        {
+          "name": "PutAccountSetting",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:PutAccountSetting"
+          ]
+        },
+        {
+          "name": "PutImage",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:PutImage"
+          ]
+        },
+        {
+          "name": "PutImageScanningConfiguration",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:PutImageScanningConfiguration"
+          ]
+        },
+        {
+          "name": "PutImageTagMutability",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:PutImageTagMutability"
+          ]
+        },
+        {
+          "name": "PutLifecyclePolicy",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:PutLifecyclePolicy"
+          ]
+        },
+        {
+          "name": "PutRegistryPolicy",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:PutRegistryPolicy"
+          ]
+        },
+        {
+          "name": "PutRegistryScanningConfiguration",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:PutRegistryScanningConfiguration"
+          ]
+        },
+        {
+          "name": "PutReplicationConfiguration",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:PutReplicationConfiguration"
+          ]
+        },
+        {
+          "name": "PutSigningConfiguration",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:PutSigningConfiguration"
+          ]
+        },
+        {
+          "name": "RegisterPullTimeUpdateExclusion",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:RegisterPullTimeUpdateExclusion"
+          ]
+        },
+        {
+          "name": "SetRepositoryPolicy",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:SetRepositoryPolicy"
+          ]
+        },
+        {
+          "name": "StartImageScan",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:StartImageScan"
+          ]
+        },
+        {
+          "name": "StartLifecyclePolicyPreview",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:StartLifecyclePolicyPreview"
+          ]
+        },
+        {
+          "name": "StartReplicationBackfill",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:StartReplicationBackfill"
+          ]
+        },
+        {
+          "name": "StopReplicationBackfill",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:StopReplicationBackfill"
+          ]
+        },
+        {
+          "name": "TagResource",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:TagResource"
+          ]
+        },
+        {
+          "name": "UntagResource",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:UntagResource"
+          ]
+        },
+        {
+          "name": "UpdateImageStorageClass",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:UpdateImageStorageClass"
+          ]
+        },
+        {
+          "name": "UpdatePullThroughCacheRule",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "iam:PassRole",
+            "ecr:UpdatePullThroughCacheRule"
+          ]
+        },
+        {
+          "name": "UpdateRepositoryCreationTemplate",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:CreateRepository",
+            "iam:PassRole",
+            "ecr:PutLifecyclePolicy",
+            "ecr:SetRepositoryPolicy",
+            "ecr:UpdateRepositoryCreationTemplate"
+          ]
+        },
+        {
+          "name": "UploadLayerPart",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:UploadLayerPart"
+          ]
+        },
+        {
+          "name": "ValidatePullThroughCacheRule",
+          "sdk": [
+            "ecr"
+          ],
+          "authorized": [
+            "ecr:ValidatePullThroughCacheRule"
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "name": "BatchCheckLayerAvailability",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "BatchDeleteImage",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "BatchGetImage",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "BatchGetRepositoryScanningConfiguration",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "BatchImportUpstreamImage",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CompleteLayerUpload",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CreatePullThroughCacheRule",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CreateRepository",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "CreateRepositoryCreationTemplate",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteLifecyclePolicy",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeletePullThroughCacheRule",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteRegistryPolicy",
+          "isList": false,
+          "isPermissionManagement": true,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteRepository",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteRepositoryCreationTemplate",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteRepositoryPolicy",
+          "isList": false,
+          "isPermissionManagement": true,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeleteSigningConfiguration",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DeregisterPullTimeUpdateExclusion",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "DescribeImageReplicationStatus",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "DescribeImageScanFindings",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "DescribeImageSigningStatus",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "DescribeImages",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "DescribePullThroughCacheRules",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "DescribeRegistry",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "DescribeReplicationBackfillResults",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "DescribeRepositories",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "DescribeRepositoryCreationTemplates",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetAccountSetting",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetAuthorizationToken",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetDownloadUrlForLayer",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetImageCopyStatus",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetLifecyclePolicy",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetLifecyclePolicyPreview",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetRegistryPolicy",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetRegistryScanningConfiguration",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetRepositoryPolicy",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "GetSigningConfiguration",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "InitiateLayerUpload",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "ListImages",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListPullTimeUpdateExclusions",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListReplicationBackfills",
+          "isList": true,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "ListTagsForResource",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        },
+        {
+          "name": "PutAccountSetting",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutImage",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutImageScanningConfiguration",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutImageTagMutability",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutLifecyclePolicy",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutRegistryPolicy",
+          "isList": false,
+          "isPermissionManagement": true,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutRegistryScanningConfiguration",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutReplicationConfiguration",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "PutSigningConfiguration",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "RegisterPullTimeUpdateExclusion",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "ReplicateImage",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "ReplicateImageDelete",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "SetRepositoryPolicy",
+          "isList": false,
+          "isPermissionManagement": true,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "StartImageScan",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "StartLifecyclePolicyPreview",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "StartReplicationBackfill",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "StopReplicationBackfill",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "TagResource",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": true,
+          "isWrite": true
+        },
+        {
+          "name": "UntagResource",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": true,
+          "isWrite": true
+        },
+        {
+          "name": "UpdateImageStorageClass",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "UpdatePullThroughCacheRule",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "UpdateRepositoryCreationTemplate",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "UploadLayerPart",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": true
+        },
+        {
+          "name": "ValidatePullThroughCacheRule",
+          "isList": false,
+          "isPermissionManagement": false,
+          "isTaggingOnly": false,
+          "isWrite": false
+        }
+      ]
+    },
+    {
       "prefix": "events",
       "url": "https://servicereference.us-east-1.amazonaws.com/v1/events/events.json",
       "version": "v1.5",

@@ -14,6 +14,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/api/dynamodbapi"
 	"github.com/sustinbebustin/understudy/internal/api/dynamodbstreamsapi"
 	"github.com/sustinbebustin/understudy/internal/api/ec2api"
+	"github.com/sustinbebustin/understudy/internal/api/ecrapi"
 	"github.com/sustinbebustin/understudy/internal/api/eventbridgeapi"
 	"github.com/sustinbebustin/understudy/internal/api/iamapi"
 	"github.com/sustinbebustin/understudy/internal/api/kinesisapi"
@@ -48,8 +49,8 @@ func services() []*registry.Service {
 // are generated but not wired yet.
 func generated() []*registry.Service {
 	return append(services(),
-		apigatewayapi.Service(), apigatewayv2api.Service(), dynamodbstreamsapi.Service(), ec2api.Service(), kinesisapi.Service(),
-		schedulerapi.Service(), sesapi.Service(), sesv2api.Service(), sfnapi.Service(), ssmapi.Service(),
+		apigatewayapi.Service(), apigatewayv2api.Service(), dynamodbstreamsapi.Service(), ec2api.Service(), ecrapi.Service(),
+		kinesisapi.Service(), schedulerapi.Service(), sesapi.Service(), sesv2api.Service(), sfnapi.Service(), ssmapi.Service(),
 	)
 }
 
@@ -115,9 +116,10 @@ func TestEveryModeledOperationNamesItsIAMActions(t *testing.T) {
 		"apigatewayv2.TagResource":   "apigateway:PATCH",
 		"apigatewayv2.ImportApi":     "apigateway:PUT",
 		"dynamodbstreams.GetRecords": "dynamodb:GetRecords",
+		"ec2.CreateSecurityGroup":    "ec2:CreateSecurityGroup",
+		"ecr.CreateRepository":       "ecr:CreateRepository",
 		"kinesis.PutRecords":         "kinesis:PutRecords",
 		"scheduler.CreateSchedule":   "scheduler:CreateSchedule",
-		"ec2.CreateSecurityGroup":    "ec2:CreateSecurityGroup",
 		"ses.SendEmail":              "ses:SendEmail",
 		"sesv2.SendEmail":            "ses:SendEmail",
 		"sfn.StartExecution":         "states:StartExecution",
@@ -315,6 +317,10 @@ func TestGenericVocabularyMatchesTheCatalogue(t *testing.T) {
 		// 400 (iam-enforcement-surfaces.md 3.2); Streams follows DynamoDB.
 		"dynamodb":        {"com.amazon.coral.service#AccessDeniedException": 400},
 		"dynamodbstreams": {"com.amazon.coral.service#AccessDeniedException": 400},
+		// ECR's denial is inferred to answer as those of the other awsJson
+		// services without a shape of their own (ecr.md 9; switch
+		// ecr.denial.status).
+		"ecr": {"com.amazon.coral.service#AccessDeniedException": 400},
 		// Step Functions' denial answers 400 as every plain awsJson service
 		// of iam-enforcement-surfaces.md 12.3 (switch sfn.denial.status).
 		"sfn": {"com.amazon.coral.service#AccessDeniedException": 400},
@@ -326,6 +332,7 @@ func TestGenericVocabularyMatchesTheCatalogue(t *testing.T) {
 		"apigateway":      {"com.amazon.coral.service#AccessDeniedException": awserr.MessageUpper},
 		"dynamodb":        {"com.amazon.coral.service#AccessDeniedException": awserr.MessageUpper},
 		"dynamodbstreams": {"com.amazon.coral.service#AccessDeniedException": awserr.MessageUpper},
+		"ecr":             {"com.amazon.coral.service#AccessDeniedException": awserr.MessageUpper},
 		"lambda":          {"com.amazon.coral.service#RequestEntityTooLargeException": awserr.MessageUpper},
 		"scheduler":       {"com.amazon.coral.service#AccessDeniedException": awserr.MessageUpper},
 		"sesv2":           {"com.amazon.coral.service#AccessDeniedException": awserr.MessageUpper},
@@ -345,8 +352,8 @@ func TestGenericVocabularyMatchesTheCatalogue(t *testing.T) {
 		"iam": iamapi.GenericErrors, "kms": kmsapi.GenericErrors, "lambda": lambdaapi.GenericErrors, "logs": logsapi.GenericErrors,
 		"secretsmanager": secretsmanagerapi.GenericErrors, "sns": snsapi.GenericErrors, "sqs": sqsapi.GenericErrors, "sts": stsapi.GenericErrors,
 		"apigateway": apigatewayapi.GenericErrors, "apigatewayv2": apigatewayv2api.GenericErrors, "dynamodbstreams": dynamodbstreamsapi.GenericErrors,
-		"kinesis": kinesisapi.GenericErrors, "scheduler": schedulerapi.GenericErrors, "ses": sesapi.GenericErrors, "sesv2": sesv2api.GenericErrors,
-		"sfn": sfnapi.GenericErrors, "ssm": ssmapi.GenericErrors, "ec2": ec2api.GenericErrors,
+		"ec2": ec2api.GenericErrors, "ecr": ecrapi.GenericErrors, "kinesis": kinesisapi.GenericErrors, "scheduler": schedulerapi.GenericErrors,
+		"ses": sesapi.GenericErrors, "sesv2": sesv2api.GenericErrors, "sfn": sfnapi.GenericErrors, "ssm": ssmapi.GenericErrors,
 	}
 	byShape := func(ids []awserr.Identity) map[string]awserr.Identity {
 		out := make(map[string]awserr.Identity, len(ids))

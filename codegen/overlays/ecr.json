@@ -1,0 +1,41 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.ecr#AmazonEC2ContainerRegistry_V20150921": {
+      "type": "apply",
+      "traits": {
+        "dev.understudy#throttleError": "com.amazon.coral.service#ThrottlingException",
+        "dev.understudy#denialError": "com.amazon.coral.service#AccessDeniedException",
+        "dev.understudy#validationError": {"code": "com.amazonaws.ecr#InvalidParameterException"},
+        "dev.understudy#evidence": [
+          {
+            "label": "inferred",
+            "source": "docs/research/ecr.md#9-iam: the model declares no throttling shape, so the generic Coral identity the other awsJson services answer with; UNVERIFIED (ECR-10 records the denial, no case records a throttle)",
+            "covers": ["dev.understudy#throttleError"]
+          },
+          {
+            "label": "inferred",
+            "source": "docs/research/ecr.md#9-iam: the model declares no access-denied shape, so the generic Coral identity at 400 with key Message, as recorded for DynamoDB and Step Functions (docs/research/iam-enforcement-surfaces.md#123-error-identities-to-emit; switch ecr.denial.status); UNVERIFIED (ECR-10)",
+            "covers": ["dev.understudy#denialError"]
+          },
+          {
+            "label": "inferred",
+            "source": "docs/research/ecr.md#24-constraint-violations: every bound operation declares InvalidParameterException and only four declare ValidationException; the text is the grammar other AWS services share (docs/research/error-matrix.md#4-the-aws-validation-message-grammar-coral); UNVERIFIED (ECR-02)",
+            "covers": ["dev.understudy#validationError"]
+          }
+        ]
+      }
+    },
+    "com.amazon.coral.service#AccessDeniedException": {
+      "type": "apply",
+      "traits": {
+        "dev.understudy#statusOverride": 400,
+        "dev.understudy#messageKey": "Message",
+        "dev.understudy#evidence": {
+          "label": "inferred",
+          "source": "docs/research/ecr.md#9-iam: 400 and key Message as recorded for the other awsJson services without a denial shape of their own (docs/research/iam-enforcement-surfaces.md#123-error-identities-to-emit); UNVERIFIED (ECR-10)"
+        }
+      }
+    }
+  }
+}

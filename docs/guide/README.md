@@ -9,6 +9,7 @@ Task-oriented pages. Each command shown was run against a build of this reposito
 | [SDKs and the AWS CLI](sdks.md) | Go v2, boto3, JS v3 and the CLI, S3 addressing, TLS, Go tests with `understudytest` |
 | [Terraform](terraform.md) | The provider block, a plan that stays empty, what is slow and why |
 | [Lambda](lambda.md) | Runtimes, zip and image functions, hot reload, networking, logs, event sources, function URLs |
+| [ECR](ecr-repositories.md) | Repositories, policies and settings with no registry behind them, image functions from `repository_url`, what answers 501 |
 | [DynamoDB Streams and Kinesis](streams.md) | Reading records, Lambda mappings with retries and on-failure destinations, iterator expiry and trimming on the emulator clock, settings for Java, KCL and JavaScript Kinesis clients |
 | [API Gateway](apigateway.md) | HTTP APIs and REST APIs: routes and resources, Lambda proxy and MOCK integrations, stages and deployments, the execute-api host and path, Terraform |
 | [SSM Parameter Store](ssm.md) | String and SecureString parameters, by path, versions and labels, Terraform, what answers 501 |

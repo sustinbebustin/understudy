@@ -80,7 +80,7 @@ HOSTS = [
     (r"sts\.", "sts"), (r"events\.", "events"), (r"monitoring\.", "cloudwatch"), (r"sqs\.", "sqs"), (r"sns\.", "sns"),
     (r"scheduler\.", "scheduler"), (r"(?:^|\.)apigateway\.", "apigateway"),
     (r"(?:^|[.-])kinesis\.", "kinesis"), (r"(?:^|\.)ssm\.", "ssm"), (r"(?:^|\.)email\.", "ses"),
-    (r"(?:^|\.)states\.", "sfn"),
+    (r"(?:^|\.)states\.", "sfn"), (r"(?:^|\.)api\.ecr\.", "ecr"),
 ]
 # Item ids, each with the service its steps fall back to when the capture
 # names no host. A recordings directory is an id here, alone or followed by a
@@ -92,7 +92,7 @@ PRIMARY = {
     "S3": "s3", "S3SOL": "s3", "IAM-ENF": "iam", "IAM-EVAL": "iam", "APIGW1": "apigateway", "APIGW2": "apigatewayv2",
     "SSM": "ssm", "CWA": "cloudwatch", "KIN": "kinesis", "SES": "ses", "SFN": "sfn", "ASL": "sfn",
     "DDBS": "dynamodb", "ESMS": "lambda", "LDL": "lambda", "EBB": "events", "SNSH": "sns", "PROTO": "dynamodb",
-    "ERR": "sqs",
+    "ERR": "sqs", "ECR": "ecr",
 }
 CASE_SUFFIX = re.compile(r"(.+)-\d+[a-z]?")
 

@@ -1,5 +1,6 @@
 [
   {"shape": "com.amazonaws.cloudwatch#AnomalyDetectorMetricStat", "reason": "confirmed: find semantics kept, inferred: no recording shows AWS reading the alternation as whole-value"},
+  {"shape": "com.amazonaws.ecr#KmsKeyForRepositoryCreationTemplate", "reason": "confirmed: find semantics kept, inferred: no recording shows AWS reading the alternation as whole-value; only the unbound repository creation template operations use it"},
   {"shape": "com.amazonaws.eventbridge#RedshiftSecretManagerArn", "reason": "confirmed: find semantics kept, inferred: no recording shows AWS reading the alternation as whole-value"},
   {"shape": "com.amazonaws.lambda#CapacityProviderName", "reason": "confirmed: find semantics kept, inferred: no recording shows AWS reading the alternation as whole-value"},
   {"shape": "com.amazonaws.lambda#DestinationArn", "reason": "confirmed: find semantics kept, inferred: docs/research/lambda-destinations-layers.md records the echo of a failing value but no value that separates the two readings"},

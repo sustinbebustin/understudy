@@ -57,7 +57,8 @@ func TestWiringTableBuildsEachRowsService(t *testing.T) {
 // resource policy enforcement reads, the SQS queue, SNS topic, S3 bucket,
 // Lambda function, KMS key and Secrets Manager secret policies and the IAM
 // role trust policy (iam-enforcement-surfaces.md 12.2), and the EventBridge
-// bus policy (eventbridge-buses.md 10.2.5). The router answers for each
+// bus policy (eventbridge-buses.md 10.2.5). ECR is not among them: its
+// repository policy is stored only (ecr.md 11.1). The router answers for each
 // through its namespace's provider.
 func TestWiredPolicyProvidersCoverEveryResourcePolicyKind(t *testing.T) {
 	buildTable(t, func(k *kerneltest.K, _ *construction, built []wiredBuilt) {

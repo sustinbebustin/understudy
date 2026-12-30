@@ -301,8 +301,9 @@ func importRules() []importRule {
 		// serve (ADR 0015 amendment).
 		{"internal/config", []string{"internal/aws", "internal/basedomain", "internal/ec2tag", "internal/fault", "internal/egress", "internal/containermarker"}},
 		// Docker-tagged tests reach the daemon serve would use, resolved by
-		// config; only test files import it.
-		{"internal/config/configtest", []string{"internal/config", "internal/docker"}},
+		// config, and build function images on the base images the launcher
+		// pins; only test files import it.
+		{"internal/config/configtest", []string{"internal/config", "internal/docker", "internal/service/lambda/launcher"}},
 		// Serve maps config.Config onto server.Config; coverage runs
 		// offline in process and renders, filters and adds overlays through
 		// coverage; snapshot inspect and diff read local archives; doctor and

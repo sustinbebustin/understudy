@@ -70,6 +70,7 @@ There is one file per service, named after it, so that a fix can own one service
 | `scheduler_test.go` | EventBridge Scheduler |
 | `cloudwatch_test.go`, `cloudwatch_alarms_test.go`, `cloudwatch_alarm_notify_test.go` | CloudWatch metrics, alarm evaluation and alarm actions |
 | `ssm_test.go` | SSM Parameter Store |
+| `ecr_test.go` | ECR: repositories, tags, settings and policies, the empty image list, and the 501 of a pull and a login |
 | `sfn_test.go` | Step Functions |
 | `ses_test.go`, `ses_templated_test.go` | SES v1 |
 | `sesv2_test.go`, `sesv2_templates_test.go` | SES v2 |

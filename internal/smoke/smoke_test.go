@@ -89,6 +89,7 @@ func (w *workload) run(t *testing.T) {
 		{"logs", w.logs},
 		{"secrets manager", w.secrets},
 		{"ssm", w.ssm},
+		{"ecr", w.ecr},
 		{"eventbridge", w.events},
 		{"cloudwatch", w.cloudwatch},
 		{"step functions", w.stepFunctions},
@@ -617,6 +618,25 @@ func (w *workload) ssm(t *testing.T) {
 	decode(t, "GetParameter", must(t, "GetParameter", awsJSON(t, w.emu, "1.1", "ssm", "AmazonSSM.GetParameter", `{"Name":"/smoke/a"}`), http.StatusOK).body, &got)
 	if got.Parameter.Name != "/smoke/a" || got.Parameter.Value != "v" {
 		t.Fatalf("GetParameter = %+v", got.Parameter)
+	}
+}
+
+// ecr creates a repository over awsJson1_1 and lists its images: none, since
+// there is no registry.
+func (w *workload) ecr(t *testing.T) {
+	t.Helper()
+	const target = "AmazonEC2ContainerRegistry_V20150921."
+	var created struct {
+		Repository struct {
+			RepositoryURI string `json:"repositoryUri"`
+		} `json:"repository"`
+	}
+	decode(t, "CreateRepository", must(t, "CreateRepository", awsJSON(t, w.emu, "1.1", "ecr", target+"CreateRepository", `{"repositoryName":"smoke/app"}`), http.StatusOK).body, &created)
+	if want := account + ".dkr.ecr." + region + ".amazonaws.com/smoke/app"; created.Repository.RepositoryURI != want {
+		t.Fatalf("CreateRepository repositoryUri = %q, want %q", created.Repository.RepositoryURI, want)
+	}
+	if got := must(t, "DescribeImages", awsJSON(t, w.emu, "1.1", "ecr", target+"DescribeImages", `{"repositoryName":"smoke/app"}`), http.StatusOK).body; strings.TrimSpace(got) != `{"imageDetails":[]}` {
+		t.Fatalf("DescribeImages = %s, want an empty list", got)
 	}
 }
 

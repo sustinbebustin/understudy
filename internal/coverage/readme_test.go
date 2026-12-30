@@ -30,6 +30,7 @@ var readmeServices = map[string][]string{
 	"SSM (Parameter Store)":                 {"ssm"},
 	"Step Functions":                        {"sfn"},
 	"SES (v1 and v2)":                       {"ses", "sesv2"},
+	"ECR (repositories, no registry)":       {"ecr"},
 	"EC2 (VPC lookups and security groups)": {"ec2"},
 }
 

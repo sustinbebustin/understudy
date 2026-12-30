@@ -20,6 +20,7 @@ The order follows from what understudy is for: fast, deterministic, free tests o
 - **Stream sources for Lambda:** `ParallelizationFactor` above 1, `BisectBatchOnFunctionError`, tumbling windows, event filters and S3 on-failure destinations. For Kinesis itself: resharding, enhanced fan-out and encryption.
 - **EventBridge Scheduler:** universal targets.
 - **SES:** configuration sets and receipt rules.
+- **ECR:** stays a control plane with no registry: repositories, tags, settings and policies, so Terraform that defines image functions applies. Pushes, pulls, layers, manifests and authorization tokens are not planned; an image function runs an image from the local Docker image store.
 - **EC2:** stays at lookups and security groups, stored-only, with no networking: what Terraform needs in front of a Lambda function's `vpc_config`. A managed `aws_vpc` or `aws_subnet` is the next step if configurations call for one.
 
 ## Platform

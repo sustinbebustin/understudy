@@ -68,6 +68,13 @@
       "sha256": "9646b72b8bcea10b42cf5a53534ce96539df5248519c64f945b2ead19c086641"
     },
     {
+      "dir": "ecr",
+      "path": "models/ecr/service/2015-09-21/ecr-2015-09-21.json",
+      "bytes": 455043,
+      "gitBlobSha1": "c6206dad99c32c4f683dddf06640ebeb430d5532",
+      "sha256": "8fc7a50db3d1b84f5741a681e5a3716fc748eb231ce9a0828c180979bcaa50a5"
+    },
+    {
       "dir": "eventbridge",
       "path": "models/eventbridge/service/2015-10-07/eventbridge-2015-10-07.json",
       "bytes": 446265,

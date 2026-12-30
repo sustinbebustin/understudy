@@ -48,6 +48,7 @@ func referenceServices() map[string]referenceService {
 		"dynamodb":         {Prefix: "dynamodb"},
 		"dynamodb-streams": {Prefix: "dynamodb"},
 		"ec2":              {Prefix: "ec2"},
+		"ecr":              {Prefix: "ecr"},
 		"eventbridge":      {Prefix: "events"},
 		"iam":              {Prefix: "iam"},
 		"kinesis":          {Prefix: "kinesis"},

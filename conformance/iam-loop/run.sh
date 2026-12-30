@@ -704,6 +704,8 @@ probe sqs 'AccessDenied|AccessDeniedException' "" sqs.denial.json-identity sqs l
 probe iam AccessDenied "" iam.denial.identity iam list-users
 probe kms AccessDeniedException "" kms.denial.status kms list-keys
 probe secretsmanager AccessDeniedException "" secretsmanager.denial.status secretsmanager list-secrets
+probe ecr AccessDeniedException "" ecr.denial.status ecr describe-repositories
+probe ec2 UnauthorizedOperation "" "" ec2 describe-vpcs
 probe logs AccessDeniedException "" logs.denial.status logs describe-log-groups
 probe events AccessDeniedException "" events.denial.status events list-rules
 probe cloudwatch 'AccessDenied|AccessDeniedException' "" cloudwatch.denial.identity cloudwatch list-metrics

@@ -7,8 +7,8 @@
 // journal, S3 over restXml (a checksum header over HTTP, an aws-chunked
 // trailer body over TLS, SSE-KMS), Lambda, EventBridge Scheduler and API
 // Gateway HTTP and REST APIs over restJson1, CloudWatch Logs, Secrets
-// Manager, KMS, EventBridge, Kinesis and Parameter Store over awsJson1_1,
-// IAM and STS over awsQuery, CloudWatch alarms over awsJson1_0 and
+// Manager, KMS, EventBridge, Kinesis, Parameter Store and ECR over
+// awsJson1_1, IAM and STS over awsQuery, CloudWatch alarms over awsJson1_0 and
 // rpcv2Cbor, an SES email identity over awsQuery, an SES v2 domain identity
 // over restJson1, and the default VPC and a security group of EC2 over
 // ec2Query. It then asks `understudy iam policy` for the smoke principal's
