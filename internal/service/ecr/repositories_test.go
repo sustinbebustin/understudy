@@ -83,7 +83,8 @@ func TestDescribeRepositoriesRefusesAMissingName(t *testing.T) {
 }
 
 // A listing pages through the whole registry with maxResults and
-// nextToken; neither goes with repositoryNames (ecr.md 3.3).
+// nextToken; neither goes with repositoryNames (ecr.md 3.3). That this and a
+// made-up token answer InvalidParameterException is inferred (ECR-04).
 func TestDescribeRepositoriesPages(t *testing.T) {
 	run(t, func(h *harness) {
 		for _, name := range []string{"c", "a", "e", "b", "d"} {

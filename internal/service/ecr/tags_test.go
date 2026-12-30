@@ -29,9 +29,10 @@ func wire(kv ...string) []ecrapi.Tag {
 	return out
 }
 
-// TagResource adds tags and overwrites the value of a key the repository
-// has; UntagResource removes keys and ignores the ones it does not have
-// (ecr.md 4).
+// TagResource adds tags and leaves the others alone, and UntagResource
+// removes keys (ecr.md 4). Two answers here are inferred, not AWS's word
+// (ECR-05): a key sent again takes the last value, and UntagResource ignores
+// a key the repository does not carry.
 func TestTags(t *testing.T) {
 	run(t, func(h *harness) {
 		must(h, ecrapi.OpCreateRepository, &ecrapi.CreateRepositoryInput{RepositoryName: "team/app", Tags: wire("env=dev", "owner=a")})
@@ -56,7 +57,8 @@ func (h *harness) wantTags(name string, want ...string) {
 }
 
 // A repository carries at most 50 tags, a key 128 characters and a value
-// 256 (ecr.md 4); a refused call changes nothing.
+// 256 (ecr.md 4); a refused call changes nothing. AWS states no lower limit:
+// that an empty key is refused is inferred (ecr.md 4, ECR-05).
 func TestTagLimits(t *testing.T) {
 	run(t, func(h *harness) {
 		fifty := make([]string, 50)
@@ -93,8 +95,10 @@ func TestTagLimits(t *testing.T) {
 	})
 }
 
-// The tag operations take a repository's ARN: a missing repository is not
-// found, and an ARN of anything else is an invalid parameter (ecr.md 4).
+// The tag operations take a repository's ARN, of the caller's account or
+// another: a missing repository is not found. That an ARN of anything else
+// is an invalid parameter, and that the account in the ARN picks the
+// registry, are inferred (ecr.md 4, ECR-05).
 func TestTagTarget(t *testing.T) {
 	run(t, func(h *harness) {
 		list := func(arn string) *ecrapi.ListTagsForResourceInput {

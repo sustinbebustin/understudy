@@ -52,8 +52,8 @@ func New(d kernel.ServiceDeps, _ Options) *Service {
 	b.DeleteLifecyclePolicy(s.deleteLifecyclePolicy, registry.StoredOnly{Note: noteLifecyclePolicy},
 		inRepository(func(in *ecrapi.DeleteLifecyclePolicyInput) (*string, string) { return in.RegistryId, in.RepositoryName }))
 
-	b.TagResource(s.tagResource, registry.Partial{Note: noteTagResource}, byARN(func(in *ecrapi.TagResourceInput) string { return in.ResourceArn }))
-	b.UntagResource(s.untagResource, registry.Full{}, byARN(func(in *ecrapi.UntagResourceInput) string { return in.ResourceArn }))
+	b.TagResource(s.tagResource, registry.Partial{Note: noteTagKeys}, byARN(func(in *ecrapi.TagResourceInput) string { return in.ResourceArn }))
+	b.UntagResource(s.untagResource, registry.Partial{Note: noteUntagResource}, byARN(func(in *ecrapi.UntagResourceInput) string { return in.ResourceArn }))
 	b.ListTagsForResource(s.listTagsForResource, registry.Partial{Note: noteListTags}, byARN(func(in *ecrapi.ListTagsForResourceInput) string { return in.ResourceArn }))
 	return s
 }
@@ -62,8 +62,9 @@ func New(d kernel.ServiceDeps, _ Options) *Service {
 const (
 	noteCreateRepository = "the encryption configuration is stored and echoed: no KMS key is looked up, so one that does not exist is accepted, " +
 		"a KMS configuration sent without a key reads back without one, and nothing is encrypted; " +
-		"the scanning and tag mutability settings are stored only, since nothing can be pushed"
+		"the scanning and tag mutability settings are stored only, since nothing can be pushed; " + noteTagKeys
 	noteDescribeRepositories = "repositories are listed in name order, where AWS's order is unrecorded; " +
+		"repositoryNames sent with maxResults or nextToken answers InvalidParameterException, an inferred error (unrecorded); " +
 		"under iam.enforce, a listing without repositoryNames is authorized on Resource *, " +
 		"so a policy that allows it on repository ARNs alone does not allow it (unrecorded)"
 	noteScanning      = "nothing can be pushed, so no image is ever scanned"
@@ -80,8 +81,10 @@ const (
 	notePutLifecyclePolicy  = "no rule ever runs, since a repository never holds an image; " +
 		"the text must be a JSON object with a list of rules, but the rules are not checked, so AWS refuses some that understudy accepts"
 
-	noteTagResource = "unrecorded, understudy's choice: a tag key beginning aws: is accepted"
-	noteListTags    = "tags are listed in the order they were first set, where AWS's order is unrecorded"
+	noteTagKeys = "unrecorded, understudy's choice: a tag key beginning aws: is accepted, an empty one answers InvalidTagParameterException, " +
+		"and a key sent twice takes the last value"
+	noteUntagResource = "unrecorded, understudy's choice: a tag key the repository does not carry is ignored"
+	noteListTags      = "tags are listed in the order they were first set, where AWS's order is unrecorded"
 )
 
 // Switches lists the behaviors chosen before AWS's were recorded (ecr.md
@@ -91,7 +94,7 @@ func (*Service) Switches() []fidelity.Entry {
 	unrecorded := fidelity.NoScenario{Reason: "real AWS has not been recorded for ECR (ecr.md 12)"}
 	return []fidelity.Entry{
 		fidelity.Switch[string]{
-			Name:   "ecr.error.not-found-text",
+			Name:   "ecr.error.message-text",
 			Value:  "names-repository-and-registry",
 			Label:  evidence.Inferred,
 			Ref:    ref + "23-errors",

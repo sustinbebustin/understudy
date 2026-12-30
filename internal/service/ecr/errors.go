@@ -8,7 +8,7 @@ import (
 )
 
 // The message builders over the generated constructors. No text is recorded
-// against AWS (ecr.md 2.3; switch ecr.error.not-found-text), so they are
+// against AWS (ecr.md 2.3; switch ecr.error.message-text), so they are
 // kept here, where a capture changes them in one place.
 
 func errRepositoryNotFound(r repositoryRef) *awserr.Error {
@@ -42,7 +42,8 @@ func errInvalidTag() *awserr.Error {
 }
 
 // errPagedNames refuses a DescribeRepositories that names repositories and
-// asks for a page, which AWS documents as not combinable (ecr.md 3.3).
+// asks for a page, which AWS documents as not combinable. Which error it
+// answers is inferred (ecr.md 3.3, ECR-04).
 func errPagedNames() *awserr.Error {
 	return ecrapi.ErrInvalidParameterException("Invalid request: nextToken and maxResults cannot be used with repositoryNames")
 }

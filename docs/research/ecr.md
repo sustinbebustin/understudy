@@ -99,7 +99,7 @@ Every operation in scope declares `InvalidParameterException`, "The specified pa
 ### 3.3 Listing
 
 - `DescribeRepositories` takes up to 100 names, or lists the whole registry [M `RepositoryNameList`, `DescribeRepositoriesRequest$repositoryNames`]. `maxResults` is 1 to 1000 and defaults to 100 [M `DescribeRepositoriesRequest$maxResults`].
-- `nextToken` and `maxResults` "cannot be used when you specify repositories with repositoryNames" [M]. The error is inferred to be `InvalidParameterException`, the one parameter error the operation lists [N]. **UNVERIFIED** (ECR-04).
+- `nextToken` and `maxResults` "cannot be used when you specify repositories with repositoryNames" [M]. The error is inferred to be `InvalidParameterException`, the one parameter error the operation lists [N], and so is the error for a `nextToken` no listing returned [N]. **UNVERIFIED** (ECR-04).
 - One missing name fails the whole call with `RepositoryNotFoundException`, since the output has no member for names not found [M][N]. **UNVERIFIED** (ECR-04).
 - The order of a listing is not documented [M]. **UNVERIFIED** (ECR-04).
 
@@ -110,10 +110,12 @@ Every operation in scope declares `InvalidParameterException`, "The specified pa
 
 ## 4. Tags
 
-- `TagResource` adds tags: "Existing tags on a resource are not changed if they are not specified in the request parameters" [M]. A key sent again takes the new value [N].
+- `TagResource` adds tags: "Existing tags on a resource are not changed if they are not specified in the request parameters" [M]. A key sent again, in a later call or twice in one, is inferred to take the last value sent [N]. **UNVERIFIED** (ECR-05).
+- `UntagResource` is documented only as "Deletes specified tags from a resource" [M], with no word on a key the repository does not carry. It is inferred to be ignored, since none of the errors the operation declares is documented for a missing tag [M][N]. **UNVERIFIED** (ECR-05).
 - `Key` and `Value` are both required members [M `Tag`]. A key is at most 128 characters and a value at most 256, stated in prose, not as a constraint; the error is `InvalidTagParameterException`, whose documentation repeats the limits [M].
+- No minimum length is stated for a key, in prose or as a constraint [M `TagKey`]. An empty key is inferred to be refused with `InvalidTagParameterException` too, the one tag error that is not about the number of tags [N]. **UNVERIFIED** (ECR-05).
 - At most 50 tags on a repository: `TooManyTagsException` [M].
-- "Currently, the only supported resource is an Amazon ECR repository" [M `TagResourceRequest$resourceArn`]. The answer to an ARN of anything else is inferred to be `InvalidParameterException` [N]. **UNVERIFIED** (ECR-05).
+- "Currently, the only supported resource is an Amazon ECR repository" [M `TagResourceRequest$resourceArn`]. The answer to an ARN of anything else, or of a repository in another region than the call's, is inferred to be `InvalidParameterException` [N]. An ARN that carries another account is inferred to name the repository in that account's registry, as `registryId` does for the other operations [N]. **UNVERIFIED** (ECR-05).
 - Whether a key beginning `aws:` is refused, the texts of both tag errors and the order `ListTagsForResource` answers in are **UNVERIFIED** (ECR-05).
 
 ## 5. Scanning and tag mutability
@@ -133,7 +135,7 @@ Every operation in scope declares `InvalidParameterException`, "The specified pa
 
 ## 7. Lifecycle policy
 
-- `PutLifecyclePolicy` takes `lifecyclePolicyText`, 100 to 30720 characters [M `LifecyclePolicyText`], and echoes it. The text is a JSON object whose `rules` is a list [K]; the model does not describe its grammar.
+- `PutLifecyclePolicy` takes `lifecyclePolicyText`, 100 to 30720 characters [M `LifecyclePolicyText`], and echoes it. The model does not describe the text's grammar. It is recalled to be a JSON object whose `rules` is a list [K]. **UNVERIFIED** (ECR-08).
 - A text that is not such a policy is inferred to answer `InvalidParameterException` with the last form of section 2.3 and parameter `LifecyclePolicyText` [K]. Which rules AWS refuses, and with which texts, is **UNVERIFIED** (ECR-08).
 - `GetLifecyclePolicy` and `DeleteLifecyclePolicy` answer the text and `lastEvaluatedAt`, "the time stamp of the last time that the lifecycle policy was run" [M]. For a policy that never ran, whether the member is absent or an epoch is **UNVERIFIED** (ECR-08).
 - Rules expire images [M `LifecyclePolicyPreviewResult`], so a policy has no effect in a repository that holds none.
@@ -145,7 +147,7 @@ Every operation in scope declares `InvalidParameterException`, "The specified pa
 
 ## 9. IAM
 
-- Each operation in scope authorizes the action of its own name; `CreateRepository` also authorizes `ecr:TagResource` [A], which is inferred to apply only when the call carries tags, as for the other services' creates ([iam-enforcement-surfaces.md 10.2](iam-enforcement-surfaces.md)) [N].
+- Each operation in scope authorizes the action of its own name; `CreateRepository` also authorizes `ecr:TagResource` [A], which is inferred to apply only when the call carries tags, as for the other services' creates ([iam-enforcement-surfaces.md 10.2](iam-enforcement-surfaces.md)) [N]. **UNVERIFIED** (ECR-10).
 - The resource is the repository ARN [P]. `DescribeRepositories` without names lists the registry, so it names no repository; its denial is inferred to name `repository/*`, as the recorded denials of the listings of other services name their resource type ([iam-enforcement-surfaces.md 12.3](iam-enforcement-surfaces.md)) [N]. Whether a policy that allows the action on repository ARNs alone allows a listing is **UNVERIFIED**, as is the denial (ECR-10).
 - The model declares no access-denied shape [M], so the denial is inferred to be the generic `com.amazon.coral.service#AccessDeniedException` with status 400 and body key `Message`, as recorded for the other awsJson services without a shape of their own ([iam-enforcement-surfaces.md 12.3](iam-enforcement-surfaces.md)) [N]. **UNVERIFIED** (ECR-10).
 - The throttling error is likewise the generic `ThrottlingException`: the model declares none [M][N].
@@ -174,7 +176,8 @@ A control plane with no registry. A repository is a name with settings; nothing 
 | Operations | Mark | Why |
 |---|---|---|
 | `CreateRepository` | partial | the encryption configuration is stored and echoed; no key is looked up and nothing is encrypted |
-| `DescribeRepositories`, `DeleteRepository`, the tag operations | full or partial | what the sections above settle |
+| `DeleteRepository` | full | section 3.4 settles it for a repository with no images |
+| `DescribeRepositories`, the tag operations | partial | sections 3.3 and 4 leave answers open, which the coverage notes name |
 | `PutImageScanningConfiguration`, `PutImageTagMutability` | stored-only | they act on a push |
 | the repository policy operations | stored-only | the policy is never evaluated, under any `iam.enforce` mode |
 | the lifecycle policy operations | stored-only | there is no image to expire |
@@ -190,7 +193,7 @@ A control plane with no registry. A repository is a name with settings; nothing 
 
 | Switch | Value | Case |
 |---|---|---|
-| `ecr.error.not-found-text` | the texts of section 2.3 | ECR-01 |
+| `ecr.error.message-text` | the texts of section 2.3 | ECR-01 |
 | `ecr.describe-repositories.order` | by name | ECR-04 |
 | `ecr.policy-text.echo` | the text as it was sent, for both policies | ECR-07, ECR-08 |
 | `ecr.denial.status` | generic `AccessDeniedException`, 400, body key `Message` | ECR-10 |
@@ -203,9 +206,9 @@ For a maintainer with the [recording kit](../recording-kit.md). Each case record
 - **ECR-02.** `CreateRepository` with the names `A`, `a`, `Upper`, `1a`, `a__b`, `a--b`, `a//b` and one of 257 characters; with `imageTagMutability` `NOPE`; `PutLifecyclePolicy` with a 99-character text.
 - **ECR-03.** `CreateRepository` with only a name; with encryption type `KMS` and no key; with a key by alias, by id and by ARN; with a key that does not exist.
 - **ECR-04.** `DescribeRepositories` with one existing and one missing name; with names and `maxResults`; with a made-up `nextToken`; over at least three repositories created out of name order, with `maxResults` 2.
-- **ECR-05.** `TagResource` with 51 tags, a 129-character key, a 257-character value and a key beginning `aws:`; with the ARN of a queue, of a missing repository and of a repository in another region; `ListTagsForResource` after tags set out of order.
+- **ECR-05.** `TagResource` with 51 tags, a 129-character key, a 257-character value, an empty key and a key beginning `aws:`; with a key the repository carries, and with one key twice; with the ARN of a queue, of a missing repository, of a repository in another region and of one in another account; `UntagResource` with a key the repository does not carry; `ListTagsForResource` after tags set out of order.
 - **ECR-06.** `PutImageTagMutability` with `MUTABLE` and a filter; with `IMMUTABLE_WITH_EXCLUSION` and none.
 - **ECR-07.** `SetRepositoryPolicy` with text that is not JSON, with a missing principal, with a policy that locks the caller out with and without `force`, and with compact JSON, then `GetRepositoryPolicy`.
 - **ECR-08.** `PutLifecyclePolicy` with text that is not JSON, with no `rules`, with a rule that lacks `action`, and with a valid policy, then `GetLifecyclePolicy` at once.
 - **ECR-09.** `DescribeImages` of an empty repository with no `imageIds`, and with one tag.
-- **ECR-10.** `DescribeRepositories` with and without names, and `CreateRepository` with tags, as a role session with no permissions.
+- **ECR-10.** `DescribeRepositories` with and without names, and `CreateRepository` with tags, as a role session with no permissions; `CreateRepository` with and without tags, as one allowed `ecr:CreateRepository` alone.

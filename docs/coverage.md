@@ -124,7 +124,7 @@ Evidence is the weakest claim attributed to the operation, and how many of its c
 | cloudwatch | 55 | 4 | 0 | 11 | 40 | 0 | 0 |
 | dynamodb | 58 | 5 | 2 | 20 | 31 | 0 | 0 |
 | dynamodbstreams | 4 | 1 | 0 | 3 | 0 | 0 | 0 |
-| ecr | 58 | 2 | 8 | 5 | 43 | 0 | 0 |
+| ecr | 58 | 1 | 8 | 6 | 43 | 0 | 0 |
 | eventbridge | 57 | 6 | 1 | 15 | 35 | 1 | 0 |
 | iam | 180 | 10 | 1 | 53 | 116 | 1 | 0 |
 | kinesis | 45 | 0 | 2 | 19 | 24 | 0 | 0 |
@@ -528,7 +528,6 @@ Raw operations:
 | Operation | Status | Evidence | Note |
 |---|---|---|---|
 | DeleteRepository | full | inferred, 1 of 1 claim |  |
-| UntagResource | full | inferred, 1 of 1 claim |  |
 | DeleteLifecyclePolicy | stored-only | inferred, 2 of 2 claims | no rule ever runs, since a repository never holds an image, so lastEvaluatedAt is never answered |
 | DeleteRepositoryPolicy | stored-only | inferred, 2 of 2 claims | the policy is never evaluated, under any iam.enforce mode: it neither grants nor denies access to the repository, so under enforce a call to another account's registry is denied even where the policy allows it |
 | GetLifecyclePolicy | stored-only | inferred, 2 of 2 claims | no rule ever runs, since a repository never holds an image, so lastEvaluatedAt is never answered |
@@ -537,11 +536,12 @@ Raw operations:
 | PutImageTagMutability | stored-only | inferred, 1 of 1 claim | nothing can be pushed, so no tag is ever protected; unrecorded, understudy's choice: exclusion filters are accepted with any setting, and an _WITH_EXCLUSION setting without filters |
 | PutLifecyclePolicy | stored-only | inferred, 2 of 2 claims | no rule ever runs, since a repository never holds an image; the text must be a JSON object with a list of rules, but the rules are not checked, so AWS refuses some that understudy accepts |
 | SetRepositoryPolicy | stored-only | inferred, 2 of 2 claims | the policy is never evaluated, under any iam.enforce mode: it neither grants nor denies access to the repository, so under enforce a call to another account's registry is denied even where the policy allows it; force has no effect: a policy that would lock the caller out is accepted without it, where AWS refuses it |
-| CreateRepository | partial | inferred, 2 of 2 claims | the encryption configuration is stored and echoed: no KMS key is looked up, so one that does not exist is accepted, a KMS configuration sent without a key reads back without one, and nothing is encrypted; the scanning and tag mutability settings are stored only, since nothing can be pushed |
+| CreateRepository | partial | inferred, 2 of 2 claims | the encryption configuration is stored and echoed: no KMS key is looked up, so one that does not exist is accepted, a KMS configuration sent without a key reads back without one, and nothing is encrypted; the scanning and tag mutability settings are stored only, since nothing can be pushed; unrecorded, understudy's choice: a tag key beginning aws: is accepted, an empty one answers InvalidTagParameterException, and a key sent twice takes the last value |
 | DescribeImages | partial | inferred, 1 of 1 claim | always answers an empty list for a repository that exists: understudy has no registry, so nothing is ever pushed. It does not reflect the images Lambda can run, which are in the local Docker image store, and a call that names images in imageIds gets the empty list too, where AWS answers ImageNotFoundException |
-| DescribeRepositories | partial | inferred, 3 of 3 claims | repositories are listed in name order, where AWS's order is unrecorded; under iam.enforce, a listing without repositoryNames is authorized on Resource *, so a policy that allows it on repository ARNs alone does not allow it (unrecorded) |
+| DescribeRepositories | partial | inferred, 3 of 3 claims | repositories are listed in name order, where AWS's order is unrecorded; repositoryNames sent with maxResults or nextToken answers InvalidParameterException, an inferred error (unrecorded); under iam.enforce, a listing without repositoryNames is authorized on Resource *, so a policy that allows it on repository ARNs alone does not allow it (unrecorded) |
 | ListTagsForResource | partial | inferred, 1 of 1 claim | tags are listed in the order they were first set, where AWS's order is unrecorded |
-| TagResource | partial | inferred, 1 of 1 claim | unrecorded, understudy's choice: a tag key beginning aws: is accepted |
+| TagResource | partial | inferred, 1 of 1 claim | unrecorded, understudy's choice: a tag key beginning aws: is accepted, an empty one answers InvalidTagParameterException, and a key sent twice takes the last value |
+| UntagResource | partial | inferred, 1 of 1 claim | unrecorded, understudy's choice: a tag key the repository does not carry is ignored |
 | BatchCheckLayerAvailability | unbound | unassessed |  |
 | BatchDeleteImage | unbound | unassessed |  |
 | BatchGetImage | unbound | unassessed |  |
@@ -2052,7 +2052,7 @@ Named behavior choice points, labelled by what backs their values, with the rese
 | `dynamodb.streams.sequence-number` | `decimal-21` | inferred | docs/research/dynamodb-streams.md#43-sequence-numbers | none: recorded in dynamodb/DDBS-09: AWS numbers records with 23 digits above a 21-digit StartingSequenceNumber, which neither value does |
 | `ecr.denial.status` | `400 com.amazon.coral.service#AccessDeniedException` | inferred | docs/research/ecr.md#9-iam | none: real AWS has not been recorded for ECR (ecr.md 12) |
 | `ecr.describe-repositories.order` | `name-ascending` | inferred | docs/research/ecr.md#33-listing | none: real AWS has not been recorded for ECR (ecr.md 12) |
-| `ecr.error.not-found-text` | `names-repository-and-registry` | inferred | docs/research/ecr.md#23-errors | none: real AWS has not been recorded for ECR (ecr.md 12) |
+| `ecr.error.message-text` | `names-repository-and-registry` | inferred | docs/research/ecr.md#23-errors | none: real AWS has not been recorded for ECR (ecr.md 12) |
 | `ecr.policy-text.echo` | `verbatim` | inferred | docs/research/ecr.md#6-repository-policy | none: real AWS has not been recorded for ECR (ecr.md 12) |
 | `events.input-path.unmatched` | `not-delivered` | inferred | docs/research/secrets-logs-events-alarms.md#45-targets | none: unrecorded: no recording delivers to a target whose InputPath selects nothing |
 | `events.pattern.bare-number` | `numeric-or-text` | inferred | docs/research/matching-engines.md#10 | none: events/R14's H8 steps do not decide it: both values answer false for a string |

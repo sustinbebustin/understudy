@@ -262,7 +262,7 @@ Real AWS has not been recorded for ECR. What follows, and the message texts most
 - A repository policy is stored and never evaluated, under any `--iam-enforce` mode: a deny in it denies nothing. For the same reason, under `enforce` a call that names another account's registry through `registryId` is always denied, even when that repository's policy would allow it.
 - Lifecycle policies, scan on push and tag mutability are stored and have no effect. A lifecycle policy must be a JSON object with a `rules` list; its rules are not checked. `GetLifecyclePolicy` leaves out `lastEvaluatedAt`.
 - The encryption configuration is stored and returned. A KMS key is not looked up or used, and a `KMS` configuration with no key is returned without one, where AWS documents that it uses its managed key for ECR.
-- `TagResource` accepts a key beginning `aws:`.
+- AWS's answers to these tag calls are not known. `TagResource` and `CreateRepository` accept a key beginning `aws:`, refuse an empty key with `InvalidTagParameterException`, and keep the last value of a key sent twice. `UntagResource` ignores a key the repository does not carry.
 
 ## SSM Parameter Store
 

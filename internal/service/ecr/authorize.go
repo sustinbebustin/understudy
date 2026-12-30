@@ -63,7 +63,7 @@ func describedRepositories() []kernel.BindOption {
 }
 
 // createActions declares ecr:TagResource beside ecr:CreateRepository only
-// for a create that carries tags.
+// for a create that carries tags (inferred; ecr.md 9).
 func createActions() kernel.BindOption {
 	return kernel.WithActions(func(_ *kernel.Call, in *ecrapi.CreateRepositoryInput) []registry.IAMAction {
 		if len(in.Tags) == 0 {

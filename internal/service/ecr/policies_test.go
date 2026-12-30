@@ -101,8 +101,9 @@ func TestLifecyclePolicyRoundTrip(t *testing.T) {
 	})
 }
 
-// A lifecycle policy is a JSON object with a list of rules, of at least a
-// hundred characters (ecr.md 7).
+// A lifecycle policy has at least a hundred characters, as the model
+// constrains it. That it is a JSON object with a list of rules is inferred
+// (ecr.md 7, ECR-08).
 func TestPutLifecyclePolicyRefusesWhatIsNoPolicy(t *testing.T) {
 	run(t, func(h *harness) {
 		h.create("app")
