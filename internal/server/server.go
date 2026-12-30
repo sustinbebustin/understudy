@@ -416,14 +416,15 @@ func closeListeners(lns ...net.Listener) error {
 
 // logStopping logs once that the graceful shutdown has begun. A context
 // ended with a cause other than plain cancellation or a deadline was ended
-// by a signal (signal.NotifyContext's cause), and the understudy command
-// restores the default signal handling then, so the line says that a
-// second signal ends the process at once.
+// by a signal: the understudy command cancels with the signal as the cause
+// and restores the default signal handling first (cmd/understudy), so a
+// second signal ends the process at once, and the line says what that
+// skips. Nothing runs after the second signal to say it.
 func (s *Server) logStopping(ctx context.Context) {
 	cause := context.Cause(ctx)
 	attrs := []slog.Attr{slog.String("cause", cause.Error())}
 	if !errors.Is(cause, context.Canceled) && !errors.Is(cause, context.DeadlineExceeded) {
-		attrs = append(attrs, slog.String("force", "send the signal again to exit at once, skipping the cleanup"))
+		attrs = append(attrs, slog.String("force", "a second signal exits at once, before the containers are removed and the last checkpoint is written; understudy cleanup removes containers left that way"))
 	}
 	s.log.LogAttrs(ctx, slog.LevelInfo, "understudy shutting down", attrs...)
 }

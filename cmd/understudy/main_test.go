@@ -122,51 +122,85 @@ func TestServeBinary(t *testing.T) {
 
 // TestSecondSignalForcesExit holds the graceful shutdown open with a
 // request whose body never finishes arriving, which drain waits
-// shutdownGrace (5 s) for, and checks a second SIGINT kills the process
-// at once instead of being swallowed.
+// shutdownGrace (5 s) for, and checks that the first SIGINT or SIGTERM
+// logs what a second one skips and that the second kills the process at
+// once instead of being swallowed.
 func TestSecondSignalForcesExit(t *testing.T) {
-	s := startServe(t)
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(t.Context(), "tcp", strings.TrimPrefix(s.endpoint, "http://"))
-	if err != nil {
-		t.Fatal(err)
+	bin := buildBinary(t)
+	for _, c := range []struct {
+		sig   syscall.Signal
+		cause string
+	}{
+		{syscall.SIGINT, "interrupt signal received"},
+		{syscall.SIGTERM, "terminated signal received"},
+	} {
+		t.Run(c.sig.String(), func(t *testing.T) {
+			s := serve(t, bin)
+			var dialer net.Dialer
+			conn, err := dialer.DialContext(t.Context(), "tcp", strings.TrimPrefix(s.endpoint, "http://"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			stalled := "POST / HTTP/1.1\r\nHost: localhost\r\n" +
+				"Content-Type: application/x-amz-json-1.0\r\nX-Amz-Target: AmazonSQS.SendMessage\r\n" +
+				"Authorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/us-east-1/sqs/aws4_request, SignedHeaders=host, Signature=0\r\n" +
+				"Content-Length: 1000\r\n\r\n{\"QueueUrl\":"
+			if _, err := io.WriteString(conn, stalled); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := healthy(t, &http.Client{Timeout: time.Second}, s.ready); !ok {
+				t.Fatal("health is not ready while the stalled request is in flight")
+			}
+			exited := make(chan error, 1)
+			go func() { exited <- s.cmd.Wait() }()
+			if err := s.cmd.Process.Signal(c.sig); err != nil {
+				t.Fatal(err)
+			}
+			waitListenerClosed(t, s.endpoint, exited)
+			if err := s.cmd.Process.Signal(c.sig); err != nil {
+				t.Fatalf("second %s: %v (the process exited before it; did the stalled request hold shutdown open?)\n%s", c.sig, err, s.logs.String())
+			}
+			// The wait is generous so that a loaded machine does not fail
+			// it. It outlasts the server's 5 s shutdown grace, which is
+			// safe: if the second signal were swallowed, the process would
+			// exit on its own once the grace ran out, and the
+			// death-by-signal check below would fail.
+			select {
+			case err := <-exited:
+				exit, ok := errors.AsType[*exec.ExitError](err)
+				if !ok {
+					t.Fatalf("serve after a second %s = %v, want death by that signal\n%s", c.sig, err, s.logs.String())
+				}
+				if ws, ok := exit.Sys().(syscall.WaitStatus); !ok || !ws.Signaled() || ws.Signal() != c.sig {
+					t.Errorf("serve after a second %s = %v, want death by that signal\n%s", c.sig, err, s.logs.String())
+				}
+			case <-time.After(readyTimeout):
+				t.Fatalf("serve was still running %s after a second %s, so the signal was swallowed\n%s", readyTimeout, c.sig, s.logs.String())
+			}
+			// The second signal leaves the containers and writes no last
+			// checkpoint, and nothing runs after it to say so: the line the
+			// first one logs is the only warning, so it names the signal,
+			// both losses and the command that removes the containers
+			// (docs/guide/getting-started.md, Start it).
+			stopping := logLine(s.logs.String(), "understudy shutting down")
+			for _, want := range []string{`cause="` + c.cause + `"`, ` force="`, "containers", "checkpoint", "understudy cleanup"} {
+				if !strings.Contains(stopping, want) {
+					t.Errorf("the line the first %s logged lacks %q: %q", c.sig, want, stopping)
+				}
+			}
+		})
 	}
-	t.Cleanup(func() { _ = conn.Close() })
-	stalled := "POST / HTTP/1.1\r\nHost: localhost\r\n" +
-		"Content-Type: application/x-amz-json-1.0\r\nX-Amz-Target: AmazonSQS.SendMessage\r\n" +
-		"Authorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/us-east-1/sqs/aws4_request, SignedHeaders=host, Signature=0\r\n" +
-		"Content-Length: 1000\r\n\r\n{\"QueueUrl\":"
-	if _, err := io.WriteString(conn, stalled); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := healthy(t, &http.Client{Timeout: time.Second}, s.ready); !ok {
-		t.Fatal("health is not ready while the stalled request is in flight")
-	}
-	exited := make(chan error, 1)
-	go func() { exited <- s.cmd.Wait() }()
-	if err := s.cmd.Process.Signal(syscall.SIGINT); err != nil {
-		t.Fatal(err)
-	}
-	waitListenerClosed(t, s.endpoint, exited)
-	if err := s.cmd.Process.Signal(syscall.SIGINT); err != nil {
-		t.Fatalf("second SIGINT: %v (the process exited before it; did the stalled request hold shutdown open?)\n%s", err, s.logs.String())
-	}
-	// The wait is generous so that a loaded machine does not fail it. It
-	// outlasts the server's 5 s shutdown grace, which is safe: if the
-	// second signal were swallowed, the process would exit on its own once
-	// the grace ran out, and the death-by-SIGINT check below would fail.
-	select {
-	case err := <-exited:
-		exit, ok := errors.AsType[*exec.ExitError](err)
-		if !ok {
-			t.Fatalf("serve after a second SIGINT = %v, want death by SIGINT\n%s", err, s.logs.String())
+}
+
+// logLine returns the first line of logs that contains msg, or "".
+func logLine(logs, msg string) string {
+	for line := range strings.Lines(logs) {
+		if strings.Contains(line, msg) {
+			return line
 		}
-		if ws, ok := exit.Sys().(syscall.WaitStatus); !ok || !ws.Signaled() || ws.Signal() != syscall.SIGINT {
-			t.Errorf("serve after a second SIGINT = %v, want death by SIGINT\n%s", err, s.logs.String())
-		}
-	case <-time.After(readyTimeout):
-		t.Fatalf("serve was still running %s after a second SIGINT, so the signal was swallowed\n%s", readyTimeout, s.logs.String())
 	}
+	return ""
 }
 
 // A serve killed between a put and the next checkpoint loses that put and

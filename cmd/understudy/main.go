@@ -7,7 +7,8 @@
 //
 // The command tree lives in internal/cli; main hands it the process's
 // streams, environment and files, and cancels it on SIGINT and SIGTERM; a
-// second signal during the graceful shutdown kills the process.
+// second signal during the graceful shutdown kills the process, before
+// serve has removed its containers and saved its state.
 //
 // A release stamps the version at link time, without the v
 // (.goreleaser.yaml):
@@ -47,22 +48,33 @@ func resolveVersion(stamped string, info *debug.BuildInfo, ok bool) string {
 }
 
 func main() {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancelCause(context.Background())
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
 	// The first signal starts a graceful shutdown; a second one must end a
 	// slow or hung shutdown at once. Default handling is restored before
 	// the cancel, so no part of the shutdown can begin while a second
-	// signal would still be relayed to sigs and dropped.
+	// signal would still be relayed to sigs and dropped. The cause is the
+	// signal, by which serve knows to log what a second one skips.
 	go func() {
-		<-sigs
+		sig := <-sigs
 		signal.Stop(sigs)
-		cancel()
+		cancel(signalError{sig})
 	}()
 	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
-	cancel()
+	cancel(nil)
 	os.Exit(code)
 }
+
+// signalError is the cause main ends the command's context with when a
+// signal arrives. To errors.Is it is neither context.Canceled nor
+// context.DeadlineExceeded, which is how the server tells a signal from
+// any other end of its context (internal/server, logStopping). The cause
+// signal.NotifyContext gives is context.Canceled to errors.Is, so the
+// server would take it for a plain cancellation and log no warning.
+type signalError struct{ sig os.Signal }
+
+func (e signalError) Error() string { return e.sig.String() + " signal received" }
 
 // run executes one command and returns its exit code.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
