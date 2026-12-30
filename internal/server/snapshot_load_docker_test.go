@@ -5,7 +5,6 @@ package server_test
 import (
 	"bytes"
 	"encoding/base64"
-	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -122,20 +121,6 @@ func TestSnapshotLoadInvokesForAVisibleMappedMessage(t *testing.T) {
 		r.stopOnCleanup(t)
 		wantKept(t, r, client(t, r), "after a start with the archive")
 	})
-}
-
-// queueDepth is how many messages the queue name holds visible and in
-// flight, as "<visible> <in flight>".
-func queueDepth(t *testing.T, endpoint, name string) string {
-	t.Helper()
-	var got struct {
-		Attributes struct{ ApproximateNumberOfMessages, ApproximateNumberOfMessagesNotVisible string }
-	}
-	answer := mustSQS(t, endpoint, "GetQueueAttributes", `{"QueueUrl":"`+endpoint+`/000000000000/`+name+`","AttributeNames":["ApproximateNumberOfMessages","ApproximateNumberOfMessagesNotVisible"]}`)
-	if err := json.Unmarshal([]byte(answer), &got); err != nil {
-		t.Fatal(err)
-	}
-	return got.Attributes.ApproximateNumberOfMessages + " " + got.Attributes.ApproximateNumberOfMessagesNotVisible
 }
 
 // mapWorker creates the function worker, which runs busyRuntime, and the
