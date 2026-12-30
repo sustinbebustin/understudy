@@ -7,8 +7,8 @@
 //
 // The command tree lives in internal/cli; main hands it the process's
 // streams, environment and files, and cancels it on SIGINT and SIGTERM; a
-// second signal during the graceful shutdown kills the process, before
-// serve has removed its containers and saved its state.
+// second signal during the graceful shutdown ends the process at once,
+// before serve has removed its containers and saved its state.
 //
 // A release stamps the version at link time, without the v
 // (.goreleaser.yaml):
@@ -49,6 +49,8 @@ func resolveVersion(stamped string, info *debug.BuildInfo, ok bool) string {
 
 func main() {
 	ctx, cancel := context.WithCancelCause(context.Background())
+	// Asked before Notify, which ends the ignoring.
+	interruptIgnored := signal.Ignored(os.Interrupt)
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
 	// The first signal starts a graceful shutdown; a second one must end a
@@ -58,12 +60,31 @@ func main() {
 	// signal, by which serve knows to log what a second one skips.
 	go func() {
 		sig := <-sigs
+		if interruptIgnored {
+			exitOnInterrupt()
+		}
 		signal.Stop(sigs)
 		cancel(signalError{sig})
 	}()
 	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	cancel(nil)
 	os.Exit(code)
+}
+
+// exitOnInterrupt has the next SIGINT end the process, with the status a
+// shell reports for a death by SIGINT. It is for a process started with
+// SIGINT ignored, as a non-interactive shell starts a command with &:
+// there the default handling signal.Stop restores is to ignore it again,
+// which would swallow a second SIGINT, and os/signal cannot have it kill
+// the process. It is called before that Stop, so no SIGINT falls between
+// the two.
+func exitOnInterrupt() {
+	again := make(chan os.Signal, 1)
+	signal.Notify(again, os.Interrupt)
+	go func() {
+		<-again
+		os.Exit(128 + int(syscall.SIGINT))
+	}()
 }
 
 // signalError is the cause main ends the command's context with when a
