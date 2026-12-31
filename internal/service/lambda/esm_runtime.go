@@ -217,19 +217,37 @@ type poller struct {
 	stream *streamHeld
 	// stop ends the goroutine that waits on the queue.
 	stop context.CancelFunc
+	// wait waits on a key for as long as the poller runs (start), so a
+	// wait the poller abandons ends with it.
+	wait func(store.WaitKey) <-chan struct{}
 
 	// mu also orders every arm of the poller's timer, so a request and the
 	// end of a step never race to arm it.
 	mu    sync.Mutex
 	phase phase
-	// requested is set by each request for a step and cleared when a step
-	// starts. A step that ends with it set steps again at once, whether or
-	// not the request's timer fired while the step ran.
-	requested bool
+	// requested is what asked for a step since the last one started,
+	// wokenByTimer when nothing did. A step that ends with a request
+	// pending steps again at once, whether or not the request's timer fired
+	// while the step ran.
+	requested woken
 
 	// held is touched only by the step that runs.
 	held held
 }
+
+// woken is what a step runs for.
+type woken uint8
+
+const (
+	// wokenByTimer is the last step's own instant coming due.
+	wokenByTimer woken = iota
+	// wokenBySource is a wake of the poller's queue or stream.
+	wokenBySource
+	// wokenByMappings is a change to the mappings, or a reset or load that
+	// replaced them and cleared the timers (RearmPollers). It outranks
+	// wokenBySource: a step both asked for must follow the change.
+	wokenByMappings
+)
 
 // phase is where a poller is between its steps.
 type phase uint8
@@ -321,7 +339,7 @@ func (p *pollers) reconcile(ctx context.Context) {
 	}
 	p.mu.Unlock()
 	for _, pl := range all {
-		p.request(pl)
+		p.request(pl, wokenByMappings)
 	}
 }
 
@@ -383,17 +401,18 @@ func newQueuePoller(scope aws.Scope, uuid string, m Mapping) (*poller, bool) {
 // start returns, so no wake after the first step's receive is lost.
 func (p *pollers) start(ctx context.Context, pl *poller) *poller {
 	ctx, pl.stop = context.WithCancel(ctx)
+	pl.wait = func(k store.WaitKey) <-chan struct{} { return p.x.k.Waiters().Wait(ctx, k) }
 	key := esm.QueueWaitKey(pl.queue)
 	if pl.stream != nil {
 		key = shardlog.WaitKey(pl.stream.stream)
 	}
-	woke := p.x.k.Waiters().Wait(ctx, key)
+	woke := pl.wait(key)
 	p.x.wg.Go(func() {
 		for {
 			select {
 			case <-woke:
-				woke = p.x.k.Waiters().Wait(ctx, key)
-				p.request(pl)
+				woke = pl.wait(key)
+				p.request(pl, wokenBySource)
 			case <-ctx.Done():
 				return
 			}
@@ -402,12 +421,12 @@ func (p *pollers) start(ctx context.Context, pl *poller) *poller {
 	return pl
 }
 
-// request asks for a step of pl at once.
-func (p *pollers) request(pl *poller) {
+// request asks for a step of pl at once, for by.
+func (p *pollers) request(pl *poller, by woken) {
 	now := p.x.k.Clock().Now()
 	pl.mu.Lock()
 	defer pl.mu.Unlock()
-	pl.requested = true
+	pl.requested = max(pl.requested, by)
 	p.arm(pl, now)
 }
 
@@ -435,13 +454,14 @@ func (p *pollers) onPoll(c *kernel.Call, key clock.TimerKey, _ clock.Instant) {
 		pl.mu.Unlock()
 		return
 	}
-	pl.phase, pl.requested = phaseStepping, false
+	by := pl.requested
+	pl.phase, pl.requested = phaseStepping, wokenByTimer
 	pl.mu.Unlock()
 	p.x.k.Go(kernel.InvocationRunning, func(ctx context.Context) {
 		// A step that panics leaves the poller idle, waiting on its queue.
 		var next pollNext = pollIdle{}
 		defer func() { p.finish(pl, next) }()
-		next = p.step(ctx, c, pl)
+		next = p.step(ctx, c, pl, by)
 	})
 }
 
@@ -492,13 +512,13 @@ func (p *pollers) end(pl *poller, next pollNext) (retired bool) {
 	case pollAgain:
 		p.arm(pl, now)
 	case pollAt:
-		if pl.requested {
+		if pl.requested != wokenByTimer {
 			p.arm(pl, now)
 		} else {
 			p.arm(pl, n.at)
 		}
 	case pollIdle:
-		if pl.requested {
+		if pl.requested != wokenByTimer {
 			p.arm(pl, now)
 		}
 	}
@@ -526,10 +546,11 @@ func (p *pollers) retire(pl *poller) {
 	}
 }
 
-// step runs one poll cycle of pl on behalf of the timer's call c.
-func (p *pollers) step(ctx context.Context, c *kernel.Call, pl *poller) pollNext {
+// step runs one poll cycle of pl on behalf of the timer's call c. by is
+// what asked for a step since the last one started.
+func (p *pollers) step(ctx context.Context, c *kernel.Call, pl *poller, by woken) pollNext {
 	if pl.stream != nil {
-		return p.streamStep(ctx, c, pl)
+		return p.streamStep(ctx, c, pl, by)
 	}
 	h := &pl.held
 	if p.replaced(pl) {
@@ -680,9 +701,13 @@ func (p *pollers) filters(ctx context.Context, pl *poller, patterns []string) (e
 // backoff returns how long to wait after a failed step that holds
 // nothing: pollRetry after the first failure, doubled at each one in a
 // row up to maxPollRetry.
-func (h *held) backoff() time.Duration {
-	d := max(h.retry, pollRetry)
-	h.retry = min(2*d, maxPollRetry)
+func (h *held) backoff() time.Duration { return backoff(&h.retry) }
+
+// backoff returns the wait after a failure, pollRetry when *retry is zero,
+// and doubles *retry for the next failure in a row, up to maxPollRetry.
+func backoff(retry *time.Duration) time.Duration {
+	d := max(*retry, pollRetry)
+	*retry = min(2*d, maxPollRetry)
 	return d
 }
 

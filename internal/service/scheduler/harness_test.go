@@ -282,6 +282,16 @@ func (h *harness) sentTo(queue string) []*targetCall {
 	return out
 }
 
+// bodiesTo returns the message bodies sent to queue.
+func (h *harness) bodiesTo(queue string) []string {
+	sent := h.sentTo(queue)
+	out := make([]string, len(sent))
+	for i, c := range sent {
+		out[i] = c.sqs.MessageBody
+	}
+	return out
+}
+
 // callsOf returns the calls of one target operation.
 func (h *harness) callsOf(op string) []*targetCall {
 	var out []*targetCall

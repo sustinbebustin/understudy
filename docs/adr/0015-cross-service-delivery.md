@@ -108,6 +108,16 @@ AWS writes an `Action` history item for each SNS action an alarm runs, once the 
 - Lambda actions report nothing: no recording shows their item.
 - Rejected: an internal CloudWatch operation through `kernel.Invoke`, the pattern of `PutServiceEventInternal`, which needs a codegen overlay for an operation no client may call; a callback keyed by an opaque token in the request, which hides the item's inputs from the snapshot schema; and writing the item before the entry is removed, which a snapshot cut between the two would replay as a second delivery and a second item.
 
+## Amendment 2026-12-24: events-to-states, and the principal of an EventBridge role target
+
+An EventBridge rule's state machine target (`stepfunctions-api.md 10.1`) delivers under the new mechanism `EventsToStates` (wire name `events-to-states`, `Via` `ref.EventsTarget`, `Target` the registry service ID `sfn`) to the `StateMachine` target that `SchedulerToStates` introduced, under the `EventBridgeTarget` policy. This replaces the 2026-10-31 amendment's "The outbox requires both for the Scheduler mechanisms and refuses either elsewhere".
+
+- `Request.As` is required for the Scheduler mechanisms, optional for `EventsToEvents` and `EventsToStates`, which deliver as a session of the target's `RoleArn` (`iam-enforcement-surfaces.md 8.4`), and refused elsewhere. It is nil for a `RoleArn` that names no IAM role, and the delivery then runs as `events.amazonaws.com`. `Invocation` stays the Scheduler mechanisms' alone.
+- Before the target call the attempt asks whether `events.amazonaws.com` may assume the role. A denial dead-letters the event with `ERROR_CODE` `FAILED_TO_ASSUME_ROLE`.
+- The dead letter of both mechanisms is sent as `events.amazonaws.com`, not as the role, with the rule's account as `aws:SourceAccount`, whatever `Request.SourceAccount` says of the delivery. AWS documents only `aws:SourceArn` for it, so the account is inferred from EventBridge's recorded deliveries to queues (8.1).
+- The producer draws the execution's name, `<event id>_<uuid>`, with the delivery, so a retry names the same execution. `ExecutionAlreadyExists` is a client-side error like any other: a retry after the first attempt's execution ended dead-letters the event, as `SchedulerToStates` does. Rejected: counting that answer as delivered, since no recording shows that EventBridge or Scheduler does.
+- `EventsToStates` is a new value in the outbox state's existing `mechanism` field, so the state version does not change.
+
 ## Amendment 2026-12-29: alarm evaluations sample SQS queue counts
 
 An alarm on a queue's depth read only missing data, because nothing but `PutMetricData` added points to a series. CloudWatch now publishes the three count metrics of `AWS/SQS` as samples of the queue an alarm names (`cloudwatch-alarms.md 3.9, 12.7`).

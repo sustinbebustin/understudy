@@ -270,7 +270,7 @@ func TestOutboxSnapshotRefusesAnEarlierVersion(t *testing.T) {
 			for i := range sections {
 				sections[i].Version = earlier
 			}
-			err = o.Import(sections)
+			err = load(k, o, sections)
 			vm, ok := errors.AsType[*store.VersionMismatchError](err)
 			if !ok {
 				k.Fatalf("Import(a version %d section) = %v, want a *store.VersionMismatchError", earlier, err)

@@ -1,13 +1,12 @@
 package kinesis_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sustinbebustin/understudy/internal/api/kinesisapi"
 	"github.com/sustinbebustin/understudy/internal/aws"
-	"github.com/sustinbebustin/understudy/internal/blob"
-	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
 	"github.com/sustinbebustin/understudy/internal/service/kinesis"
 	"github.com/sustinbebustin/understudy/internal/shardlog"
 )
@@ -71,14 +70,7 @@ func TestDeleteStreamDropsItsRecords(t *testing.T) {
 // (ADR 0005: no I/O under a lock); the pins are released once the data is
 // read, so a stream read and then deleted leaves nothing in the blob store.
 func TestGetRecordsReleasesItsPins(t *testing.T) {
-	kerneltest.Run(t, func(k *kerneltest.K) {
-		blobs, err := blob.NewMemory(k.TempDir(), 0)
-		if err != nil {
-			k.Fatal(err)
-		}
-		d := k.Deps(kinesisapi.Service())
-		d.Blob = blobs
-		h := &harness{K: k, svc: kinesis.New(d, kinesis.Options{})}
+	run(t, kinesis.Options{}, func(h *harness) {
 		h.create("s", 1)
 		h.put("s", "k", "a")
 		h.put("s", "k", "b")
@@ -91,10 +83,10 @@ func TestGetRecordsReleasesItsPins(t *testing.T) {
 			h.Fatalf("GetRecords = %+v, want a then b", out.Records)
 		}
 		call(h, kinesisapi.OpDeleteStream, &kinesisapi.DeleteStreamInput{StreamName: new("s")})
-		if refs := blobs.Refs(); len(refs) != 0 {
+		if refs := h.blobs.Refs(); len(refs) != 0 {
 			h.Errorf("after GetRecords and DeleteStream the blob store holds %v, want nothing", refs)
 		}
-	}, kerneltest.Services(kinesisapi.Service()))
+	})
 }
 
 // A put wakes whoever waits on the stream's shardlog.WaitKey, the key the
@@ -120,6 +112,56 @@ func TestPutWakesTheStreamsWaitKey(t *testing.T) {
 		case <-woken:
 		default:
 			h.Error("PutRecords to s did not wake its readers")
+		}
+	})
+}
+
+// A put also wakes the shardlog.ShardWaitKey of each shard it wrote to
+// and of no other: a reader woken on the stream's key learns from them
+// which shards to read (ARCHITECTURE.md 14.8), so an untouched shard's
+// key must stay unwoken and a written shard's must not.
+func TestPutWakesTheKeysOfTheShardsItWroteTo(t *testing.T) {
+	run(t, kinesis.Options{}, func(h *harness) {
+		h.create("s", 3)
+		arn, err := aws.ParseARN(arnOf("s"))
+		if err != nil {
+			h.Fatal(err)
+		}
+		// wait waits on each shard's key afresh and reports which were
+		// woken since.
+		wait := func() func() []string {
+			shards := make([]<-chan struct{}, 3)
+			for i := range shards {
+				shards[i] = h.Kernel.Waiters().Wait(h.Context(), shardlog.ShardWaitKey(arn, shardID(i)))
+			}
+			return func() []string {
+				var woken []string
+				for i, ch := range shards {
+					select {
+					case <-ch:
+						woken = append(woken, shardID(i))
+					default:
+					}
+				}
+				return woken
+			}
+		}
+		// The ends of the hash key space are the first and the last shard's
+		// (kinesis.md 3.3).
+		const low, high = "0", "340282366920938463463374607431768211455"
+		woken := wait()
+		call(h, kinesisapi.OpPutRecord, &kinesisapi.PutRecordInput{StreamName: new("s"), PartitionKey: new("k"), ExplicitHashKey: new(high), Data: []byte("x")})
+		if got, want := woken(), []string{shardID(2)}; !slices.Equal(got, want) {
+			h.Errorf("PutRecord to the last shard woke the keys of %v, want %v", got, want)
+		}
+		woken = wait()
+		call(h, kinesisapi.OpPutRecords, &kinesisapi.PutRecordsInput{StreamName: new("s"), Records: []kinesisapi.PutRecordsRequestEntry{
+			{PartitionKey: new("k"), ExplicitHashKey: new(high), Data: []byte("a")},
+			{PartitionKey: new("k"), ExplicitHashKey: new(low), Data: []byte("b")},
+			{PartitionKey: new("k"), ExplicitHashKey: new(high), Data: []byte("c")},
+		}})
+		if got, want := woken(), []string{shardID(0), shardID(2)}; !slices.Equal(got, want) {
+			h.Errorf("PutRecords to the first and last shards woke the keys of %v, want %v", got, want)
 		}
 	})
 }

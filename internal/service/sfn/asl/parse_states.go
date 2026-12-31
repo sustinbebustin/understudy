@@ -170,7 +170,7 @@ func (p *parser) flowField(f *draft, e document.Entry, at string) {
 	case "Branches":
 		f.branches = p.branches(e.Value, at)
 	case "ItemProcessor", "Iterator":
-		f.processor = p.processor(e.Value, e.Key, at)
+		f.processor = p.processor(e.Value, at)
 	case "ItemsPath":
 		if path, ok := p.refPath(e.Value, e.Key, at, refOptions{}); ok {
 			f.itemsPath = path
@@ -198,10 +198,11 @@ func (p *parser) setMessage(f *draft, field string, m message) {
 // scope.
 func (p *parser) transition(v document.Value, field, at string, names map[string]bool) string {
 	s, ok := p.str(v, field, at)
-	if ok && !names[s] {
-		p.fail(codeMissingTarget, "Missing '"+field+"' target: "+s, at)
+	name := stateName(s)
+	if ok && !names[name] {
+		p.fail(codeMissingTarget, "Missing '"+field+"' target: "+name, at)
 	}
-	return s
+	return name
 }
 
 // exclusive reports a state that has more than one of fields, in AWS's
@@ -302,8 +303,9 @@ func (p *parser) buildTask(f *draft, io paths, resultPath target) state {
 // (understudy's choice and wording, modelled on the recorded Credentials
 // RoleArn text of stepfunctions-asl.md 3.3; ASL-01), and a literal
 // InvocationType other than RequestResponse or Event is refused, since
-// AWS's answer to DryRun is unrecorded; a path-valued one is checked at run
-// time (SFN-13).
+// AWS's answer to DryRun is unrecorded. A literal is a value of any JSON
+// type with no ".$" field in it; one given by a path, or holding a ".$"
+// field, is checked at run time (SFN-13).
 func (p *parser) invokeParameters(f *draft) {
 	at := f.loc + "/Parameters"
 	if !f.has("Parameters") {
@@ -390,24 +392,22 @@ func (p *parser) branches(v document.Value, at string) []string {
 	return out
 }
 
-// processor reads a Map's ItemProcessor or Iterator.
-func (p *parser) processor(v document.Value, field, at string) string {
-	var extra []string
-	if field == "ItemProcessor" {
-		extra = []string{"ProcessorConfig"}
-	}
-	obj, ok := v.(document.Map)
-	if ok && field == "ItemProcessor" {
+// processor reads a Map's ItemProcessor or the deprecated Iterator; either
+// may carry ProcessorConfig (stepfunctions-asl.md 9.2).
+func (p *parser) processor(v document.Value, at string) string {
+	if obj, ok := v.(document.Map); ok {
 		if cfg, has := member(obj, "ProcessorConfig"); has {
 			p.processorConfig(cfg, at+"/ProcessorConfig")
 		}
 	}
-	start, _ := p.subScope(v, at, extra)
+	start, _ := p.subScope(v, at, []string{"ProcessorConfig"})
 	return start
 }
 
-// processorConfig accepts Mode INLINE only; DISTRIBUTED and ExecutionType
-// are Distributed Map (stepfunctions-asl.md 9.3).
+// processorConfig accepts Mode INLINE, the default when Mode is absent
+// (documented for ItemProcessor, inferred for Iterator; ASL-23).
+// DISTRIBUTED and ExecutionType are Distributed Map (stepfunctions-asl.md
+// 9.3).
 func (p *parser) processorConfig(v document.Value, at string) {
 	obj, ok := v.(document.Map)
 	if !ok {

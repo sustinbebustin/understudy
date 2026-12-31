@@ -30,6 +30,7 @@ func TestSwitchesRegisterEveryEvaluationChoice(t *testing.T) {
 		"iam.principal-tag.case-duplicates",
 		"iam.policy.principal-existence",
 		"kms.key-policy.role-boundary",
+		"kms.key-policy.wildcard-boundary",
 		"s3.root.bucket-policy-lockout",
 		"iam.denial.grammar",
 		"iam.enforce.order",

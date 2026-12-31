@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/sustinbebustin/understudy/internal/edge"
+	"github.com/sustinbebustin/understudy/internal/kernel"
 )
 
 // listeners are the HTTP servers of one Serve: the main listener, the TLS
@@ -78,18 +79,18 @@ func listen(ctx context.Context, addr netip.AddrPort) (net.Listener, error) {
 	return (&net.ListenConfig{}).Listen(ctx, network, addr.String())
 }
 
-// advertised is the URL a client on this host reaches ln at: the wildcard
-// address is advertised as loopback, which it includes.
-func advertised(scheme string, ln net.Listener) string {
+// advertised is the endpoint a client on this host reaches ln at: the
+// wildcard address is advertised as loopback, which it includes.
+func advertised(scheme string, ln net.Listener) kernel.Endpoint {
 	addr, err := netip.ParseAddrPort(ln.Addr().String())
 	if err != nil || !addr.Addr().IsUnspecified() {
-		return scheme + "://" + ln.Addr().String()
+		return kernel.Endpoint{Scheme: scheme, Host: ln.Addr().String()}
 	}
 	loopback := netip.IPv6Loopback()
 	if addr.Addr().Is4() {
 		loopback = netip.AddrFrom4([4]byte{127, 0, 0, 1})
 	}
-	return scheme + "://" + netip.AddrPortFrom(loopback, addr.Port()).String()
+	return kernel.Endpoint{Scheme: scheme, Host: netip.AddrPortFrom(loopback, addr.Port()).String()}
 }
 
 // advertisedTLS is the TLS listener's URL as clients should dial it, empty
@@ -98,7 +99,7 @@ func advertisedTLS(secure net.Listener) string {
 	if secure == nil {
 		return ""
 	}
-	return advertised("https", secure)
+	return advertised("https", secure).String()
 }
 
 // drain closes every listener and waits up to shutdownGrace for requests

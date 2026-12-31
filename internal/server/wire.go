@@ -181,6 +181,7 @@ func wire(cfg Config, log *slog.Logger) (w *wiring, err error) {
 	box := outbox.New()
 	link := &deferredLinker{}
 	authorizer := enforce.New(enforce.Options{Mode: enforceMode(cfg.IAMEnforce)})
+	w.own = &ownAddrs{interfaces: net.InterfaceAddrs}
 	k, err := kernel.New(kernel.Options{
 		Registry:   reg,
 		Clock:      clk,
@@ -193,6 +194,7 @@ func wire(cfg Config, log *slog.Logger) (w *wiring, err error) {
 		Deliver:    box,
 		Linker:     link,
 		Authorizer: kernelAuthorizer(authorizer),
+		Endpoint:   w.own.MainEndpoint,
 		Log:        log,
 	})
 	if err != nil {
@@ -207,7 +209,7 @@ func wire(cfg Config, log *slog.Logger) (w *wiring, err error) {
 	if err := w.containers(cfg, instance, clk, log); err != nil {
 		return w, err
 	}
-	w.own = &ownAddrs{runtime: w.host.runtimeAddrs, interfaces: net.InterfaceAddrs}
+	w.own.runtime = w.host.runtimeAddrs
 	deps := func(desc *registry.Service) kernel.ServiceDeps {
 		return kernel.ServiceDeps{Kernel: k, Binder: k.Binder(desc), Clock: clk, IDs: src, Blob: w.blobs, Identity: idStore, Docker: w.host.client, Log: log}
 	}

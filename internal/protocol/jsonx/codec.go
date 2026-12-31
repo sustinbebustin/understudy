@@ -41,9 +41,16 @@ type Verbatim interface {
 // text encoding/json/v2 wrote. A Verbatim value keeps its members in the
 // order its MarshalJSON wrote them, wherever it appears, a union variant
 // included.
+//
+// Text that is not UTF-8 never fails it: requests carry such text into state
+// (Decoder.ReadString keeps the bytes), and one string would keep every
+// service's state from being saved. Each invalid byte is written as U+FFFD,
+// the character JSON and XML responses show in its place, so such text reads
+// back changed. When that makes two names of one map equal, the entry
+// written last is kept.
 func (c Codec) Marshal(v any) ([]byte, error) {
 	st := &callState{}
-	data, err := json.Marshal(v, c.options(st))
+	data, err := json.Marshal(v, c.options(st), jsontext.AllowInvalidUTF8(true), jsontext.AllowDuplicateNames(true))
 	if err != nil {
 		return nil, err
 	}
@@ -53,6 +60,7 @@ func (c Codec) Marshal(v any) ([]byte, error) {
 		return nil, err
 	}
 	enc := NewEncoder(SortedKeys)
+	enc.replaceSurrogates = true
 	if len(st.verbatim) == 0 {
 		enc.Value(tree)
 		return enc.Bytes()

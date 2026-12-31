@@ -230,3 +230,12 @@ func (e *ExpiredError) Error() string {
 // WaitKey is what an append to stream wakes, for the services that write
 // the log and the poller that reads it.
 func WaitKey(stream aws.ARN) store.WaitKey { return store.WaitKey("shardlog:" + stream.String()) }
+
+// ShardWaitKey is what an append to shard of stream may wake as well, to
+// tell a reader of several shards which of them to read. A writer that
+// wakes it does so in the same write as WaitKey and before it, so a
+// reader woken on WaitKey finds the shard's key woken already. A writer
+// need not: a reader woken on WaitKey alone reads every shard.
+func ShardWaitKey(stream aws.ARN, shard string) store.WaitKey {
+	return WaitKey(stream) + store.WaitKey(" shard "+shard)
+}

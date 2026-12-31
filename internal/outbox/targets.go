@@ -26,8 +26,9 @@ import (
 )
 
 // send makes the attempt's target call and returns its outcome; false when
-// the kernel stopped first. Every target but an HTTP endpoint is called
-// through the kernel.
+// the kernel stopped first, or a reset or load overtook the attempt between
+// two of its calls or before its dead letter (overtaken). Every target but
+// an HTTP endpoint is called through the kernel.
 func (a *attempt) send(ctx context.Context, t delivery.Target) (journal.DeliveryOutcome, bool) {
 	switch t := t.(type) {
 	case delivery.SQSQueue:
@@ -46,9 +47,14 @@ func (a *attempt) send(ctx context.Context, t delivery.Target) (journal.Delivery
 		if a.entry.Request.Mechanism == delivery.LambdaToS3 {
 			// Lambda's execution role needs s3:ListBucket beside s3:PutObject
 			// (lambda-destinations-layers.md 2.5): the bucket is checked
-			// first, and a failed check puts nothing.
+			// first, and a failed check puts nothing. Nor does an attempt a
+			// reset or load overtook during the check: the PutObject would
+			// be a second call, in a bucket created after the reset.
 			if err := headBucket(ctx, a.e.k, a.c, a.as(a.scope), t.Bucket); err != nil {
 				return a.end(ctx, err)
+			}
+			if a.overtaken(ctx) {
+				return nil, false
 			}
 		}
 		return a.end(ctx, putObject(ctx, a.e.k, a.c, a.as(a.scope), t))

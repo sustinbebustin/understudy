@@ -67,8 +67,7 @@ func (s *Service) onEvaluation(c *kernel.Call, key clock.TimerKey, due clock.Ins
 	if done == nil {
 		return
 	}
-	s.finishTransition(context.Background(), c, ref, done, due)
-	s.events.FlushLater()
+	s.events.FlushLater(s.finishTransition(context.Background(), c, ref, done, due))
 }
 
 // evaluate evaluates alarm a of configuration cfg at due over st's series,

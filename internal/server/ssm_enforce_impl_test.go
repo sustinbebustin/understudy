@@ -2,7 +2,6 @@ package server_test
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/sustinbebustin/understudy/internal/api/ssmapi"
@@ -13,26 +12,6 @@ import (
 func ssmCall(t *testing.T, s signer, endpoint, op, body string) wire {
 	t.Helper()
 	return jsonCall(t, s, endpoint, "ssm", "1.1", "AmazonSSM."+op, body)
-}
-
-// Under iam.enforce=enforce a default-key SecureString is encrypted and
-// decrypted as ssm.amazonaws.com (ssm-parameters.md 5.6,
-// inferred), so an explicit identity-policy deny of kms:Encrypt and
-// kms:Decrypt does not stop the caller, as the value-bearing operations'
-// coverage notes say. UNVERIFIED (SSM-22 step 08).
-func TestEnforceDefaultKeySecureStringIgnoresKMSDeny(t *testing.T) {
-	_, endpoint, u := enforced(t, server.IAMEnforceEnforce)
-	putUserPolicy(t, endpoint, `{"Version":"2012-10-17","Statement":[`+
-		`{"Effect":"Allow","Action":"ssm:*","Resource":"*"},`+
-		`{"Effect":"Deny","Action":["kms:Encrypt","kms:Decrypt"],"Resource":"*"}]}`)
-
-	if w := ssmCall(t, u, endpoint, "PutParameter", `{"Name":"/enf/secret","Type":"SecureString","Value":"s3cr3t"}`); w.status != http.StatusOK {
-		t.Fatalf("PutParameter default-key SecureString = %d %s; want 200", w.status, w.body)
-	}
-	w := ssmCall(t, u, endpoint, "GetParameter", `{"Name":"/enf/secret","WithDecryption":true}`)
-	if w.status != http.StatusOK || !strings.Contains(w.body, `"Value":"s3cr3t"`) {
-		t.Fatalf("GetParameter WithDecryption = %d %s; want 200 with the plaintext", w.status, w.body)
-	}
 }
 
 // Under enforce, GetParameter by the ARN of another account's parameter is

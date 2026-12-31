@@ -260,12 +260,14 @@ Steps 5 and 6 make a cross-account caller need its own IAM policy even when the 
 - The default key policy for keys created through the API is exactly one statement, Sid `Enable IAM User Permissions`, principal `arn:aws:iam::<acct>:root`, `kms:*` on `*` (K-DEF `#key-policy-default-allow-root-enable-iam`; iam-sts-kms.md 5.3).
 - "When the principal in a key policy statement is the account principal, the policy statement doesn't give any IAM principal permission to use the KMS key. Instead, it allows the account to use IAM policies to delegate the permissions specified in the policy statement" (K-DEF). "A principal in arn:aws:iam::111122223333:root format does not represent the AWS account root user ... However, the account principal represents the account and its administrators, including the account root user" (K-OVR `#key-policy-elements`). Without the statement, "IAM policies that allow access to the key are ineffective, although IAM policies that deny access to the key are still effective" (K-DEF).
 - A key policy naming a role ARN is a resource-policy grant to a role ARN; a permissions boundary limits it, as 2.3 says for resource policies in general, although the KMS flow chart shows no boundary step: `kms:DescribeKey` granted by the key policy was refused `because no permissions boundary allows the kms:DescribeKey action` (IAM-EVAL-27, recorded 2026-11-03).
+- A statement naming `"*"` allows a principal of the key's own account directly, as step 3 of 4.2 and the `"*"` row of 2.3 say, with no IAM policy: "An asterisk gives every identity in every AWS account permission to use the KMS key, unless another policy statement explicitly denies it" (K-OVR `#key-policy-elements`, read 2026-12-24). A recording agrees, through an AWS managed key, whose policy grants the account's principals through such a statement, conditioned on `kms:CallerAccount` and `kms:ViaService` (published for `aws/secretsmanager`, iam-sts-kms.md 5.4; that `aws/ssm` has the same one is inferred, its policy was not recorded): a role session allowed only `ssm:PutParameter` and `ssm:GetParameter` wrote and read a SecureString under `alias/aws/ssm` (`testdata/parity/ssm/SSM-22/08a-default-key-put.json`, `08b-default-key-get.json`, 2026-11-03). With a condition unmet the statement grants nothing, and an administrator's direct `kms:Decrypt` on that key was refused `because no resource-based policy allows the kms:Decrypt action` (`testdata/parity/kms/SSM-22/03-kms-decrypt.json`).
+- UNVERIFIED (IAM-EVAL-37): whether a permissions boundary or a session policy limits that grant. SSM-22's role had neither. A queue policy's `"*"` is not limited by a boundary (IAM-EVAL-19), a key policy's role ARN is (IAM-EVAL-27); understudy follows the principal form, so it is not limited (switch `kms.key-policy.wildcard-boundary`, inferred).
 
 ### 4.4 Cross-account key use
 
 - "Cross-account access requires permission in the key policy of the KMS key and in an IAM policy in the external user's account ... Neither the key policy nor the IAM policy alone is sufficient" (K-XACCT).
 - "Cross-account permission is effective only for the following operations: Cryptographic operations, CreateGrant, DescribeKey, GetKeyRotationStatus, GetPublicKey, ListGrants, RetireGrant, RevokeGrant. If you give a user in a different account permission for other operations, those permissions have no effect" (K-XACCT). understudy's switch `kms.cross-account.management-error` (value `NotFoundException`, inferred) already models the refusal; AWS's error is UNVERIFIED (IAM-EVAL-30; not recorded on 2026-11-03, which had no second account).
-- A key policy `"Principal": {"AWS": "*"}` statement lets any account's principal use the key "whenever they have corresponding permissions in their own account" (K-OVR `#key-policy-elements`).
+- A key policy `"Principal": {"AWS": "*"}` statement lets another account's principals use the key "whenever they have corresponding permissions in their own account" (K-OVR `#key-policy-elements`). That condition is on "Users in other AWS accounts"; a principal of the key's own account needs nothing more (4.3). (Amended 2026-12-24: this item read as if it covered the key's own account too, against 2.3 and 4.2, and understudy delegated such a statement to IAM policies there.)
 
 ### 4.5 Key policy document rules
 
@@ -720,6 +722,10 @@ K.star      [{"Effect":"Allow","Principal":{"AWS":"*"},"Action":"kms:Decrypt","R
 | I12 | same without the IAM policy | K.star | ImplicitDeny | rule (K-OVR, K-XACCT) |
 | I13 | session of `role/EncryptionApp`, `kms:CreateGrant`, `kms:GrantIsForAWSResource`=true | K.noAcct | Allow | derived (grants are unbound in understudy; condition-level) |
 | I14 | same with `kms:GrantIsForAWSResource`=false | K.noAcct | ImplicitDeny | derived |
+| I15 | user Alice (111122223333), `kms:Decrypt` | K.star, no IAM policy | Allow | rule (K-OVR, S-PRINCIPAL, 4.3) |
+| I16 | session of `role/EncryptionApp`, `kms:Decrypt` | K.star, no IAM policy | Allow | rule (4.3; SSM-22's outcome under `alias/aws/ssm` agrees) |
+| I17 | Alice, `kms:Decrypt` | K.star, IAM Deny `kms:Decrypt` | ExplicitDeny | rule (K-OVR "unless another policy statement explicitly denies it") |
+| I18 | Alice, `kms:Encrypt` | K.star, IAM Allow `kms:Encrypt` on the key | ImplicitDeny | rule (K-POL: no key policy statement allows the action) |
 
 ### 9.10 Condition operators (J)
 
@@ -1161,6 +1167,7 @@ Binding `SimulateCustomPolicy` also gives the conformance suite a parity harness
 | `iam.policy.principal-existence` | `unchecked`, `checked` | `unchecked` | inferred | 3.4; AWS checks (IAM-EVAL-24, recorded 2026-11-03). Amended 2026-11-11: registered at `unchecked` as a disclosed deviation on IAM `CreateRole` and `UpdateAssumeRolePolicy`, so that setups naming roles never created in understudy keep working; `checked` is not implemented |
 | `<service>.resource-policy.account-id-principal` | `verbatim`, `root-arn` | `root-arn` | aws-recorded | 5.4; IAM-EVAL-25 (SQS, SNS, S3) and IAM-EVAL-27 step 06 (KMS), recorded 2026-11-03. Amended 2026-11-11: registered per service as `sqs.`, `sns.`, `s3.` and `kms.resource-policy.account-id-principal`, since a switch governs the operations of the service that declares it; planned as `iam.resource-policy.account-id-principal` |
 | `kms.key-policy.role-boundary` | `limited`, `not-limited` | `limited` | aws-recorded | 4.3; IAM-EVAL-27, recorded 2026-11-03 |
+| `kms.key-policy.wildcard-boundary` | `not-limited`, `limited` | `not-limited` | inferred | 4.3; IAM-EVAL-37, not recorded |
 | `kms.key-policy.lockout-check` | `with-enforcement`, `always`, `never` | `with-enforcement` | aws-doc | 4.5 |
 | `kms.cross-account.management-error` (exists) | `NotFoundException` | `NotFoundException` | inferred | 4.4; IAM-EVAL-30 |
 
@@ -1879,3 +1886,23 @@ Expected, as policydoc answers each today: 01 to 10 created; 11 to 13 refused wi
 for f in "$REC"/IAM-EVAL-36/*.out; do s=$(basename "$f" .out)
   grep -qx 'exit=0' "$f" && aws iam delete-policy --policy-arn "arn:aws:iam::$A:policy/$P-eval-s3rg-$s"; done
 ```
+
+### 13.38 IAM-EVAL-37: a key policy naming "*", a boundary and a session policy
+
+Settles 4.3, switch `kms.key-policy.wildcard-boundary`. Uses the key and the two roles of IAM-EVAL-27, so it runs before that item's teardown, and the 120 s wait IAM-EVAL-34 needs after a key policy change.
+
+```sh
+aws kms put-key-policy --key-id $K --policy-name default --policy '{"Version":"2012-10-17","Statement":[{"Sid":"Enable IAM User Permissions","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::'"$A"':root"},"Action":"kms:*","Resource":"*"},{"Sid":"star","Effect":"Allow","Principal":{"AWS":"*"},"Action":"kms:DescribeKey","Resource":"*","Condition":{"StringEquals":{"kms:CallerAccount":"'"$A"'"}}}]}'
+sleep 120
+asrole $P-eval-kms2 ks IAM-EVAL-37/01-no-boundary   aws kms describe-key --key-id $KA
+asrole $P-eval-kms  ks IAM-EVAL-37/02-with-boundary aws kms describe-key --key-id $KA
+# 03: a session of the role without a boundary, under a session policy that allows another action only.
+( c=$(aws sts assume-role --role-arn arn:aws:iam::$A:role/$P-eval-kms2 --role-session-name ks3 \
+      --policy '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:ListAllMyBuckets","Resource":"*"}]}' \
+      --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text) || exit
+  unset AWS_PROFILE; read -r AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN <<<"$c"
+  export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+  rec IAM-EVAL-37/03-session-policy aws kms describe-key --key-id $KA )
+```
+
+`01` allowed is the control: neither role has an identity policy. `02` and `03` allowed: `not-limited`. Both denied: `limited`. One of each needs a switch value per policy type. Cost USD 0 beyond IAM-EVAL-27, 4 minutes. Teardown: none beyond IAM-EVAL-27's.

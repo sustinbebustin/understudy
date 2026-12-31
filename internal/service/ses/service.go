@@ -106,12 +106,9 @@ func (s *Service) Import(ss []store.Section) error {
 	if err := s.cells.Import(store.ScopeKeys(), stateVersion, ss); err != nil {
 		return err
 	}
-	for _, scope := range s.Scopes() {
-		if cell, ok := s.cells.Lookup(scope); ok {
-			loaded := store.Read(cell, func(st *state) uint64 { return st.maxSeq() })
-			for cur := s.seq.Load(); loaded > cur && !s.seq.CompareAndSwap(cur, loaded); cur = s.seq.Load() {
-			}
-		}
+	var loaded uint64
+	s.cells.Each(func(_ aws.Scope, st *state) { loaded = max(loaded, st.maxSeq()) })
+	for cur := s.seq.Load(); loaded > cur && !s.seq.CompareAndSwap(cur, loaded); cur = s.seq.Load() {
 	}
 	return nil
 }

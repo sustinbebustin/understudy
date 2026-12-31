@@ -284,30 +284,40 @@ func (p *parser) scope(obj document.Map, prefix string) string {
 		p.schema("The field 'States' must be an object", prefix+"/States")
 	}
 	names := map[string]bool{}
-	for _, e := range states {
-		names[e.Key] = true
+	states = slices.Clone(states)
+	for i := range states {
+		states[i].Key = stateName(states[i].Key)
+		names[states[i].Key] = true
 	}
-	start, ok := startValue.(document.String)
+	startText, ok := startValue.(document.String)
+	start := stateName(string(startText))
 	switch {
 	case !ok:
 		p.schema("The field 'StartAt' must be a string", prefix+"/StartAt")
-	case statesOK && !names[string(start)]:
-		p.fail(codeMissingTarget, "Missing 'StartAt' target: "+string(start), prefix+"/StartAt")
+	case statesOK && !names[start]:
+		p.fail(codeMissingTarget, "Missing 'StartAt' target: "+start, prefix+"/StartAt")
 	}
 	terminal := false
 	for _, e := range states {
 		terminal = p.namedState(e, prefix, names) || terminal
 	}
-	if ok && names[string(start)] {
-		p.unreachable(states, string(start), prefix)
+	if ok && names[start] {
+		p.unreachable(states, start, prefix)
 	}
 	if len(states) > 0 && !terminal {
 		// Recorded without a location, beside the scope's other problems
 		// (ASL-01, 2026-11-03).
 		p.fail(codeMissingEndState, "Workflow has no terminal state", "")
 	}
-	return string(start)
+	return start
 }
+
+// stateName is the state name s spells, with U+FFFD for each byte that is
+// not UTF-8, a lone surrogate's three included (jsonx.Decoder.ReadString).
+// jsonx.Codec.Marshal saves the name a running execution is in the same way,
+// so the name still finds its state after a snapshot load. Names that this
+// makes equal are duplicates. What AWS does with such a name is unrecorded.
+func stateName(s string) string { return string([]rune(s)) }
 
 // unreachable reports each state of the scope no transition from start
 // reaches, as AWS does (ASL-01, recorded 2026-11-03).
@@ -353,7 +363,7 @@ func targets(v document.Value) []string {
 	add := func(m document.Map, field string) {
 		if s, ok := member(m, field); ok {
 			if name, isString := s.(document.String); isString {
-				out = append(out, string(name))
+				out = append(out, stateName(string(name)))
 			}
 		}
 	}

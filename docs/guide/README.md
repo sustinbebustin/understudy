@@ -6,7 +6,7 @@ Task-oriented pages. Each command shown was run against a build of this reposito
 |---|---|
 | [Getting started](getting-started.md) | Install, start, connect a client, accounts and regions, check the machine |
 | [Configuration](configuration.md) | Flags, variables and `understudy.json`; common setups |
-| [SDKs and the AWS CLI](sdks.md) | Go v2, boto3, JS v3 and the CLI, S3 addressing, TLS, Go tests with `understudytest` |
+| [SDKs and the AWS CLI](sdks.md) | Go v2, boto3, JS v3 and the CLI, S3 addressing, TLS, Go tests with `understudytest`, S3 Object Lock and S3 events on EventBridge |
 | [Terraform](terraform.md) | The provider block, a plan that stays empty, what is slow and why |
 | [Lambda](lambda.md) | Runtimes, zip and image functions, hot reload, networking, logs, event sources, function URLs |
 | [ECR](ecr-repositories.md) | Repositories, policies and settings with no registry behind them, image functions from `repository_url`, what answers 501 |

@@ -29,8 +29,9 @@ func (s *Service) bindLinks(b snsapi.Binder) {
 	b.ConfirmSubscriptionLink(s.confirmLink, registry.Full{})
 }
 
-// links builds the URLs a notification carries, on the host the
-// publishing client addressed.
+// links builds the URLs a notification carries, on the endpoint of the call
+// that publishes it: the host the client addressed, or understudy's own for
+// a publish another service makes (kernel.Call.Endpoint).
 type links struct {
 	base string
 }
@@ -40,13 +41,12 @@ func linksOf(e kernel.Endpoint) links { return links{base: e.String() + linkPref
 // httpLinks builds the links of an http or https delivery: on the TLS
 // listener as https://localhost:<port> while one serves, so the
 // validators' https and .pem checks can pass (sns-http-delivery.md 5.6,
-// 8.3.3), else on the host the calling client addressed, as every other
-// delivery's. Never on an AWS host (8.8): an exposed listener answers any
-// Host from a client that is not a browser, and a configured S3 base
-// domain can be an AWS one, so a client that addressed understudy by an
-// AWS name gets the links on localhost at the port it used. A receiver on
-// another host then cannot follow them; it confirms with the Token
-// instead.
+// 8.3.3), else on the call's endpoint, as every other delivery's. Never on
+// an AWS host (8.8): an exposed listener answers any Host from a client
+// that is not a browser, and a configured S3 base domain can be an AWS one,
+// so a client that addressed understudy by an AWS name gets the links on
+// localhost at the port it used. A receiver on another host then cannot
+// follow them; it confirms with the Token instead.
 func (s *Service) httpLinks(e kernel.Endpoint) links {
 	if s.tlsPort != nil {
 		if port, ok := s.tlsPort(); ok {

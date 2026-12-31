@@ -13,16 +13,16 @@ import (
 // with the encryption context as additional authenticated data.
 func (s *Service) bindCrypto(b kmsapi.Binder) {
 	noRecipient := "Recipient (Nitro Enclaves attestation) answers UnsupportedOperationException"
-	b.Encrypt(s.encrypt, registry.Partial{Note: resolvedFirst + "; " + mintedOnAnyResource})
+	b.Encrypt(s.encrypt, registry.Partial{Note: resolvedFirst + "; " + createdOnFirstUse})
 	b.Decrypt(s.decrypt, registry.Partial{Note: noRecipient + ", as do DryRunModifiers; " + resolvedFirst},
 		kernel.WithValidator(func(in *kmsapi.DecryptInput) []awserr.Violation { return requireBlob(in.CiphertextBlob) }))
-	b.ReEncrypt(s.reEncrypt, registry.Partial{Note: "DryRunModifiers answer UnsupportedOperationException; " + resolvedFirst + "; for kms:ReEncryptTo on the destination key, " + mintedOnAnyResource},
+	b.ReEncrypt(s.reEncrypt, registry.Partial{Note: "DryRunModifiers answer UnsupportedOperationException; " + resolvedFirst + "; for kms:ReEncryptTo on the destination key, " + createdOnFirstUse},
 		kernel.WithValidator(func(in *kmsapi.ReEncryptInput) []awserr.Violation { return requireBlob(in.CiphertextBlob) }))
-	b.GenerateDataKey(s.generateDataKey, registry.Partial{Note: noRecipient + "; " + resolvedFirst + "; " + mintedOnAnyResource},
+	b.GenerateDataKey(s.generateDataKey, registry.Partial{Note: noRecipient + "; " + resolvedFirst + "; " + createdOnFirstUse},
 		kernel.WithCheck(func(in *kmsapi.GenerateDataKeyInput) *awserr.Error {
 			return checkDataKeySize(in.KeySpec, in.NumberOfBytes)
 		}))
-	b.GenerateDataKeyWithoutPlaintext(s.generateDataKeyWithoutPlaintext, registry.Partial{Note: resolvedFirst + "; " + mintedOnAnyResource},
+	b.GenerateDataKeyWithoutPlaintext(s.generateDataKeyWithoutPlaintext, registry.Partial{Note: resolvedFirst + "; " + createdOnFirstUse},
 		kernel.WithCheck(func(in *kmsapi.GenerateDataKeyWithoutPlaintextInput) *awserr.Error {
 			return checkDataKeySize(in.KeySpec, in.NumberOfBytes)
 		}))
@@ -79,8 +79,8 @@ type sealed struct {
 }
 
 // sealUnder encrypts plaintext under the usable key keyID names (any
-// identifier form) with context; a dry run stops with DryRunOperationException
-// once every check has passed.
+// identifier form) with context; a dry run stops once every check has passed
+// (dryRunAnswer).
 func (s *Service) sealUnder(c *kernel.Call, keyID string, encCtx map[string]string, plaintext []byte, dryRun *bool) (sealed, *awserr.Error) {
 	r, err := parseKeyRef(c, keyID, keyOrAlias)
 	if err != nil {
@@ -90,14 +90,14 @@ func (s *Service) sealUnder(c *kernel.Call, keyID string, encCtx map[string]stri
 	// A dry run creates no AWS managed key: one created now would be
 	// enabled and pass every check.
 	if dry && s.wouldMint(c, r) {
-		return sealed{}, errDryRun()
+		return sealed{}, dryRunAnswer(c)
 	}
 	k, err := s.keyFor(c, r, usable)
 	if err != nil {
 		return sealed{}, err
 	}
 	if dry {
-		return sealed{}, errDryRun()
+		return sealed{}, dryRunAnswer(c)
 	}
 	loc := locate(r.scope(), k)
 	blob, serr := seal(k.Material, loc.arn, encCtx, plaintext)
@@ -106,6 +106,18 @@ func (s *Service) sealUnder(c *kernel.Call, keyID string, encCtx map[string]stri
 	}
 	c.Touch(keyARN(loc.scope, loc.ID))
 	return sealed{key: loc, blob: blob}, nil
+}
+
+// dryRunAnswer ends a dry run whose other checks have passed: the denial the
+// call without DryRun would get, since DryRun verifies the permissions too
+// (iam-sts-kms.md 5.7), else DryRunOperationException. It asks here because a
+// handler error is otherwise answered before authorization
+// (kernel.AuthorizedAfterResolve).
+func dryRunAnswer(c *kernel.Call) *awserr.Error {
+	if err := kernel.AuthorizeResolved(c); err != nil {
+		return err
+	}
+	return errDryRun()
 }
 
 // opened is a blob's plaintext and the key that sealed it.
@@ -198,7 +210,7 @@ func (s *Service) decrypt(_ context.Context, c *kernel.Call, in *kmsapi.DecryptI
 		return nil, err
 	}
 	if in.DryRun != nil && *in.DryRun {
-		return nil, errDryRun()
+		return nil, dryRunAnswer(c)
 	}
 	return &kmsapi.DecryptOutput{
 		KeyId:               new(out.key.arn),

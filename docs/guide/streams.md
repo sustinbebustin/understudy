@@ -332,7 +332,7 @@ aws logs filter-log-events --log-group-name /aws/lambda/order-events --filter-pa
 ]
 ```
 
-Each record arrives in AWS's form: `eventSource` `aws:kinesis`, `eventID` `<shard id>:<sequence number>`, `invokeIdentityArn` the execution role, and `kinesis.data` the record's bytes in base64. One reader per shard batches up to `BatchSize` records, the batching window or 6 MB of event. As for DynamoDB streams, it reads a shard as soon as a record arrives rather than once a second as AWS does, resumes at its checkpoint after a disable and re-enable or a snapshot load, and drops records that age out of the stream's retention, resuming at the oldest record left.
+Each record arrives in AWS's form: `eventSource` `aws:kinesis`, `eventID` `<shard id>:<sequence number>`, `invokeIdentityArn` the execution role, and `kinesis.data` the record's bytes in base64. Each shard is read and batched on its own: up to `BatchSize` records, the shard's batching window or 6 MB of event. As for DynamoDB streams, the mapping reads a shard as soon as a record arrives rather than once a second as AWS does, resumes at its checkpoint after a disable and re-enable or a snapshot load, and drops records that age out of the stream's retention, resuming at the oldest record left.
 
 A failing batch is retried one second of emulator time after the failure, until `MaximumRetryAttempts` or `MaximumRecordAgeInSeconds` ends it. `ReportBatchItemFailures` works as AWS documents it, and an on-failure destination receives a record with `KinesisBatchInfo`:
 
@@ -383,6 +383,52 @@ aws sqs receive-message --queue-url "$(aws sqs get-queue-url --queue-name order-
 }
 ```
 
+A batch that keeps failing pauses its own shard and no other, as AWS documents: each shard has its own checkpoint, its own batching window and its own retries, and its records are always delivered in order. Here a record the function cannot process goes to the first shard and a good one to the second; `--explicit-hash-key` picks the shard:
+
+```python
+# picky.py
+import base64
+
+
+def handler(event, context):
+    for record in event["Records"]:
+        data = base64.b64decode(record["kinesis"]["data"]).decode()
+        print(record["eventID"].split(":")[0], data)
+        if data == "bad":
+            raise RuntimeError("cannot process " + data)
+```
+
+```sh
+python3 -m zipfile -c picky.zip picky.py
+aws lambda create-function --function-name picky --runtime python3.13 --handler picky.handler \
+  --role arn:aws:iam::000000000000:role/worker --zip-file fileb://picky.zip
+aws lambda wait function-active-v2 --function-name picky
+aws lambda create-event-source-mapping --function-name picky \
+  --event-source-arn arn:aws:kinesis:us-east-1:000000000000:stream/orders --starting-position LATEST
+aws kinesis put-record --stream-name orders --partition-key a --explicit-hash-key 0 \
+  --data bad --cli-binary-format raw-in-base64-out --query ShardId --output text
+aws kinesis put-record --stream-name orders --partition-key b --explicit-hash-key 340282366920938463463374607431768211455 \
+  --data good --cli-binary-format raw-in-base64-out --query ShardId --output text
+sleep 4
+aws logs filter-log-events --log-group-name /aws/lambda/picky --filter-pattern '"shardId-"' --query 'events[].message'
+```
+
+```text
+shardId-000000000000
+shardId-000000000001
+[
+    "shardId-000000000000 bad\n",
+    "shardId-000000000001 good\n",
+    "shardId-000000000000 bad\n",
+    "shardId-000000000000 bad\n",
+    "shardId-000000000000 bad\n",
+    "shardId-000000000000 bad\n",
+    "shardId-000000000000 bad\n"
+]
+```
+
+The first shard's batch is retried every second, with the default `MaximumRetryAttempts` of -1 until the record leaves the stream, and the second shard's record is delivered once. The shards' batches are still invoked one at a time ([Kinesis limitations](#kinesis-limitations)).
+
 The mapping reads the stream as its execution role: `understudy iam policy --principal <role ARN>` lists `kinesis:DescribeStreamSummary`, `kinesis:ListShards`, `kinesis:GetShardIterator` and `kinesis:GetRecords` on the stream. Under `--iam-enforce enforce`, a mapping whose role may not call `DescribeStreamSummary` is refused at create, and every Kinesis call asks IAM for its own action on the stream it names ([Enforce](policy.md#enforce)).
 
 ## Java, KCL and JavaScript clients
@@ -399,5 +445,6 @@ understudy speaks the JSON protocol over HTTP/1.1. Some clients default to somet
 - Streams never reshard or scale: `SplitShard`, `MergeShards`, `UpdateShardCount` and `UpdateStreamMode` answer 501, and an on-demand stream keeps its four shards.
 - Enhanced fan-out consumers, `SubscribeToShard`, server-side encryption, resource policies, warm throughput, `RecordDistributionStrategy` `AUTO`, channels and `DryRun` answer 501. A Kinesis mapping on a consumer ARN, or at `AT_TIMESTAMP`, answers 501 as well.
 - Per-shard read and write limits are not enforced; inject `ProvisionedThroughputExceededException` with a [fault rule](faults.md). A rule fails a whole `PutRecords` call; no single entry fails.
+- A mapping invokes its function with one batch at a time, taking the shards in turn. AWS has one batch of each shard in flight at once, so there a slow invocation of one shard's batch does not delay the others; in understudy it does, until it returns. A batch that keeps failing still pauses only its own shard, but each of its retries holds the other shards for as long as that invocation runs: a function that fails by running to its timeout delays them by the timeout at every retry. No Kinesis mapping has been recorded on AWS: that each shard has its own batching window is inferred from AWS's documentation of per-shard batches.
 - Enhanced monitoring is stored and reported on the stream; no metrics reach CloudWatch.
 - Many error texts follow kinesalite, an open-source emulator, where AWS's are unrecorded. `understudy coverage --service kinesis` lists each operation's differences.

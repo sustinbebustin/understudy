@@ -13,7 +13,7 @@ const (
 	SNSDelivery       Via = iota + 1 // SNS delivering to a subscription
 	LambdaESM                        // an event source mapping polling or invoking
 	EventsTarget                     // EventBridge invoking a rule target
-	S3Notification                   // S3 delivering an event notification
+	S3Notification                   // S3 delivering an event notification, or sending an object event to EventBridge
 	LambdaLogs                       // function output written to CloudWatch Logs
 	DynamoDBTTL                      // the TTL shim deleting expired items
 	Timer                            // a scheduler timer callback

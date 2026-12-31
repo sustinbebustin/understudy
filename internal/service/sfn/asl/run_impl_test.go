@@ -265,6 +265,28 @@ func TestMapWithoutItems(t *testing.T) {
 	}
 }
 
+// A ProcessorConfig without Mode runs the Map inline: Mode defaults to
+// INLINE (aws-doc dg/state-map-inline, for ItemProcessor;
+// stepfunctions-asl.md 9.2). Under Iterator AWS's answer is unrecorded.
+func TestMapProcessorConfigWithoutMode(t *testing.T) {
+	// inferred, ASL-23
+	for _, field := range []string{"ItemProcessor", "Iterator"} {
+		t.Run(field, func(t *testing.T) {
+			def := `{"StartAt":"M","States":{"M":{"Type":"Map","MaxConcurrency":1,"End":true,
+				"` + field + `":{"ProcessorConfig":{},"StartAt":"I","States":{"I":{"Type":"Pass","End":true}}}}}}`
+			d := newDriver(t, def, rules())
+			d.start(`["Hello","World"]`)
+			o := d.runToEnd(50)
+			if s, ok := o.(asl.Succeeded); !ok || !equal(s.Output, decode(t, `["Hello","World"]`)) {
+				t.Errorf("outcome = %#v, want [\"Hello\",\"World\"]", o)
+			}
+			if v, _ := detail(d.event("MapStateStarted"), "length"); !equal(v, document.Number("2")) {
+				t.Errorf("MapStateStarted details = %s, want length 2", encode(d.event("MapStateStarted").Details))
+			}
+		})
+	}
+}
+
 // When a branch fails, a Lambda task still running in another branch is
 // withdrawn with its timeout timer, and its late result changes nothing
 // (stepfunctions-asl.md 9.1: running functions are not stopped).

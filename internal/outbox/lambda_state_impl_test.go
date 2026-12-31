@@ -21,11 +21,11 @@ func TestLoadRefusesALambdaDeliveryWithoutItsExecutionRole(t *testing.T) {
 	fn := aws.ARN{Partition: "aws", Service: "lambda", Region: "us-east-1", Account: "000000000000", Resource: "function:worker"}
 	at := clock.FromWire(time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC))
 	st := newState(aws.Scope{})
-	st.Entries["d-1"] = Entry{ID: "d-1", Accepted: at, NextAt: at, Request: delivery.Request{
+	st.put(Entry{ID: "d-1", Accepted: at, NextAt: at, Request: delivery.Request{
 		Source: fn, Mechanism: delivery.LambdaToSQS, Policy: delivery.None{},
 		Target: delivery.SQSQueue{ARN: queue, Body: "{}"},
 		Sender: &delivery.LambdaSender{Role: role, Carries: delivery.DestinationRecord},
-	}}
+	}})
 	data, err := c.Marshal(&st)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)

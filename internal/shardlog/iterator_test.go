@@ -13,6 +13,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/shardlog"
+	"github.com/sustinbebustin/understudy/internal/store"
 )
 
 // iteratorTTL is a DynamoDB Streams iterator's lifetime: "A shard iterator
@@ -171,5 +172,27 @@ func TestWaitKey(t *testing.T) {
 	}
 	if shardlog.WaitKey(a) == shardlog.WaitKey(b) {
 		t.Error("two streams share a wait key")
+	}
+}
+
+// ShardWaitKey is one key per shard of a stream, apart from the stream's
+// own: a reader told which shard received a record must not take it for
+// another shard, another stream's shard or the whole stream.
+func TestShardWaitKey(t *testing.T) {
+	t.Parallel()
+	a := mustARN(t, "arn:aws:kinesis:us-east-1:111111111111:stream/orders")
+	b := mustARN(t, "arn:aws:kinesis:us-east-1:111111111111:stream/refunds")
+	const first, second = "shardId-000000000000", "shardId-000000000001"
+	if shardlog.ShardWaitKey(a, first) != shardlog.ShardWaitKey(mustARN(t, a.String()), first) {
+		t.Error("the same shard of equal stream ARNs gives different wait keys")
+	}
+	distinct := map[store.WaitKey]string{
+		shardlog.WaitKey(a):              "the stream",
+		shardlog.ShardWaitKey(a, first):  "its first shard",
+		shardlog.ShardWaitKey(a, second): "its second shard",
+		shardlog.ShardWaitKey(b, first):  "another stream's first shard",
+	}
+	if len(distinct) != 4 {
+		t.Errorf("wait keys collide: %d distinct keys %v, want 4", len(distinct), distinct)
 	}
 }

@@ -160,6 +160,7 @@ func (t *Timers) dispatch(key clock.TimerKey, due clock.Instant) {
 		// call's children and deliveries carry it.
 		cause:    ref.Cause{Trace: event},
 		admitted: due,
+		endpoint: k.endpoint(),
 		elapsed:  k.clock.Stopwatch(),
 	}
 	defer func() {

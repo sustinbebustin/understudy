@@ -73,6 +73,49 @@ aws stepfunctions list-executions --state-machine-arn arn:aws:states:us-east-1:0
 
 A closed execution is kept for 90 days of emulator time, as on AWS. Deleting a machine with running executions leaves it `DELETING` until they end, and each fails at its next step, as on AWS.
 
+## Payload templates
+
+`Parameters`, `ResultSelector` and `ItemSelector` resolve a `.$` field wherever it sits in the template: in a nested object and in an object inside an array, at any depth. A string that is itself an array element is kept as written, since only a field's name carries `.$`:
+
+```sh
+cat > template.json <<'EOF'
+{
+  "StartAt": "Build",
+  "States": {
+    "Build": {
+      "Type": "Pass",
+      "Parameters": {
+        "query.$": "$.query",
+        "results": [{"agent.$": "$.agent", "run.$": "$$.Execution.Name"}, "$.agent"]
+      },
+      "End": true
+    }
+  }
+}
+EOF
+aws stepfunctions create-state-machine --name template --role-arn arn:aws:iam::000000000000:role/sfn-role \
+  --definition file://template.json
+aws stepfunctions start-execution --state-machine-arn arn:aws:states:us-east-1:000000000000:stateMachine:template \
+  --name t1 --input '{"query":"q","agent":"a7"}'
+aws stepfunctions describe-execution --execution-arn arn:aws:states:us-east-1:000000000000:execution:template:t1 \
+  --query '{status:status,output:output}'
+# "status": "SUCCEEDED",
+# "output": "{\"query\":\"q\",\"results\":[{\"agent\":\"a7\",\"run\":\"t1\"},\"$.agent\"]}"
+```
+
+A `.$` value that is neither a path nor an intrinsic call is refused when the machine is created or validated, inside an array too:
+
+```sh
+aws stepfunctions validate-state-machine-definition \
+  --definition '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{"list":[{"Value.$":"not a path"}]},"End":true}}}'
+# "result": "FAIL",
+# "diagnostics": [{"severity": "ERROR", "code": "SCHEMA_VALIDATION_FAILED",
+#   "message": "The value for the field 'Value.$' must be a valid JSONPath or a valid intrinsic function call",
+#   "location": "/States/A/Parameters"}]
+```
+
+AWS's own diagnostic for such a field inside an array is not recorded; understudy gives the one AWS gives for the same field outside an array.
+
 ## A Lambda task
 
 A Task calls the function as the machine's execution role. The function runs in a container, so after `start-execution` wait with `understudy settle` (or `clock advance --settle`) before reading the result:
@@ -168,9 +211,60 @@ aws logs filter-log-events --log-group-name /aws/lambda/notifier --query 'events
 
 `DryRun`, whose answer AWS has not been recorded giving, is refused at create as `UNSUPPORTED_BY_UNDERSTUDY`, and fails the Task with `States.Runtime` when a path resolves to it.
 
-A retry waits its interval, backoff and jitter on the emulator clock: advance the clock to release it. A Task's `TimeoutSeconds` is emulator time too. The function may be in another account: the serverless pattern `sfn-lambda-function-crossaccount-terraform` in `conformance/patterns` runs that end to end with Terraform.
+A retry waits its interval, backoff and jitter on the emulator clock: advance the clock to release it. A retrier with `"IntervalSeconds": 0` waits nothing, so its retries run at once with no advance, until `MaxAttempts` or the 25,000-event history limit ends them. A Task's `TimeoutSeconds` is emulator time too. The function may be in another account: the serverless pattern `sfn-lambda-function-crossaccount-terraform` in `conformance/patterns` runs that end to end with Terraform.
 
 Under `--iam-enforce enforce`, creating or updating a machine checks the caller's `iam:PassRole` on its role (with `iam:PassedToService` `states.amazonaws.com`), that the role trusts `states.amazonaws.com`, and, with logging on, the role's log-delivery permissions. A Task whose role may not `lambda:InvokeFunction` the function fails with `Lambda.AWSLambdaException`. After a run, `understudy iam policy --principal <role or user ARN>` prints the policy each needs ([policy.md](policy.md)).
+
+## Starting from an EventBridge rule
+
+A rule starts an execution for each event its pattern matches, or for each fire of its schedule. The target needs a `RoleArn`, as on AWS; without one `put-targets` is refused:
+
+```sh
+aws stepfunctions create-state-machine --name on-order --role-arn arn:aws:iam::000000000000:role/sfn-role \
+  --definition '{"StartAt":"Done","States":{"Done":{"Type":"Succeed"}}}'
+aws events put-rule --name orders --event-pattern '{"source":["shop"]}'
+aws events put-targets --rule orders --targets \
+  'Id=flow,Arn=arn:aws:states:us-east-1:000000000000:stateMachine:on-order'
+# An error occurred (ValidationException) when calling the PutTargets operation: RoleArn is required for target
+# arn:aws:states:us-east-1:000000000000:stateMachine:on-order.
+aws events put-targets --rule orders --targets \
+  'Id=flow,Arn=arn:aws:states:us-east-1:000000000000:stateMachine:on-order,RoleArn=arn:aws:iam::000000000000:role/start-flow'
+# "FailedEntryCount": 0, "FailedEntries": []
+aws events put-events --entries '[{"Source":"shop","DetailType":"Order Placed","Detail":"{\"total\":250}"}]'
+# "EventId": "ae10ae8e-a3f4-4082-a543-29f25572be68"
+understudy settle
+# settled: no tracked work is pending
+aws stepfunctions list-executions --state-machine-arn arn:aws:states:us-east-1:000000000000:stateMachine:on-order \
+  --query 'executions[].[name,status]' --output text
+# ae10ae8e-a3f4-4082-a543-29f25572be68_f95ed945-f77d-4882-9402-dcaed490f912  SUCCEEDED
+```
+
+The execution's name is the event's id, an underscore and an id of its own, as AWS was recorded naming it. Its input is the whole event, or what the target's `Input`, `InputPath` or `InputTransformer` makes of it:
+
+```sh
+aws stepfunctions describe-execution --query input --output text --execution-arn \
+  arn:aws:states:us-east-1:000000000000:execution:on-order:ae10ae8e-a3f4-4082-a543-29f25572be68_f95ed945-f77d-4882-9402-dcaed490f912
+# {"version":"0","id":"ae10ae8e-a3f4-4082-a543-29f25572be68","detail-type":"Order Placed","source":"shop","account":"000000000000","time":"2026-12-24T20:08:49Z","region":"us-east-1","resources":[],"detail":{"total":250}}
+```
+
+A `rate()` rule fires once when it gets its first target, then once per interval of emulator time:
+
+```sh
+aws events put-rule --name hourly --schedule-expression 'rate(1 hour)'
+aws events put-targets --rule hourly --targets \
+  'Id=flow,Arn=arn:aws:states:us-east-1:000000000000:stateMachine:on-order,RoleArn=arn:aws:iam::000000000000:role/start-flow'
+understudy settle
+understudy clock advance 1h --settle
+# fired 2 timer(s):
+#   events.schedule arn:aws:events:us-east-1:000000000000:rule/hourly
+#   outbox.attempt 000000000000/us-east-1/e04bde89-ce9d-41c9-b21f-f8a74823313b
+# settled: no tracked work is pending
+aws stepfunctions list-executions --state-machine-arn arn:aws:states:us-east-1:000000000000:stateMachine:on-order \
+  --query 'length(executions)'
+# 3
+```
+
+The state machine must be in the rule's account and region; `put-targets` fails any other as an unsupported target. Under `--iam-enforce enforce` the target's role must trust `events.amazonaws.com` and allow `states:StartExecution` on the state machine, or the event goes to the target's dead-letter queue ([policy.md](policy.md#deliveries)). [EventBridge Scheduler](eventbridge-scheduler.md) starts state machines too.
 
 ## What is refused
 
@@ -188,6 +282,19 @@ aws stepfunctions create-state-machine --name jsonata --role-arn arn:aws:iam::00
 aws stepfunctions validate-state-machine-definition --definition file://jsonata.json
 # "result": "FAIL",
 # "diagnostics": [{"severity": "ERROR", "code": "UNSUPPORTED_BY_UNDERSTUDY", "message": "understudy does not implement JSONata; ...", "location": "/"}]
+```
+
+A few JSONPath forms are refused the same way because what AWS returns for them is unrecorded: filters with `&&` or `||`, filter scripts such as `$.a[(@.length-1)]`, several names in one bracket (`['bucket', 'key']`), a filter comparing with a path, and a filter without a comparison (`[?(@.b)]`) or with another operator (`=~`, `in`). A filter runs when it is one comparison, `==`, `!=`, `<`, `<=`, `>` or `>=`, of a member of `@` with a number, `true`, `false`, `null`, a quoted string or, after `==`, a bare word of letters and `_`, which compares as a string: `$..interests[?(@.category==home)]`. Quote any other text. A refusal names the form:
+
+```sh
+cat > winner.json <<'EOF'
+{"StartAt": "P", "States": {"P": {"Type": "Pass", "InputPath": "$.approaches[?(@.workerId == $.agent_id)].approach", "End": true}}}
+EOF
+aws stepfunctions create-state-machine --name winner --role-arn arn:aws:iam::000000000000:role/sfn-role \
+  --definition file://winner.json
+# An error occurred (InvalidDefinition) when calling the CreateStateMachine operation: Invalid State Machine
+# Definition: 'UNSUPPORTED_BY_UNDERSTUDY: understudy does not implement the JSONPath construct '== $.agent_id'
+# (in InputPath). Run 'understudy coverage --service sfn' for what is supported. at /States/P/InputPath'
 ```
 
 Express workflows, versions (`--publish`) and a customer managed KMS key answer 501:

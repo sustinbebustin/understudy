@@ -32,6 +32,9 @@
 //     only its name and ARN, as AWS documents, and never stores it. The key
 //     gets the fixed policy AWS documents for aws/secretsmanager, scoped by
 //     kms:ViaService to its own service; AWS documents no other service's.
+//     Its id is drawn when a first use resolves the alias, so that call is
+//     authorized on the key and its policy, and creates the key only once
+//     allowed (managedIDs).
 //   - CreateAlias and UpdateAlias answer LimitExceededException past 50
 //     aliases per key, AWS's documented quota; the text is understudy's
 //     own.
@@ -42,7 +45,8 @@
 //     AWS managed keys; an alias/aws/ name that names nothing is
 //     NotFoundException, as UpdateAlias and DeleteAlias model. AWS
 //     refuses them through the managed key's fixed key policy, which
-//     understudy does not evaluate; the text is understudy's own.
+//     understudy evaluates only under iam.enforce, so the operations
+//     refuse in every mode; the text is understudy's own.
 //   - The key management operations, which AWS documents as not usable
 //     across accounts, refuse another account's key ARN with
 //     NotFoundException (the fidelity switch

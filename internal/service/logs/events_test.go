@@ -1,10 +1,15 @@
 package logs_test
 
 import (
+	"cmp"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"pgregory.net/rapid"
 
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
 	"github.com/sustinbebustin/understudy/internal/aws"
@@ -56,6 +61,111 @@ func TestPutLogEventsStoresEventsInTimestampOrder(t *testing.T) {
 			h.Errorf("stream times = first %d last %d ingestion %d", *s.FirstEventTimestamp, *s.LastEventTimestamp, *s.LastIngestionTime)
 		}
 	})
+}
+
+// reload takes the service through a snapshot round trip: export, reset,
+// import and re-arming the retention timers.
+func (h *harness) reload() {
+	h.Helper()
+	sections, err := h.svc.Export()
+	if err != nil {
+		h.Fatal(err)
+	}
+	h.Kernel.Timers().Scheduler().Clear()
+	h.svc.Reset(kernel.ResetScope{})
+	if err := h.svc.Import(sections); err != nil {
+		h.Fatal(err)
+	}
+	h.svc.Rearm(h.Clock.Now())
+}
+
+// Reads list events by timestamp, then by ingestion, however the events
+// were stored: a batch that sorts after its stream's newest event is
+// appended to the stream and one that sorts into it is merged, while
+// retention trims the streams and a snapshot reloads them in between.
+// After every step GetLogEvents, FilterLogEvents and each stream's first
+// and last event timestamps agree with the events put and not yet expired.
+func TestReadsFollowPositionAcrossPutsExpiryAndReload(t *testing.T) {
+	run(t, func(h *harness) {
+		groups := 0
+		streams := []string{"a", "b"}
+		rapid.Check(bubbleTB{h.T}, func(t *rapid.T) {
+			groups++
+			f := pagingFixture{group: fmt.Sprintf("g-%d", groups)}
+			h.group(f.group)
+			for _, s := range streams {
+				h.stream(f.group, s)
+			}
+			must(h, logsapi.OpPutRetentionPolicy, &logsapi.PutRetentionPolicyInput{LogGroupName: f.group, RetentionInDays: 1})
+			put := 0
+			for range rapid.IntRange(1, 12).Draw(t, "steps") {
+				switch step := rapid.SampledFrom([]string{"append", "merge", "merge", "advance", "reload"}).Draw(t, "step"); step {
+				case "append", "merge":
+					stream := rapid.SampledFrom(streams).Draw(t, "stream")
+					// An appended batch is stamped now, after every stored
+					// event; a merged one anywhere in the last 15 ms.
+					offsets := rapid.SliceOfN(rapid.Int64Range(0, 15), 1, 6).Draw(t, "offsets")
+					slices.Sort(offsets)
+					now := h.now()
+					batch := make([]logsapi.InputLogEvent, len(offsets))
+					for i, off := range offsets {
+						e := stored{stream: stream, ts: now - 15 + off, message: fmt.Sprintf("e%d", put), order: put}
+						if step == "append" {
+							e.ts = now
+						}
+						put++
+						f.events = append(f.events, e)
+						batch[i] = event(e.ts, e.message)
+					}
+					if out := h.put(f.group, stream, batch...); out.RejectedLogEventsInfo != nil {
+						t.Fatalf("PutLogEvents rejected events of a batch inside the windows: %+v", out.RejectedLogEventsInfo)
+					}
+				case "advance":
+					h.advance(rapid.SampledFrom([]time.Duration{time.Millisecond, 8 * time.Millisecond, day - 8*time.Millisecond, day}).Draw(t, "by"))
+					now := h.now()
+					f.events = slices.DeleteFunc(f.events, func(e stored) bool { return e.ts+day.Milliseconds() <= now })
+				case "reload":
+					h.reload()
+				}
+
+				all := must(h, logsapi.OpFilterLogEvents, &logsapi.FilterLogEventsInput{LogGroupName: new(f.group)})
+				if got, want := filteredMessages(all.Events), f.listing(func(stored) bool { return true }); !slices.Equal(got, want) {
+					t.Fatalf("FilterLogEvents = %v, want %v", got, want)
+				}
+				described := must(h, logsapi.OpDescribeLogStreams, &logsapi.DescribeLogStreamsInput{LogGroupName: new(f.group)}).LogStreams
+				for i, s := range streams {
+					want := f.listing(func(e stored) bool { return e.stream == s })
+					if got := h.all(f.group, s); !slices.Equal(got, want) {
+						t.Fatalf("GetLogEvents of stream %s = %v, want %v", s, got, want)
+					}
+					var first, last *int64
+					if held := slices.DeleteFunc(slices.Clone(f.events), func(e stored) bool { return e.stream != s }); len(held) > 0 {
+						byTime := func(a, b stored) int { return cmp.Compare(a.ts, b.ts) }
+						first, last = new(slices.MinFunc(held, byTime).ts), new(slices.MaxFunc(held, byTime).ts)
+					}
+					if got := described[i]; !equalMillis(got.FirstEventTimestamp, first) || !equalMillis(got.LastEventTimestamp, last) {
+						t.Fatalf("stream %s spans %s to %s, want %s to %s", s, millisText(got.FirstEventTimestamp), millisText(got.LastEventTimestamp), millisText(first), millisText(last))
+					}
+				}
+			}
+		})
+	})
+}
+
+// equalMillis reports whether two optional timestamps agree.
+func equalMillis(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// millisText reads an optional timestamp as "<nil>" when it is absent.
+func millisText(p *int64) string {
+	if p == nil {
+		return "<nil>"
+	}
+	return strconv.FormatInt(*p, 10)
 }
 
 func TestPutLogEventsBatchRules(t *testing.T) {
@@ -273,16 +383,7 @@ func TestRearmRebuildsRetentionTimers(t *testing.T) {
 		h.put("g", "s", event(h.now(), "e"))
 		must(h, logsapi.OpPutRetentionPolicy, &logsapi.PutRetentionPolicyInput{LogGroupName: "g", RetentionInDays: 3})
 		want := retentionTimers(h)
-		sections, err := h.svc.Export()
-		if err != nil {
-			h.Fatal(err)
-		}
-		h.Kernel.Timers().Scheduler().Clear()
-		h.svc.Reset(kernel.ResetScope{})
-		if err := h.svc.Import(sections); err != nil {
-			h.Fatal(err)
-		}
-		h.svc.Rearm(h.Clock.Now())
+		h.reload()
 		if got := retentionTimers(h); !slices.Equal(got, want) || len(got) != 1 {
 			h.Errorf("after Rearm = %v, want %v", got, want)
 		}
@@ -309,14 +410,8 @@ func TestPutLogEventsInternalBypassesTheWindows(t *testing.T) {
 	run(t, func(h *harness) {
 		h.group("/aws/lambda/fn")
 		h.stream("/aws/lambda/fn", "2000/01/01/[$LATEST]abc")
-		parent := h.Call(logsapi.OpCreateLogGroup.Descriptor())
 		old := h.now() - int64(20*day/time.Millisecond)
-		_, err := kernel.Invoke(h.Context(), h.Kernel, parent, logsapi.OpPutLogEventsInternal,
-			kernel.Target{Scope: h.Scope, As: kernel.AsCaller{}, Via: ref.LambdaLogs},
-			&logsapi.PutLogEventsInternalInput{LogGroupName: "/aws/lambda/fn", LogStreamName: "2000/01/01/[$LATEST]abc", LogEvents: []logsapi.InputLogEvent{event(old, "START")}})
-		if err != nil {
-			h.Fatalf("PutLogEventsInternal = %s: %s", err.ID.JSONType, err.Message)
-		}
+		h.feed("/aws/lambda/fn", "2000/01/01/[$LATEST]abc", event(old, "START"))
 		if got := h.all("/aws/lambda/fn", "2000/01/01/[$LATEST]abc"); !slices.Equal(got, []string{"START"}) {
 			h.Errorf("stored = %v", got)
 		}

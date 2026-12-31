@@ -346,6 +346,9 @@ func importRules() []importRule {
 		// internal/server, and coverage reads its baseline.json without
 		// importing it (ARCHITECTURE.md 2, 19).
 		{"internal/parity", []string{"internal/normalize"}},
+		// Seeds for the parser fuzz tests: the recorded requests are read as
+		// parity fixtures.
+		{"internal/fuzzseed", []string{"internal/parity"}},
 		// Docker-tagged checks of the release image; no runtime code.
 		{"internal/distribution", nil},
 	}

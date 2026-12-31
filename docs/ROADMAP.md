@@ -16,8 +16,8 @@ The order follows from what understudy is for: fast, deterministic, free tests o
 ## Depth in the services that exist
 
 - **API Gateway:** authorizers, REST request validators and models, Velocity mapping templates, and direct integrations with SQS and EventBridge.
-- **Step Functions:** Task resources other than Lambda (SQS, SNS, DynamoDB, EventBridge, nested executions), JSONata and variables, Express workflows, task tokens and activities, Distributed Map, and EventBridge rules that start executions.
-- **Stream sources for Lambda:** `ParallelizationFactor` above 1, `BisectBatchOnFunctionError`, tumbling windows, event filters and S3 on-failure destinations. For Kinesis itself: resharding, enhanced fan-out and encryption.
+- **Step Functions:** Task resources other than Lambda (SQS, SNS, DynamoDB, EventBridge, nested executions), JSONata and variables, Express workflows, task tokens and activities, and Distributed Map.
+- **Stream sources for Lambda:** the batches of a stream's shards invoked at once rather than one at a time, `ParallelizationFactor` above 1, `BisectBatchOnFunctionError`, tumbling windows, event filters and S3 on-failure destinations. For Kinesis itself: resharding, enhanced fan-out and encryption.
 - **EventBridge Scheduler:** universal targets.
 - **SES:** configuration sets and receipt rules.
 - **ECR:** stays a control plane with no registry: repositories, tags, settings and policies, so Terraform that defines image functions applies. Pushes, pulls, layers, manifests and authorization tokens are not planned; an image function runs an image from the local Docker image store.

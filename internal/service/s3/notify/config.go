@@ -20,8 +20,9 @@ import (
 // with ParseStored for each object change.
 type Config struct {
 	Rules []Rule
-	// EventBridge is an EventBridgeConfiguration element: stored and read
-	// back, but no event is sent to EventBridge.
+	// EventBridge is an EventBridgeConfiguration element: every object
+	// change is also sent to EventBridge, whatever the rules select
+	// (the EventBridge function; s3.md 13.3).
 	EventBridge bool
 }
 

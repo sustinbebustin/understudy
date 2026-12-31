@@ -52,7 +52,8 @@ const (
 	// (dynamodb-streams.md 11.1).
 	KindStreamIteratorKey
 	// KindSFNExecutionName names a Step Functions execution started without
-	// a name: a v4 UUID (stepfunctions-api.md 6.1).
+	// a name: a v4 UUID (stepfunctions-api.md 6.1). An execution an
+	// EventBridge rule starts is named <event id>_<one of these> (10.1).
 	KindSFNExecutionName
 	// KindSFNRevisionID is the revisionId an effective UpdateStateMachine
 	// mints: a v4 UUID (stepfunctions-api.md 5.3).
