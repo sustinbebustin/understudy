@@ -345,8 +345,9 @@ func TestResetIgnoresADrainOfTheReplacedStream(t *testing.T) {
 
 // State a --persist directory restores names Local's stream and shard as
 // they were saved, and nothing maps them again. A saved shard that Local's
-// stream does not have, as 0.2.1 could leave behind when a client wrote
-// during a snapshot load, is asked for again rather than refused for ever.
+// stream does not have, as 0.3.0 and earlier could leave behind when a client
+// wrote during a snapshot load, is asked for again rather than refused for
+// ever.
 func TestFeedForgetsAShardLocalDoesNotHave(t *testing.T) {
 	runStreams(t, dynamodb.Options{}, func(h *streamsHarness) {
 		arn, _ := latest(h.createStreamTable("Orders", "KEYS_ONLY"))

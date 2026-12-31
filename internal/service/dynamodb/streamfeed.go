@@ -496,10 +496,10 @@ const drainPage = 1000
 // pull reads Local's stream localARN after feed's position, with requests
 // stamped at (pullEach). A remembered shard that Local answers does not
 // exist is forgotten and asked for again: a --persist directory written by
-// 0.2.1 can name the shard of a stream that a snapshot load replaced, and
-// only another load corrects it otherwise. Such a directory can also hold
-// the replaced stream's last record number, when 0.2.1 copied a record from
-// it after the load. Local refuses that position as invalid, every drain
+// 0.3.0 or earlier can name the shard of a stream that a snapshot load
+// replaced, and only another load corrects it otherwise. Such a directory
+// can also hold the replaced stream's last record number, when that version
+// copied a record from it after the load. Local refuses that position as invalid, every drain
 // fails, and only another load mends it: a read from TRIM_HORIZON would
 // pass on the first load's own writes.
 func (s *Service) pull(ctx context.Context, at clock.Instant, scope aws.Scope, localARN string, feed localFeed) (pulled, error) {
