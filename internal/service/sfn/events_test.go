@@ -50,7 +50,7 @@ func (h *harness) events() []busEvent {
 // detail reads the member key of the event's detail, nil when it lacks it.
 func (e *busEvent) detail(tb testing.TB, key string) document.Value {
 	tb.Helper()
-	return at(decode(tb, e.in.Detail), key)
+	return at(decode(tb, *e.in.SensitiveDetail), key)
 }
 
 // statuses are the detail.status values of events, in order.
@@ -83,8 +83,8 @@ func (h *harness) wantDetail(got busEvent, d detail) {
 		`"redriveStatus":"%s","redriveStatusReason":"%s","inputDetails":{"included":true},"outputDetails":%s,"error":%s,"cause":%s}`,
 		h.executionArn(d.machine, d.name), h.machineArn(d.machine), d.name, d.status, d.start.UnixMilli(), d.stop,
 		d.input, d.output, d.redriveStatus, d.redriveReason, d.outputDetails, d.failure, d.cause)
-	if got.in.Detail != want {
-		h.Errorf("%s detail = %s\nwant %s", d.status, got.in.Detail, want)
+	if *got.in.SensitiveDetail != want {
+		h.Errorf("%s detail = %s\nwant %s", d.status, *got.in.SensitiveDetail, want)
 	}
 }
 
@@ -287,8 +287,8 @@ func TestStatusChangeEventAtTheHistoryLimit(t *testing.T) {
 		if s := statuses(h, got); s != "RUNNING FAILED" {
 			h.Fatalf("events = %q, want RUNNING FAILED", s)
 		}
-		if want := `"redriveStatus":"NOT_REDRIVABLE","redriveStatusReason":"Execution has exceeded the maximum history event limit"`; !strings.Contains(got[1].in.Detail, want) {
-			h.Errorf("detail = %s, want %s", got[1].in.Detail, want)
+		if want := `"redriveStatus":"NOT_REDRIVABLE","redriveStatusReason":"Execution has exceeded the maximum history event limit"`; !strings.Contains(*got[1].in.SensitiveDetail, want) {
+			h.Errorf("detail = %s, want %s", *got[1].in.SensitiveDetail, want)
 		}
 	})
 }

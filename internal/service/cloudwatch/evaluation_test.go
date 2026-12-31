@@ -689,7 +689,7 @@ func TestAlarmEventsGoToTheDefaultBus(t *testing.T) {
 				Operation             string          `json:"operation"`
 				PreviousConfiguration json.RawMessage `json:"previousConfiguration"`
 			}
-			if err := json.Unmarshal([]byte(e.in.Detail), &d); err != nil {
+			if err := json.Unmarshal([]byte(*e.in.Detail), &d); err != nil {
 				h.Fatalf("configuration change detail is not JSON: %v", err)
 			}
 			ops = append(ops, d.Operation)
@@ -719,9 +719,9 @@ func TestAlarmEventsGoToTheDefaultBus(t *testing.T) {
 				Value string `json:"value"`
 			} `json:"previousState"`
 		}
-		if err := json.Unmarshal([]byte(state[0].in.Detail), &detail); err != nil || detail.AlarmName != "cpu" ||
+		if err := json.Unmarshal([]byte(*state[0].in.Detail), &detail); err != nil || detail.AlarmName != "cpu" ||
 			detail.State.Value != "ALARM" || detail.PreviousState.Value != "INSUFFICIENT_DATA" {
-			h.Errorf("state change detail = %s (%v)", state[0].in.Detail, err)
+			h.Errorf("state change detail = %s (%v)", *state[0].in.Detail, err)
 		}
 	})
 }

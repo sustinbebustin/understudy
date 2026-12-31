@@ -138,12 +138,12 @@ func wantEvent(h *harness, e busEvent, requestID, detailType, want string) strin
 		h.Errorf("detail-type = %q, want %q", e.in.DetailType, detailType)
 	}
 	sequencer := ""
-	if m := busSequencer.FindStringSubmatch(e.in.Detail); m != nil {
+	if m := busSequencer.FindStringSubmatch(*e.in.Detail); m != nil {
 		sequencer = m[1]
 	}
 	want = strings.NewReplacer("<request>", requestID, "<sequencer>", sequencer).Replace(want)
-	if e.in.Detail != want {
-		h.Errorf("%s detail =\n%s\nwant\n%s", detailType, e.in.Detail, want)
+	if *e.in.Detail != want {
+		h.Errorf("%s detail =\n%s\nwant\n%s", detailType, *e.in.Detail, want)
 	}
 	return sequencer
 }
@@ -352,7 +352,7 @@ func TestEventBridgeConcurrentWritesLoseNoEvent(t *testing.T) {
 		// Commit order: the sequencers increase along the bus.
 		sequencers := make([]string, len(got))
 		for i, e := range got {
-			if m := busSequencer.FindStringSubmatch(e.in.Detail); m != nil {
+			if m := busSequencer.FindStringSubmatch(*e.in.Detail); m != nil {
 				sequencers[i] = m[1]
 			}
 		}

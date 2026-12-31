@@ -45,7 +45,11 @@ type Event struct {
 	Source     string
 	DetailType string
 	// Detail is the event's detail, a JSON object.
-	Detail    string
+	Detail string
+	// Sensitive says Detail repeats values the service's model marks
+	// sensitive. The journal then redacts the whole Detail; the bus still
+	// receives it in clear.
+	Sensitive bool
 	Resources []string
 }
 
@@ -224,7 +228,12 @@ func (q *Queue) send(ctx context.Context, item *Queued) {
 		return
 	}
 	t := kernel.Target{Scope: e.Scope, As: kernel.AsPlatform{Name: e.Principal}, Via: e.Via, At: item.at, Withdrawn: item.withdrawn.Load}
-	in := &eventbridgeapi.PutServiceEventInternalInput{Source: e.Source, DetailType: e.DetailType, Detail: e.Detail, Resources: e.Resources}
+	in := &eventbridgeapi.PutServiceEventInternalInput{Source: e.Source, DetailType: e.DetailType, Resources: e.Resources}
+	if e.Sensitive {
+		in.SensitiveDetail = &e.Detail
+	} else {
+		in.Detail = &e.Detail
+	}
 	if _, err := kernel.Invoke(ctx, q.k, item.parent, eventbridgeapi.OpPutServiceEventInternal, t, in); err != nil && !item.withdrawn.Load() {
 		q.lost(ctx, e, why(err.AsError()))
 	}

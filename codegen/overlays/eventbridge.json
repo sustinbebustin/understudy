@@ -99,14 +99,15 @@
       "members": {
         "Source": {"target": "com.amazonaws.eventbridge#String", "traits": {"smithy.api#required": {}}},
         "DetailType": {"target": "com.amazonaws.eventbridge#String", "traits": {"smithy.api#required": {}}},
-        "Detail": {"target": "com.amazonaws.eventbridge#String", "traits": {"smithy.api#required": {}}},
+        "Detail": {"target": "com.amazonaws.eventbridge#String"},
+        "SensitiveDetail": {"target": "com.amazonaws.eventbridge#String", "traits": {"smithy.api#sensitive": {}}},
         "Resources": {"target": "com.amazonaws.eventbridge#EventResourceList"}
       },
       "traits": {
         "smithy.api#input": {},
         "dev.understudy#evidence": {
           "label": "inferred",
-          "source": "docs/research/cloudwatch-alarms.md#124-actions-and-delivery"
+          "source": "docs/research/cloudwatch-alarms.md#124-actions-and-delivery: an event carries its detail in Detail, or in SensitiveDetail when the detail repeats members the source service's model marks sensitive, which the journal must not keep"
         }
       }
     }

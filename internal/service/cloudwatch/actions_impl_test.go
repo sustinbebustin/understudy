@@ -63,7 +63,7 @@ func TestEachConfigurationHasItsOwnMetricID(t *testing.T) {
 		details := make([]detail, 0, len(events))
 		for _, e := range events {
 			var d detail
-			if err := json.Unmarshal([]byte(e.in.Detail), &d); err != nil {
+			if err := json.Unmarshal([]byte(*e.in.Detail), &d); err != nil {
 				h.Fatalf("detail is not JSON: %v", err)
 			}
 			details = append(details, d)
@@ -112,14 +112,14 @@ func TestDisableAlarmActionsIsAConfigurationUpdate(t *testing.T) {
 		if len(events) != 2 {
 			h.Fatalf("configuration change events = %d, want the create and the update", len(events))
 		}
-		if err := json.Unmarshal([]byte(events[1].in.Detail), &d); err != nil {
+		if err := json.Unmarshal([]byte(*events[1].in.Detail), &d); err != nil {
 			h.Fatalf("detail is not JSON: %v", err)
 		}
 		p := d.PreviousConfiguration
 		if d.Operation != "update" || d.Configuration.ActionsEnabled || p == nil || !p.ActionsEnabled ||
 			d.Configuration.Timestamp != stamp(created.Add(time.Second)) || p.Timestamp != stamp(created) ||
 			len(d.Configuration.Metrics) != 1 || len(p.Metrics) != 1 || d.Configuration.Metrics[0].ID != p.Metrics[0].ID {
-			h.Errorf("DisableAlarmActions event = %s", events[1].in.Detail)
+			h.Errorf("DisableAlarmActions event = %s", *events[1].in.Detail)
 		}
 	})
 }
@@ -169,7 +169,7 @@ func TestTransitionEventsReachTheBusInClockOrder(t *testing.T) {
 					Value string `json:"value"`
 				} `json:"state"`
 			}
-			if err := json.Unmarshal([]byte(e.in.Detail), &d); err != nil {
+			if err := json.Unmarshal([]byte(*e.in.Detail), &d); err != nil {
 				h.Fatalf("detail is not JSON: %v", err)
 			}
 			got = append(got, d.State.Value)
