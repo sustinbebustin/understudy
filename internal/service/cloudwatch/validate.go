@@ -13,6 +13,7 @@ import (
 
 	"github.com/sustinbebustin/understudy/internal/api/cloudwatchapi"
 	"github.com/sustinbebustin/understudy/internal/awserr"
+	"github.com/sustinbebustin/understudy/internal/service/cloudwatch/alarm"
 )
 
 // The checks the generated validators cannot make, with CloudWatch's
@@ -184,29 +185,14 @@ func checkMetricsAlarm(in *cloudwatchapi.PutMetricAlarmInput) *awserr.Error {
 	if id := in.ThresholdMetricId; id != nil && !slices.ContainsFunc(in.Metrics, func(q cloudwatchapi.MetricDataQuery) bool { return q.Id == *id }) {
 		return errInvalidValue(*id, "ThresholdMetricId") // inferred
 	}
-	if period, ok := evaluatedPeriod(in.Metrics); ok {
+	// AWS bounds every alarm's evaluation range, so the bound holds here as
+	// for a static alarm, by the period of the query the alarm watches; an
+	// expression whose period comes from the metrics it reads has no bound
+	// (inferred: no recording covers a Metrics alarm).
+	if period, ok := alarm.WatchedPeriod(in.Metrics); ok {
 		return checkEvaluationRange(period, ev.periods)
 	}
 	return nil
-}
-
-// evaluatedPeriod is the period of a Metrics array's first entry that
-// returns data and has a period of its own: a MetricStat's, or an
-// Expression's Period. ok is false when none has one, as for an expression
-// whose period comes from the metrics it reads. AWS bounds every alarm's
-// evaluation range, so the bound holds here as for a static alarm
-// (inferred: no recording covers a Metrics alarm).
-func evaluatedPeriod(qs []cloudwatchapi.MetricDataQuery) (int32, bool) {
-	for _, q := range qs {
-		switch {
-		case q.ReturnData != nil && !*q.ReturnData:
-		case q.MetricStat != nil:
-			return q.MetricStat.Period, true
-		case q.Period != nil:
-			return *q.Period, true
-		}
-	}
-	return 0, false
 }
 
 // checkPromQLAlarm refuses every member EvaluationCriteria replaces and

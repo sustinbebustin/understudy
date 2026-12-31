@@ -147,9 +147,9 @@
 //     the listeners accept, and removed at shutdown, so a stale file never
 //     names a dead endpoint. New refuses a ready file whose directory it
 //     cannot write with a *ReadyFileError, before anything listens.
-//   - Shutdown marks the kernel as stopping first, so no function failure
-//     it causes is saved as a Step Functions task's own, cancels every
-//     request's context, so parked long polls end at once, gives requests
+//   - Shutdown marks the kernel as stopping first, so no Lambda failure it
+//     causes is saved as the function's own, cancels every request's
+//     context, so parked long polls end at once, gives requests
 //     in flight five seconds, stops the background work (the pool's watch,
 //     checkpoints, the sweep and the background DynamoDB Local start),
 //     removes the Lambda environments (the pool drains them; function

@@ -869,9 +869,17 @@ func streamVerdict(out *lambdaapi.InvokeOutput, report bool, seqs []string) esm.
 // last invocation's (recorded, lambda-stream-sources.md 5.2); otherwise b
 // is kept for its retry. A batch whose last retry fails is reported so
 // even when its records have also passed their age (inferred, ESMS-09).
-// The record names request, the last invocation's id.
+// The record names request, the last invocation's id. Once understudy is
+// stopping no batch is discarded, since the function may have failed on a
+// call understudy no longer serves: the checkpoint stays before b, which
+// the next start reads and invokes again (ADR 0022).
 func (p *pollers) failStream(ctx context.Context, c *kernel.Call, pl *poller, t target, kind esm.EventSourceKind, s *shardHeld, b esm.Batch[esm.StreamRecord], attempts int, request ids.LambdaRequestID, response esm.RetryAttemptsExhausted) {
-	if limit, ok := streamSettingsOf(kind).Retries.(esm.Attempts); ok && attempts > int(limit.N) {
+	limit, limited := streamSettingsOf(kind).Retries.(esm.Attempts)
+	switch {
+	case p.x.k.Stopping():
+		p.x.k.Log().LogAttrs(ctx, slog.LevelInfo, "an event source mapping keeps the stream batch that failed while understudy was stopping; a restart with --persist reads it again from the mapping's checkpoint",
+			pl.attrs(slog.String("shard", s.id), slog.Int("records", b.Len()))...)
+	case limited && attempts > int(limit.N):
 		p.discardStream(ctx, c, pl, t, kind, s.id, []esm.FailedBatch{p.failedBatch(pl, t, s.id, b.Records(), response, attempts, request)})
 		return
 	}

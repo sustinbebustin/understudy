@@ -138,8 +138,11 @@ func APIKeyRequired() GatewayAnswer {
 	return GatewayAnswer{Status: http.StatusForbidden, Body: `{"message":"Forbidden"}`, ErrorType: "ForbiddenException"}
 }
 
-// EventTooLarge answers an event over Lambda's 6 MB synchronous limit as a
-// refused invocation (inferred).
+// EventTooLarge answers an event over Lambda's 6 MB synchronous limit with
+// the proxy failure (inferred). No source says what a REST API answers, and
+// an HTTP API was recorded answering 413, not its answer to a refused
+// invocation (APIGW2-10), so RefusedInvocationSwitch's 500 does not follow
+// for it (APIGW1-35).
 func EventTooLarge() GatewayAnswer { return ProxyFailure() }
 
 // MaxBody is the largest request body the data plane accepts
@@ -212,6 +215,26 @@ func PermissionSwitch() fidelity.Switch[Permission] {
 	}
 }
 
+// RefusedInvocationSwitch is apigateway.lambda.refused-invocation (5.3):
+// the answer when Lambda refuses the invocation, so the function did not
+// run. The status and body are documented for every refusal ("If the
+// Lambda API rejects the invocation request, API Gateway returns a 500
+// error code", aws-doc services-apigateway-errors) and were seen on AWS for
+// a throttled function. ErrorType is inferred from the missing permission
+// APIGW1-15 recorded, and no refusal but these two has been observed, so
+// the switch is inferred.
+func RefusedInvocationSwitch() fidelity.Switch[GatewayAnswer] {
+	return fidelity.Switch[GatewayAnswer]{
+		Name:    "apigateway.lambda.refused-invocation",
+		Value:   GatewayAnswer{Status: http.StatusInternalServerError, Body: `{"message": "Internal server error"}`, ErrorType: "InternalServerErrorException"},
+		Label:   evidence.Inferred,
+		Ref:     researchRef + "53-failures",
+		Record:  "APIGW1-34",
+		Ops:     []string{invokeRestAPI},
+		Settles: fidelity.NoScenario{Reason: "unrecorded: x-amzn-ErrorType, and every refusal but a throttled one; the status and body are documented (apigateway-rest.md 5.3)"},
+	}
+}
+
 // MockSelectionSwitch is apigateway.mock.selection (6.2, 6.7). APIGW1-09,
 // APIGW1-11 and APIGW1-12 recorded on 2026-11-03 the 415 answer, media
 // type essence, the response template (which no longer needs a choice:
@@ -260,6 +283,7 @@ func (*Service) Switches() []fidelity.Entry {
 		APIStatusSwitch().Entry(),
 		RoutingSwitch().Entry(),
 		PermissionSwitch().Entry(),
+		RefusedInvocationSwitch().Entry(),
 		MockSelectionSwitch().Entry(),
 		ProxyUnrecordedSwitch().Entry(),
 	}

@@ -587,6 +587,30 @@ check_ecr() {
   rm -f -- "$answer"
 }
 
+# check_dynamodb STEP takes the switched table to the other billing mode and
+# back, each apply followed by a plan that must be empty: from provisioned at
+# 3 to on-demand and back to 3 after the create, and from on-demand to
+# provisioned at 5 and back after the update. ByTitle keeps its capacity on
+# every way back (dynamodb-local.md 6.2). It ends where the step left the
+# table.
+check_dynamodb() {
+  local step=$1 units phase capacities=(0 3)
+  if [[ "$step" == update ]]; then
+    capacities=(5 0)
+  fi
+  for units in "${capacities[@]}"; do
+    phase="switched-$step-$units"
+    run_phase dynamodb "$phase" apply -auto-approve -var "step=$step" -var "switched_capacity=$units" || {
+      echo "terraform apply with switched_capacity=$units failed: $(error_summary "$logs_dir/dynamodb/$phase.log")"
+      return 1
+    }
+    run_phase dynamodb "$phase-plan" plan -detailed-exitcode -var "step=$step" -var "switched_capacity=$units" || {
+      echo "plan after the apply with switched_capacity=$units is not empty, or failed: $(drift_summary "$logs_dir/dynamodb/$phase-plan.log")$(error_summary "$logs_dir/dynamodb/$phase-plan.log")"
+      return 1
+    }
+  done
+}
+
 # check SERVICE STEP runs check_SERVICE, when there is one, after an apply,
 # and records it as SERVICE/check-STEP.
 check() {

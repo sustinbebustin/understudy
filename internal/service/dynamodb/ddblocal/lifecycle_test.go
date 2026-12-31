@@ -298,6 +298,43 @@ func TestStopDuringACreateRemovesWhatTheCreateMakes(t *testing.T) {
 	}
 }
 
+// TestStartRemovesByNameWhatAnUnansweredCreateMade: a create that goes
+// unanswered until its context ends names no container, but the daemon may
+// make it all the same, so the failed start removes it by name.
+func TestStartRemovesByNameWhatAnUnansweredCreateMade(t *testing.T) {
+	d := presentDaemon(t)
+	m := manager(t, d, ddblocal.Config{})
+	answering(t, m, true)
+	creating, giveUp := context.WithCancel(t.Context())
+	defer giveUp()
+	ddblocal.SetCreateContext(m, func(context.Context) (context.Context, context.CancelFunc) { return creating, giveUp })
+	createHeld, finishCreate := d.HoldNext("POST /containers/create")
+	started := make(chan error, 1)
+	go func() { started <- m.Start(t.Context()) }()
+	<-createHeld
+	// Only now: the start has already removed a leftover container by name.
+	removeHeld, finishRemove := d.HoldNext("DELETE /containers/{id}")
+	giveUp()
+	select {
+	case <-removeHeld:
+	case err := <-started:
+		finishCreate()
+		t.Fatalf("Start = %v without a removal of what its create may have made", err)
+	}
+	finishCreate()
+	finishRemove()
+	if err := <-started; !errors.Is(err, context.Canceled) {
+		t.Errorf("Start = %v, want the unanswered create's error", err)
+	}
+	created := d.Created()
+	if len(created) != 1 {
+		t.Fatalf("the daemon created %d containers, want the held create's one", len(created))
+	}
+	if c, ok := d.Container(created[0].ID); ok {
+		t.Errorf("container %s (%s, %s) outlived the Start whose create went unanswered", c.ID, c.Name, c.State.Status)
+	}
+}
+
 // TestStartRetriesAfterAFailedStart: a failed start leaves the Manager
 // stopped, so the next Start tries again.
 func TestStartRetriesAfterAFailedStart(t *testing.T) {

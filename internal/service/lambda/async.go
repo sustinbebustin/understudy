@@ -205,6 +205,17 @@ func (requeued) isAttemptResult()       {}
 func (discarded) isAttemptResult()      {}
 func (vanished) isAttemptResult()       {}
 
+// wantsRetry reports whether r leaves its event to another attempt, while
+// its retries and its age last, rather than ending it.
+func wantsRetry(r attemptResult) bool {
+	switch r.(type) {
+	case functionFailed, requeued:
+		return true
+	case delivered, discarded, vanished:
+	}
+	return false
+}
+
 // asyncPlan is what becomes of an event after an attempt.
 //
 //sumtype:decl
@@ -330,6 +341,11 @@ func parseAsyncTimerID(id string) (aws.Scope, string, bool) {
 // onAsync claims a due event and starts its attempt as tracked work; an
 // event gone, already running or not yet due is left alone.
 func (x *Execution) onAsync(c *kernel.Call, key clock.TimerKey, due clock.Instant) {
+	if x.k.Stopping() {
+		// Lambda would refuse the attempt or cut it short, so the event
+		// stays queued and the next start attempts it.
+		return
+	}
 	scope, request, ok := parseAsyncTimerID(key.ID)
 	if !ok {
 		return
@@ -365,6 +381,17 @@ func (x *Execution) onAsync(c *kernel.Call, key clock.TimerKey, due clock.Instan
 		var result attemptResult = requeued{}
 		cfg := defaultAsyncConfig()
 		defer func() {
+			if wantsRetry(result) && x.k.Stopping() {
+				// understudy is stopping: the attempt was cut short or
+				// refused, or the function failed on a call understudy no
+				// longer serves, which its response does not tell from an
+				// error of its own. The event stays as it was queued, so the
+				// final checkpoint saves it and the next start attempts it
+				// again.
+				x.k.Log().LogAttrs(ctx, slog.LevelInfo, "an asynchronous Lambda invocation got no result while understudy was stopping; it stays queued with no retry spent, and a restart with --persist attempts it again",
+					slog.String("function", functionARN(scope, got.event.Function)), slog.String("request_id", string(got.event.RequestID)))
+				return
+			}
 			writes.Lock()
 			defer writes.Unlock()
 			x.settleAsync(ctx, c, scope, got.event.RequestID, result, cfg)

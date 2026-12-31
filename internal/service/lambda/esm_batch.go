@@ -27,9 +27,9 @@ import (
 
 // receive fills pl's batch: the messages carried from the last one, then
 // ReceiveMessage of up to ten at a time until the batch holds BatchSize,
-// reaches 6 MB or the queue has nothing receivable. Messages no filter
-// matches are deleted at once. received reports whether the queue
-// returned any message.
+// reaches 6 MB or the queue has nothing receivable, or until understudy
+// is stopping. Messages no filter matches are deleted at once. received
+// reports whether the queue returned any message.
 func (p *pollers) receive(ctx context.Context, c *kernel.Call, pl *poller, m *Mapping, filters esm.Filters, target kernel.Target) (received bool, err *awserr.Error) {
 	h := &pl.held
 	carried := h.carry
@@ -39,7 +39,7 @@ func (p *pollers) receive(ctx context.Context, c *kernel.Call, pl *poller, m *Ma
 			return false, err
 		}
 	}
-	for h.batch.Len() < int(m.BatchSize) && len(h.carry) == 0 {
+	for h.batch.Len() < int(m.BatchSize) && len(h.carry) == 0 && !p.x.k.Stopping() {
 		want := min(maxReceive, int(m.BatchSize)-h.batch.Len())
 		out, err := kernel.Invoke(ctx, p.x.k, c, sqsapi.OpReceiveMessage, target, &sqsapi.ReceiveMessageInput{
 			QueueUrl:                    esm.QueueURL(pl.queue),

@@ -414,9 +414,11 @@ func (s *Service) invokeFunction(ctx context.Context, c *kernel.Call, r *http.Re
 }
 
 // lambdaRefused answers an invocation Lambda refused: Lambda without
-// Docker is understudy's limit, so 501 naming it; any other refusal is the
-// proxy failure 502 (apigateway-rest.md 5.3). An emulator failure is
-// returned for the edge to render.
+// Docker is understudy's limit, so 501 naming it; any other refusal, such
+// as a throttle or a function that is not Active, answers switch
+// apigateway.lambda.refused-invocation's 500, not the 502 of a function
+// that ran (apigateway-rest.md 5.3). An emulator failure is returned for
+// the edge to render.
 func lambdaRefused(w http.ResponseWriter, t toFunction, err *awserr.Error) *awserr.Error {
 	if _, internal := err.Origin.(awserr.Internal); internal {
 		return err
@@ -426,7 +428,7 @@ func lambdaRefused(w http.ResponseWriter, t toFunction, err *awserr.Error) *awse
 			"understudy could not run the Lambda proxy integration of REST API %s, method %s %s: the function did not run and nothing was changed. Lambda answered: %s",
 			t.apiID, t.methodKey, t.resourcePath, err.Message))
 	}
-	return writeAnswer(w, ProxyFailure())
+	return writeAnswer(w, RefusedInvocationSwitch().Value)
 }
 
 // sourceARN is the aws:SourceArn API Gateway presents to the function's

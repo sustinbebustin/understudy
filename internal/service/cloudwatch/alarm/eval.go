@@ -223,6 +223,29 @@ func ConfigOf(in *cloudwatchapi.PutMetricAlarmInput) (Config, *NotEvaluableError
 	return cfg, nil
 }
 
+// WatchedPeriod is the period of the query an alarm on Metrics watches:
+// that of the array's first entry that returns data (ReturnData true, or
+// unset) and has a period of its own, a MetricStat's or an Expression's
+// Period. ok is false when none has one, as for an expression whose period
+// comes from the metrics it reads.
+//
+// PutMetricAlarm bounds the evaluation range by it and the notification's
+// Trigger prints it, so both read it here. The rule is inferred: no
+// recording covers an alarm on Metrics (cloudwatch-alarms.md 5.1; CWA-28).
+func WatchedPeriod(qs []cloudwatchapi.MetricDataQuery) (period int32, ok bool) {
+	for i := range qs {
+		q := &qs[i]
+		switch {
+		case q.ReturnData != nil && !*q.ReturnData:
+		case q.MetricStat != nil:
+			return q.MetricStat.Period, true
+		case q.Period != nil:
+			return *q.Period, true
+		}
+	}
+	return 0, false
+}
+
 // Bin is one period of an evaluation range. Bins are passed newest first:
 // bins[0] is d1, covering [T0 - Period, T0) (cloudwatch-alarms.md 3.2).
 //

@@ -35,46 +35,50 @@ func isBadRequest(err *awserr.Error) bool {
 	return err != nil && err.ID.Shape == badRequest.Shape && err.ID.Status == badRequest.Status && err.Message != ""
 }
 
-// Each member limit of 13.5 holds at its bounds and only there: name 1..128,
-// description 0..1024 and version 1..64 characters on CreateApi and
-// UpdateApi (apigateway-http.md 13.5). A refused UpdateApi changes nothing.
+// Each member limit of 13.5 holds at its bounds and only there: name 1..128
+// and description 0..1024 characters on CreateApi and UpdateApi, version
+// 1..64 on CreateApi and 0..64 on UpdateApi (apigateway-http.md 13.5). The
+// update's empty version is what Terraform sends to remove one, and AWS
+// takes it (inferred, 2.4). A refused UpdateApi changes nothing, and an
+// accepted empty description or version leaves the member out of GetApi
+// (inferred, 9.1).
 func TestAPIMemberLengthLimits(t *testing.T) {
 	limits := []struct {
-		member         string
-		minLen, maxLen int
-		create         func(v string) *apigatewayv2api.CreateApiInput
-		update         func(id, v string) *apigatewayv2api.UpdateApiInput
-		read           func(*apigatewayv2api.GetApiOutput) string
+		member                       string
+		minCreate, minUpdate, maxLen int
+		create                       func(v string) *apigatewayv2api.CreateApiInput
+		update                       func(id, v string) *apigatewayv2api.UpdateApiInput
+		read                         func(*apigatewayv2api.GetApiOutput) *string
 	}{
 		{
-			"name", 1, 128,
+			"name", 1, 1, 128,
 			func(v string) *apigatewayv2api.CreateApiInput {
 				return &apigatewayv2api.CreateApiInput{Name: v, ProtocolType: apigatewayv2api.ProtocolTypeHttp}
 			},
 			func(id, v string) *apigatewayv2api.UpdateApiInput {
 				return &apigatewayv2api.UpdateApiInput{ApiId: id, Name: new(v)}
 			},
-			func(o *apigatewayv2api.GetApiOutput) string { return *o.Name },
+			func(o *apigatewayv2api.GetApiOutput) *string { return o.Name },
 		},
 		{
-			"description", 0, 1024,
+			"description", 0, 0, 1024,
 			func(v string) *apigatewayv2api.CreateApiInput {
 				return &apigatewayv2api.CreateApiInput{Name: "t", ProtocolType: apigatewayv2api.ProtocolTypeHttp, Description: new(v)}
 			},
 			func(id, v string) *apigatewayv2api.UpdateApiInput {
 				return &apigatewayv2api.UpdateApiInput{ApiId: id, Description: new(v)}
 			},
-			func(o *apigatewayv2api.GetApiOutput) string { return deref(o.Description) },
+			func(o *apigatewayv2api.GetApiOutput) *string { return o.Description },
 		},
 		{
-			"version", 1, 64,
+			"version", 1, 0, 64,
 			func(v string) *apigatewayv2api.CreateApiInput {
 				return &apigatewayv2api.CreateApiInput{Name: "t", ProtocolType: apigatewayv2api.ProtocolTypeHttp, Version: new(v)}
 			},
 			func(id, v string) *apigatewayv2api.UpdateApiInput {
 				return &apigatewayv2api.UpdateApiInput{ApiId: id, Version: new(v)}
 			},
-			func(o *apigatewayv2api.GetApiOutput) string { return deref(o.Version) },
+			func(o *apigatewayv2api.GetApiOutput) *string { return o.Version },
 		},
 	}
 	for _, l := range limits {
@@ -84,18 +88,26 @@ func TestAPIMemberLengthLimits(t *testing.T) {
 				rapid.Check(t, func(rt *rapid.T) {
 					n := rapid.IntRange(0, l.maxLen+8).Draw(rt, "length")
 					v := strings.Repeat("v", n)
-					within := l.minLen <= n && n <= l.maxLen
+					within := l.minCreate <= n && n <= l.maxLen
 					if err := h.tryCreate(l.create(v)); within != (err == nil) || !within && !isBadRequest(err) {
-						rt.Fatalf("CreateApi with a %d-character %s = %v; want accepted only within %d..%d, else BadRequestException", n, l.member, err, l.minLen, l.maxLen)
+						rt.Fatalf("CreateApi with a %d-character %s = %v; want accepted only within %d..%d, else BadRequestException", n, l.member, err, l.minCreate, l.maxLen)
 					}
 					before := l.read(must(h, apigatewayv2api.OpGetApi, &apigatewayv2api.GetApiInput{ApiId: id}))
+					within = l.minUpdate <= n && n <= l.maxLen
 					_, err := h.Invoke(h.Context(), apigatewayv2api.OpUpdateApi, l.update(id, v))
 					if within != (err == nil) || !within && !isBadRequest(err) {
-						rt.Fatalf("UpdateApi with a %d-character %s = %v; want accepted only within %d..%d, else BadRequestException", n, l.member, err, l.minLen, l.maxLen)
+						rt.Fatalf("UpdateApi with a %d-character %s = %v; want accepted only within %d..%d, else BadRequestException", n, l.member, err, l.minUpdate, l.maxLen)
+					}
+					want := before
+					if within {
+						want = nil
+						if n > 0 {
+							want = &v
+						}
 					}
 					after := l.read(must(h, apigatewayv2api.OpGetApi, &apigatewayv2api.GetApiInput{ApiId: id}))
-					if within && after != v || !within && after != before {
-						rt.Fatalf("%s after UpdateApi = %q, want %q", l.member, after, map[bool]string{true: v, false: before}[within])
+					if (after == nil) != (want == nil) || deref(after) != deref(want) {
+						rt.Fatalf("%s after UpdateApi with %d characters = %s, want %s", l.member, n, quoted(after), quoted(want))
 					}
 				})
 			})
@@ -306,8 +318,9 @@ func TestApiEndpointFollowsTheAddressedEndpoint(t *testing.T) {
 
 // UpdateApi stores and returns every HTTP API member it takes, the braced
 // route selection expression as sent (apigateway-http.md 12 item 5), and
-// keeps what it does not carry; the API's settings survive Export and
-// Import (ADR 0009).
+// keeps what it does not carry; an empty description on an API without
+// one leaves the member out (inferred, 9.1); the API's settings survive
+// Export and Import (ADR 0009).
 func TestUpdateApiMembersRoundTrip(t *testing.T) {
 	run(t, func(h *harness) {
 		id := deref(must(h, apigatewayv2api.OpCreateApi, &apigatewayv2api.CreateApiInput{
@@ -320,8 +333,11 @@ func TestUpdateApiMembersRoundTrip(t *testing.T) {
 			DisableSchemaValidation: new(true), IpAddressType: &dual, Description: new(""),
 		})
 		if deref(out.RouteSelectionExpression) != "${request.method} ${request.path}" || deref(out.ApiKeySelectionExpression) != "$context.authorizer.usageIdentifierKey" ||
-			!deref(out.DisableSchemaValidation) || deref(out.IpAddressType) != dual || out.Description == nil || deref(out.Description) != "" {
+			!deref(out.DisableSchemaValidation) || deref(out.IpAddressType) != dual {
 			t.Errorf("UpdateApi = %+v, want each member it carried", out)
+		}
+		if out.Description != nil {
+			t.Errorf("UpdateApi with an empty description answered Description %q, want none", *out.Description)
 		}
 		if deref(out.Name) != "t" || deref(out.Version) != "1" || !maps.Equal(out.Tags, map[string]string{"k": "v"}) || out.CorsConfiguration == nil {
 			t.Errorf("UpdateApi = %+v, want name, version, tags and CORS kept", out)
@@ -350,6 +366,113 @@ func TestUpdateApiMembersRoundTrip(t *testing.T) {
 			t.Errorf("CorsConfiguration after Import = %+v, want the empty AllowHeaders kept and the unsent AllowMethods absent", cors)
 		}
 	})
+}
+
+// UpdateApi with an empty version and an empty description clears both:
+// the call succeeds, and its answer, GetApi and GetApis leave the two
+// members out, in the JSON too. Terraform sends that call, with
+// disableExecuteApiEndpoint false, when the arguments are removed from an
+// aws_apigatewayv2_api, and the provider's acceptance test
+// TestAccAPIGatewayV2API_allAttributesHTTP, whose passes against AWS are
+// posted, then reads both back empty and sets them again
+// (apigateway-http.md 2.4, 9.1). No recording shows it, nor whether AWS
+// leaves the members out or answers "": inferred, switch
+// apigatewayv2.api.empty-update, APIGW2-19 (14.19). Each alone clears its
+// own member and keeps the other, an API that has neither takes the call,
+// and the cleared members stay out across Export and Import (ADR 0009).
+// CreateApi still refuses an empty version (13.5).
+func TestUpdateApiClearsAnEmptyVersionAndDescription(t *testing.T) {
+	run(t, func(h *harness) {
+		create := func() string {
+			return deref(must(h, apigatewayv2api.OpCreateApi, &apigatewayv2api.CreateApiInput{
+				Name: "t", ProtocolType: apigatewayv2api.ProtocolTypeHttp, Description: new("test description"), Version: new("v1"),
+				DisableExecuteApiEndpoint: new(true),
+			}).ApiId)
+		}
+		// members reads GetApi's JSON as the client receives it.
+		members := func(id string) map[string]json.RawMessage {
+			code, body := h.wire(http.MethodGet, "/v2/apis/"+id, "")
+			var got map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(body), &got); err != nil || code != http.StatusOK {
+				t.Fatalf("GetApi = %d %s (%v), want 200 with the API", code, body, err)
+			}
+			return got
+		}
+		wantCleared := func(what string, description, version *string) {
+			t.Helper()
+			if description != nil || version != nil {
+				t.Errorf("%s: Description %s, Version %s; want neither member", what, quoted(description), quoted(version))
+			}
+		}
+
+		id := create()
+		code, body := h.wire(http.MethodPatch, "/v2/apis/"+id, `{"description":"","disableExecuteApiEndpoint":false,"version":""}`)
+		if code/100 != 2 {
+			t.Fatalf("UpdateApi with an empty description and version = %d %s, want it accepted", code, body)
+		}
+		var answer map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(body), &answer); err != nil {
+			t.Fatalf("UpdateApi answered %s: %v", body, err)
+		}
+		for what, got := range map[string]map[string]json.RawMessage{"UpdateApi's answer": answer, "GetApi": members(id)} {
+			for _, m := range []string{"description", "version"} {
+				if v, ok := got[m]; ok {
+					t.Errorf("%s carries %s %s, want the member left out", what, m, v)
+				}
+			}
+			if string(got["name"]) != `"t"` || string(got["disableExecuteApiEndpoint"]) != "false" {
+				t.Errorf("%s: name %s, disableExecuteApiEndpoint %s; want the name kept and the endpoint enabled", what, got["name"], got["disableExecuteApiEndpoint"])
+			}
+		}
+		for _, item := range h.listAPIs("") {
+			if deref(item.ApiId) == id {
+				wantCleared("GetApis", item.Description, item.Version)
+			}
+		}
+
+		sections, err := h.svc.Export()
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.svc.Reset(kernel.ResetScope{})
+		if err := h.svc.Import(sections); err != nil {
+			t.Fatal(err)
+		}
+		loaded := must(h, apigatewayv2api.OpGetApi, &apigatewayv2api.GetApiInput{ApiId: id})
+		wantCleared("GetApi after Export and Import", loaded.Description, loaded.Version)
+
+		again := must(h, apigatewayv2api.OpUpdateApi, &apigatewayv2api.UpdateApiInput{ApiId: id, Description: new("test description"), Version: new("v1")})
+		if deref(again.Description) != "test description" || deref(again.Version) != "v1" {
+			t.Errorf("set again: Description %s, Version %s; want test description and v1", quoted(again.Description), quoted(again.Version))
+		}
+
+		out := must(h, apigatewayv2api.OpUpdateApi, &apigatewayv2api.UpdateApiInput{ApiId: id, Version: new("")})
+		if out.Version != nil || deref(out.Description) != "test description" {
+			t.Errorf("an empty version alone: Version %s, Description %s; want no version and the description kept", quoted(out.Version), quoted(out.Description))
+		}
+		id = create()
+		out = must(h, apigatewayv2api.OpUpdateApi, &apigatewayv2api.UpdateApiInput{ApiId: id, Description: new("")})
+		if out.Description != nil || deref(out.Version) != "v1" {
+			t.Errorf("an empty description alone: Description %s, Version %s; want no description and the version kept", quoted(out.Description), quoted(out.Version))
+		}
+
+		bare := h.apiID("bare")
+		out = must(h, apigatewayv2api.OpUpdateApi, &apigatewayv2api.UpdateApiInput{ApiId: bare, Description: new(""), Version: new("")})
+		wantCleared("an API that had neither", out.Description, out.Version)
+
+		if err := h.tryCreate(&apigatewayv2api.CreateApiInput{Name: "t", ProtocolType: apigatewayv2api.ProtocolTypeHttp, Version: new("")}); !isBadRequest(err) {
+			t.Errorf("CreateApi with an empty version = %v, want BadRequestException", err)
+		}
+	})
+}
+
+// quoted renders an optional member: its value in quotes, or that it is
+// absent.
+func quoted(p *string) string {
+	if p == nil {
+		return "absent"
+	}
+	return strconv.Quote(*p)
 }
 
 // DeleteCorsConfiguration of an API without one succeeds (inferred); of no

@@ -111,6 +111,70 @@ func TestAnSNSActionListsItsActionItem(t *testing.T) {
 	}
 }
 
+// SetAlarmState on an alarm on Metrics, the one way such an alarm changes
+// state here, publishes a notification whose Trigger is the form AWS's
+// samples show: a numeric Period, the alarm's queries as Metrics and none
+// of the single-metric members (cloudwatch-alarms.md 5.1; the aws-lambda-go
+// fixture cloudwatch-alarm-sns-payload-multiple-metrics.json, whose alarm
+// this is). The Action item records that message (cloudwatch-alarms.md
+// 8.3).
+func TestAMetricsAlarmNotifiesWithItsQueries(t *testing.T) {
+	var published []string
+	publish := func(in *snsapi.PublishInput) *awserr.Error {
+		published = append(published, in.Message)
+		return nil
+	}
+	runActions(t, publish, func(h *harness) {
+		in := mathAlarm("math",
+			cloudwatchapi.MetricDataQuery{Id: "e1", Expression: new("m1*1"), Label: new("Expression1"), ReturnData: new(true)},
+			cloudwatchapi.MetricDataQuery{Id: "m1", ReturnData: new(false), MetricStat: &cloudwatchapi.MetricStat{
+				Metric: cloudwatchapi.Metric{
+					Namespace: new("AWS/EC2"), MetricName: new("NetworkOut"),
+					Dimensions: []cloudwatchapi.Dimension{{Name: "InstanceId", Value: "TestInstance"}},
+				},
+				Period: 60, Stat: "Average",
+			}},
+		)
+		in.Threshold, in.TreatMissingData, in.AlarmActions = new(0.0), new("missing"), []string{h.arnIn("sns", "alerts")}
+		must(h, cloudwatchapi.OpPutMetricAlarm, in)
+		must(h, cloudwatchapi.OpSetAlarmState, &cloudwatchapi.SetAlarmStateInput{AlarmName: "math", StateValue: cloudwatchapi.StateValueAlarm, StateReason: "set"})
+		synctest.Wait()
+
+		if len(published) != 1 {
+			h.Fatalf("published %d notifications, want one: %q", len(published), published)
+		}
+		var body struct{ Trigger json.RawMessage }
+		if err := json.Unmarshal([]byte(published[0]), &body); err != nil {
+			h.Fatalf("the notification is not JSON: %v: %s", err, published[0])
+		}
+		const want = `{"Period":60,"EvaluationPeriods":1,"ComparisonOperator":"GreaterThanThreshold","Threshold":0.0,` +
+			`"TreatMissingData":"missing","EvaluateLowSampleCountPercentile":"",` +
+			`"Metrics":[{"Expression":"m1*1","Id":"e1","Label":"Expression1","ReturnData":true},` +
+			`{"Id":"m1","MetricStat":{"Metric":{"Dimensions":[{"value":"TestInstance","name":"InstanceId"}],"MetricName":"NetworkOut","Namespace":"AWS/EC2"},` +
+			`"Period":60,"Stat":"Average"},"ReturnData":false}]}`
+		if string(body.Trigger) != want {
+			h.Errorf("Trigger =\n%s\nwant\n%s", body.Trigger, want)
+		}
+
+		items := h.history(&cloudwatchapi.DescribeAlarmHistoryInput{AlarmName: new("math"), HistoryItemType: new(cloudwatchapi.HistoryItemTypeAction)})
+		if len(items) != 1 {
+			h.Fatalf("Action items = %v, want one", summaries(items))
+		}
+		var data struct {
+			PublishedMessage string `json:"publishedMessage"`
+		}
+		var message struct {
+			Default string `json:"default"`
+		}
+		if err := json.Unmarshal([]byte(*items[0].HistoryData), &data); err != nil {
+			h.Fatalf("HistoryData is not JSON: %v: %s", err, *items[0].HistoryData)
+		}
+		if err := json.Unmarshal([]byte(data.PublishedMessage), &message); err != nil || message.Default != published[0] {
+			h.Errorf("publishedMessage.default =\n%s (%v)\nwant the published notification\n%s", message.Default, err, published[0])
+		}
+	})
+}
+
 // A Lambda action writes no Action item: every recorded Action item is an
 // SNS action's, and no recording shows a Lambda action's form
 // (cloudwatch-alarms.md 8.3).
