@@ -466,7 +466,11 @@ func (v *PutRuleOutput) Redact() *PutRuleOutput {
 
 // Redact returns v with its sensitive members cleared.
 func (v *PutServiceEventInternalInput) Redact() *PutServiceEventInternalInput {
-	return v
+	if v == nil {
+		return nil
+	}
+	c := v.redacted()
+	return &c
 }
 
 // Redact returns v with its sensitive members cleared.
@@ -617,6 +621,11 @@ func (v DescribeConnectionOutput) redacted() DescribeConnectionOutput {
 
 func (v ListTargetsByRuleOutput) redacted() ListTargetsByRuleOutput {
 	v.Targets = redactTargetList(v.Targets)
+	return v
+}
+
+func (v PutServiceEventInternalInput) redacted() PutServiceEventInternalInput {
+	v.SensitiveDetail = redactedPtr(v.SensitiveDetail)
 	return v
 }
 

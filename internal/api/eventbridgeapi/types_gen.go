@@ -1905,10 +1905,11 @@ type PutRuleOutput struct {
 
 // PutServiceEventInternalInput is the input of PutServiceEventInternal, com.amazonaws.eventbridge#PutServiceEventInternalRequest.
 type PutServiceEventInternalInput struct {
-	Source     string
-	DetailType string
-	Detail     string
-	Resources  []string
+	Source          string
+	DetailType      string
+	Detail          *string
+	SensitiveDetail *string
+	Resources       []string
 	// missing has a bit set per required member Deserialize did not
 	// find, so Validate tells absent from zero. Values built in Go
 	// leave it zero; Validate then treats a nil required list, map,

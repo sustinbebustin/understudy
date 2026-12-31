@@ -69,6 +69,8 @@ func statusChangeEvent(exec executionRef, rec *Execution) serviceevent.Event {
 	return serviceevent.Event{
 		Scope: exec.machine.scope, Principal: statesPrincipal, Via: ref.SFNExecution,
 		Source: eventSource, DetailType: eventDetailType, Resources: []string{arn},
+		// The model marks input, output, error and cause sensitive.
+		Sensitive: true,
 		Detail: docText(document.Map{
 			{Key: "executionArn", Value: document.String(arn)},
 			{Key: "stateMachineArn", Value: document.String(exec.machine.arn().String())},

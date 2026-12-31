@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,10 +47,10 @@ func TestPutServiceEventInternalGoesToTheDefaultBus(t *testing.T) {
 
 		detail := `{"alarmName":"cpu","state":{"value":"ALARM"}}`
 		h.putServiceEvent(&eventbridgeapi.PutServiceEventInternalInput{
-			Source: "aws.cloudwatch", DetailType: "CloudWatch Alarm State Change", Detail: detail, Resources: []string{alarmARN},
+			Source: "aws.cloudwatch", DetailType: "CloudWatch Alarm State Change", Detail: &detail, Resources: []string{alarmARN},
 		})
 		h.putServiceEvent(&eventbridgeapi.PutServiceEventInternalInput{
-			Source: "aws.cloudwatch", DetailType: "CloudWatch Alarm Configuration Change", Detail: `{"alarmName":"cpu","operation":"create"}`, Resources: []string{alarmARN},
+			Source: "aws.cloudwatch", DetailType: "CloudWatch Alarm Configuration Change", Detail: new(`{"alarmName":"cpu","operation":"create"}`), Resources: []string{alarmARN},
 		})
 		got := h.sink.take()
 		if want := []string{queueARN}; !slices.Equal(targetARNs(got), want) {
@@ -67,6 +68,39 @@ func TestPutServiceEventInternalGoesToTheDefaultBus(t *testing.T) {
 			e.Account != account || e.Region != "us-east-1" || !slices.Equal(e.Resources, []string{alarmARN}) ||
 			e.Time != now.Truncate(time.Second).Format(time.RFC3339) || !jsonEqual(gotDetail, wantDetail) {
 			t.Errorf("event = %+v", e)
+		}
+	})
+}
+
+// A service event comes with its detail in Detail or in SensitiveDetail: the
+// default bus receives the same detail from either, and an event with
+// neither or both is a bug of the sending service, answered as one.
+func TestPutServiceEventInternalTakesOneDetail(t *testing.T) {
+	run(t, func(h *harness) {
+		h.patternRule("alarms", `{"source": ["aws.cloudwatch"]}`)
+		h.target("alarms", eventbridgeapi.Target{Id: "q", Arn: queueARN})
+		detail := `{"alarmName":"cpu"}`
+		for _, in := range []eventbridgeapi.PutServiceEventInternalInput{{Detail: &detail}, {SensitiveDetail: &detail}} {
+			in.Source, in.DetailType = "aws.cloudwatch", "CloudWatch Alarm State Change"
+			h.putServiceEvent(&in)
+			got := h.sink.take()
+			if len(got) != 1 {
+				t.Fatalf("delivered %d events, want one", len(got))
+			}
+			if e := decode(t, got[0]); string(e.Detail) != detail {
+				t.Errorf("detail = %s, want %s", e.Detail, detail)
+			}
+		}
+		for _, in := range []eventbridgeapi.PutServiceEventInternalInput{{}, {Detail: &detail, SensitiveDetail: &detail}} {
+			in.Source, in.DetailType = "aws.cloudwatch", "CloudWatch Alarm State Change"
+			_, err := kernel.Invoke(h.Context(), h.Kernel, h.Call(eventbridgeapi.OpPutEvents.Descriptor()), eventbridgeapi.OpPutServiceEventInternal,
+				kernel.Target{Scope: h.Scope, As: kernel.AsPlatform{Name: "cloudwatch.amazonaws.com"}, Via: ref.CloudWatchAlarm}, &in)
+			if err == nil || !strings.Contains(err.Message, "exactly one of Detail and SensitiveDetail") {
+				t.Errorf("PutServiceEventInternal with Detail %t and SensitiveDetail %t = %v, want it refused", in.Detail != nil, in.SensitiveDetail != nil, err)
+			}
+			if got := h.sink.take(); len(got) != 0 {
+				t.Errorf("delivered %v, want nothing", got)
+			}
 		}
 	})
 }

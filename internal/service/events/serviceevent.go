@@ -25,12 +25,25 @@ func (s *Service) bindServiceEvents(b eventbridgeapi.Binder) {
 // (cloudwatch-alarms.md 12.4). Rules match it as they match PutEvents
 // events. The service is AWS, so its reserved aws. source is not refused.
 // The envelope's time is the admission instant to the second, as AWS's
-// examples show it (cloudwatch-alarms.md 6.2).
+// examples show it (cloudwatch-alarms.md 6.2). The detail comes in Detail,
+// or in SensitiveDetail, which the journal redacts; the event is the same.
 func (s *Service) putServiceEvent(ctx context.Context, c *kernel.Call, in *eventbridgeapi.PutServiceEventInternalInput) (*eventbridgeapi.PutServiceEventInternalOutput, *awserr.Error) {
-	detail, failure := parseDetail(in.Detail)
+	refused := func(why string) *awserr.Error {
+		return eventbridgeapi.ErrInternalException("the " + in.Source + " service event " + in.DetailType + " " + why +
+			", so it was not put on the default bus. This is a bug in understudy, please report it")
+	}
+	var text string
+	switch {
+	case in.Detail != nil && in.SensitiveDetail == nil:
+		text = *in.Detail
+	case in.Detail == nil && in.SensitiveDetail != nil:
+		text = *in.SensitiveDetail
+	default:
+		return nil, refused("does not carry exactly one of Detail and SensitiveDetail")
+	}
+	detail, failure := parseDetail(text)
 	if failure != nil {
-		return nil, eventbridgeapi.ErrInternalException("the " + in.Source + " service event " + in.DetailType +
-			" carries a Detail that is not a JSON object EventBridge accepts, so it was not put on the default bus. This is a bug in understudy, please report it")
+		return nil, refused("carries a detail that is not a JSON object EventBridge accepts")
 	}
 	scope := c.Scope()
 	ev := envelope.Event{
