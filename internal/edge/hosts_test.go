@@ -223,6 +223,37 @@ func TestUnmatchedRouteAnswerNamesAddressingStyle(t *testing.T) {
 	}
 }
 
+// S3's 501 for a browser form upload, POST Object, is its own answer too:
+// under the same condition it keeps its identity and names addressing
+// style, and either way the call is journaled as s3.PostObject, the
+// operation the request was read as.
+func TestUnmatchedFormUploadNamesAddressingStyle(t *testing.T) {
+	f := newHostFront(t)
+	upload := func(host string) *httptest.ResponseRecorder {
+		r := request(t, http.MethodPost, "/a", http.Header{"Content-Type": {"multipart/form-data; boundary=b"}}, "--b--\r\n", "")
+		r.Host = host
+		rec := httptest.NewRecorder()
+		f.handler.ServeHTTP(rec, r)
+		return rec
+	}
+	if rec := upload("understudy:4566"); rec.Code != http.StatusNotImplemented || !strings.Contains(rec.Body.String(), "POST Object") {
+		t.Fatalf("a form upload to /a on understudy = %d %s, want the service's own 501 naming POST Object", rec.Code, rec.Body)
+	}
+	rec := upload("reports.understudy:4566")
+	if body := rec.Body.String(); rec.Code != http.StatusNotImplemented || !strings.Contains(body, "<Code>NotImplemented</Code>") || !strings.Contains(body, "looks virtual-hosted") {
+		t.Errorf("a form upload to /a on reports.understudy = %d %s, want 501 NotImplemented naming addressing style", rec.Code, body)
+	}
+	calls := f.journal.Query(journal.Filter{Kind: journal.KindAPICall}).Events
+	if len(calls) != 2 {
+		t.Fatalf("journaled %d calls, want 2", len(calls))
+	}
+	for i := range calls {
+		if call, ok := calls[i].Detail.(journal.APICall); !ok || call.Op != (ref.OperationID{Service: "s3", Name: "PostObject"}) {
+			t.Errorf("call %d was journaled as %+v, want s3.PostObject", i, calls[i].Detail)
+		}
+	}
+}
+
 // The Hosts remembered are bounded, since clients choose them: past the
 // bound a new Host is neither a parent nor advised about, rather than
 // advised about every time, and an advised one stays quiet.
