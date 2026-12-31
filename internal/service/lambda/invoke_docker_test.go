@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sustinbebustin/understudy/internal/api/iamapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
 	"github.com/sustinbebustin/understudy/internal/aws"
@@ -86,7 +87,7 @@ def handler(event, context):
 
 // dockerStack is the whole Lambda path on a real Docker daemon: a running
 // kernel with the Lambda service, its Execution over the real runtime API,
-// launcher and pool, and stub CloudWatch Logs handlers.
+// launcher and pool, and stub IAM and CloudWatch Logs handlers.
 type dockerStack struct {
 	k     *kernel.Kernel
 	clock *clock.Clock
@@ -140,7 +141,7 @@ func newDockerStackWith(t *testing.T, o lambda.Options, extra ...stackServices) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	apis := []*registry.Service{lambdaapi.Service(), logsapi.Service()}
+	apis := []*registry.Service{lambdaapi.Service(), iamapi.Service(), logsapi.Service()}
 	for _, e := range extra {
 		apis = append(apis, e.apis...)
 	}
@@ -192,6 +193,7 @@ func newDockerStackWith(t *testing.T, o lambda.Options, extra ...stackServices) 
 		t.Fatal(err)
 	}
 	link.set(x)
+	newIAMRoles().stub(k)
 	logs := &logSink{}
 	logs.stub(k)
 	for _, e := range extra {

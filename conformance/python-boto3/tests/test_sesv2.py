@@ -20,10 +20,19 @@ def test_domain_identity_lifecycle(sesv2: Any, cleanup: Any) -> None:
     cleanup.add(sesv2.delete_email_identity, EmailIdentity=domain)
     assert created["IdentityType"] == "DOMAIN"
     assert created["VerifiedForSendingStatus"] is False
+    # NOT_STARTED in the create's answer, PENDING on the read after it (SES-13).
+    assert created["DkimAttributes"]["Status"] == "NOT_STARTED"
     # The ses.md 5.4 domain column: PENDING, three stable tokens, RSA_2048_BIT
     # both, a key generation time.
     got = sesv2.get_email_identity(EmailIdentity=domain)
+    # No custom MAIL FROM domain and no policy (SES-13): boto3 drops AWS's
+    # nulls, so the members AWS sends as null have no key.
+    assert got["MailFromAttributes"] == {"BehaviorOnMxFailure": "USE_DEFAULT_VALUE"}
+    assert got["Policies"] == {}
+    assert got["VerificationInfo"] == {}  # present, its four members null on AWS
     dkim = got["DkimAttributes"]
+    # The zone the domain's DKIM CNAME records point into (ses.md 5.4).
+    assert dkim["SigningHostedZone"] == "dkim.amazonses.com"
     assert got["VerificationStatus"] == "PENDING"
     assert dkim["Status"] == "PENDING"
     assert len(dkim["Tokens"]) == 3
@@ -54,8 +63,9 @@ def test_deleted_identity_is_not_found(sesv2: Any) -> None:
 
 def test_address_is_shared_with_v1(sesv2: Any, ses: Any, cleanup: Any) -> None:
     addr = uniq("conf-sesv2-address") + "@example.com"
-    sesv2.create_email_identity(EmailIdentity=addr)
+    created = sesv2.create_email_identity(EmailIdentity=addr)
     cleanup.add(sesv2.delete_email_identity, EmailIdentity=addr)
+    assert "DkimAttributes" not in created  # null on AWS (SES-12)
     # The ses.md 5.4 email column: a DKIM block with NOT_STARTED and no tokens.
     dkim = sesv2.get_email_identity(EmailIdentity=addr)["DkimAttributes"]
     assert dkim["Status"] == "NOT_STARTED"

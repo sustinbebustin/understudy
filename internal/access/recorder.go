@@ -23,7 +23,8 @@ type Mode interface{ isMode() }
 type Direct struct{}
 
 // AsCaller is a forward-access call AWS charges to the original caller: S3,
-// Secrets Manager and SQS calling KMS (iam-sts-kms.md 5.8).
+// Secrets Manager and SQS calling KMS (iam-sts-kms.md 5.8). One made while a
+// service principal delivers is that delivery's, an AsService.
 type AsCaller struct{}
 
 // AsExecutionRole is a call AWS makes as a function's execution role: event
@@ -33,7 +34,8 @@ type AsCaller struct{}
 type AsExecutionRole struct{}
 
 // AsService is a delivery a service principal makes from Source, gated by
-// the target's resource policy. SourceAccount is the aws:SourceAccount the
+// the target's resource policy, or a call the target forwards to store it,
+// such as SQS's to the key of an encrypted queue. SourceAccount is the aws:SourceAccount the
 // delivery sends, zero when it sends none (iam-enforcement-surfaces.md 8.1).
 type AsService struct {
 	Source        aws.ARN

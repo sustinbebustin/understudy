@@ -275,10 +275,18 @@ DynamoDB supports table, index and stream resource policies up to 20 KB with Blo
 | Lambda async destinations, DLQ | the function's **execution role**: `sqs:SendMessage`, `sns:Publish`, `lambda:InvokeFunction`, `events:PutEvents`, `s3:PutObject` + `s3:ListBucket` (+ `kms:GenerateDataKey` for an SSE-KMS bucket) | identity policy, not the target's resource policy | [async records](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html), aws-doc |
 | Lambda ESM polling SQS | execution role: `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:GetQueueAttributes` (the `AWSLambdaSQSQueueExecutionRole` statement, which also grants `logs:CreateLogGroup`, `logs:CreateLogStream`, `logs:PutLogEvents` on `*`); `kms:Decrypt` for an encrypted queue | | [AWSLambdaSQSQueueExecutionRole](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AWSLambdaSQSQueueExecutionRole.html), [SQS ESM](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html), aws-doc |
 | S3, SQS, SNS, Secrets Manager to KMS | the **caller's** credentials through a forward access session, with `kms:ViaService` = `<service>.<region>.amazonaws.com` and `aws:ViaAWSService` = true | | [KMS condition keys](https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html), [global keys](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html), aws-doc |
-| S3 / EventBridge into an SSE-KMS queue or topic | the service principal needs `kms:GenerateDataKey` and `kms:Decrypt` in the customer managed key's policy | | [S3 destination permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html), [EventBridge troubleshooting](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html), aws-doc |
+| SNS into an SSE-KMS queue (added 2026-12-26) | `sns.amazonaws.com` needs `kms:GenerateDataKey` and `kms:Decrypt` in the customer managed key's policy | on the KMS call: `aws:SourceAccount` = topic owner (aws-doc); `aws:SourceArn` = topic ARN (AWS CDK) | [SQS least-privilege policy](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-least-privilege-policy.html), [aws-cdk v2.170.0 sqs.ts L66-L76](https://github.com/aws/aws-cdk/blob/v2.170.0/packages/aws-cdk-lib/aws-sns-subscriptions/lib/sqs.ts#L66-L76) |
+| S3 / EventBridge into an SSE-KMS queue | the service principal needs `kms:GenerateDataKey` and `kms:Decrypt` in the customer managed key's policy | on the KMS call, inferred: the keys of the `sqs:SendMessage` above (IAM-ENF-43) | [S3 destination permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/grant-destinations-permissions-to-s3.html), [EventBridge troubleshooting](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html), [SQS key management](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-key-management.html), aws-doc for the grant |
+| S3 / EventBridge into an SSE-KMS topic | the same grant | EventBridge: none on the KMS call, "not supported for EventBridge-to-encrypted topics" (aws-doc) | the same pages, [SNS key management](https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html) |
 | SNS into an encrypted DLQ | "you must use a custom KMS with a key policy that grants the Amazon SNS service principal access to AWS KMS API actions" | | [SNS DLQ](https://docs.aws.amazon.com/sns/latest/dg/sns-dead-letter-queues.html), aws-doc |
 
 These match understudy's principal modes (`AsService`, `AsExecutionRole`, `AsCaller`, ADR 0004). `access.Advise` supplies `aws:SourceArn` always and `aws:SourceAccount` whenever the source ARN has an account (`internal/access/advise.go` L41-L44), which for EventBridge to Lambda follows the recording rather than the troubleshooting page (IAM-ENF-22, recorded 2026-11-03).
+
+The KMS call behind a delivery into an encrypted queue (added 2026-12-26; pages read that day):
+
+- SNS: AWS publishes a key policy that admits deliveries only if the KMS call carries `aws:SourceAccount`. Its statement `AllowSNSToSendToSQS` allows `sns.amazonaws.com` `kms:Decrypt` and `kms:GenerateDataKey` under `"StringEquals": {"aws:SourceAccount": "<account-id>"}`; the `Condition` "limits access to only the Amazon SNS service in the same AWS account" (SQS least-privilege policy). With the recommended feature flag `@aws-cdk/aws-sns-subscriptions:restrictSqsDescryption`, the AWS CDK adds the same grant to the queue's key under `ArnEquals` `aws:SourceArn` = the topic's ARN.
+- S3 and EventBridge: inferred. "When using SSE enabled Amazon SQS queues, the following services support `aws:SourceArn`: Amazon SNS, Amazon S3, CloudWatch Events, AWS Lambda, ..." (SQS key management), but no page shows the value, and S3's and EventBridge's own key policy examples have no condition. The page tells the reader to set the key to "the resource that is being encrypted", and its example, for the principal `sqs.amazonaws.com`, names an SQS queue ARN, which conflicts with the CDK's topic ARN. understudy sends the bucket or rule and its account, as on `sqs:SendMessage` (switch `sqs.sse-kms.delivery-source-keys`); IAM-ENF-43 would settle it.
+- EventBridge into an encrypted topic: "Adding the `aws:SourceAccount`, `aws:SourceArn`, and `aws:SourceOrgID` to a AWS KMS policy is not supported for EventBridge-to-encrypted topics" (SNS key management). understudy's SNS stores `KmsMasterKeyId` and calls no KMS, so it evaluates no key policy there; once it does, that pair's call must carry neither key.
 
 ### 8.2 SNS: a delivery the target refuses
 
@@ -437,6 +445,22 @@ The table and the API reference disagree on S3 `GetObjectAttributes`. The SAR ro
 
 The operations table is a union. The S3 permissions page states the conditions: `GetObject` needs `s3:GetObjectVersion` instead of `s3:GetObject` when `versionId` is given ("The `s3:GetObject` permission is not required in this scenario", [GetObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html)); `DeleteObject` likewise with `s3:DeleteObjectVersion`; `PutObject` needs `s3:PutObjectAcl` only with an ACL, `s3:PutObjectTagging` only with tags, `s3:PutObjectRetention`/`s3:PutObjectLegalHold` only with Object Lock settings, `kms:GenerateDataKey` only with a customer managed key; `CreateBucket` needs `s3:PutBucketAcl` only with an ACL, `s3:PutBucketObjectLockConfiguration` and `s3:PutBucketVersioning` only with Object Lock, `s3:PutBucketOwnershipControls` only with an ownership setting; `GetObject` needs `s3:GetObjectTagging` only "if you want to get the tag-set of an object" ([S3 required permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html), aws-doc). By the same reading, tag actions on Create* operations apply only when tags are sent, and `iam:PassRole` only when a role is passed (inferred; the SAR does not state conditions).
 
+### 10.5 Resources that depend on the input: DynamoDB secondary indexes
+
+Sources retrieved 2026-12-26. The SAR's DynamoDB page defines a resource type `index`, `arn:${Partition}:dynamodb:${Region}:${Account}:table/${TableName}/index/${IndexName}`, beside `table`, and lists it for six actions: `Query` ("use the primary key of a table or a secondary index to directly access items from that table or index"), `Scan` ("accessing every item in a table or a secondary index"), `DescribeContributorInsights` ("for a given table or global secondary index"), `UpdateContributorInsights`, `PartiQLSelect` and `SearchVectors` ([SAR DynamoDB](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazondynamodb.html), aws-doc). Its "Resource types (\*required)" column marks `table*` as required and lists `index` without the mark for the first five; only `SearchVectors` has `index*`. The mark does not say which ARN a call is evaluated on: `Query` carries `table*` too, and its documented policy names no table. So the page shows that the index is a resource of these actions, not that the index replaces the table. The vendored Service Reference (`third_party/aws-service-reference/actions.json`) keeps no resource types, so it shows none of this.
+
+Which ARN a call with `IndexName` is evaluated on:
+
+- **`Query`: the index ARN alone (aws-doc).** The developer guide's Example 5, "The following permissions policy allows queries on a secondary index (`TopScoreDateTimeIndex`)", has `"Action": ["dynamodb:Query"]` and `"Resource": ["arn:aws:dynamodb:us-west-2:123456789012:table/GameScores/index/TopScoreDateTimeIndex"]`, with no table ARN ([Specifying conditions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html)). A policy AWS evaluated on the table ARN could not allow such a query. The guide's policy for "a DynamoDB table called `Books` and all of that table's indexes" lists `table/Books` and `table/Books/index/*` as two resources, for `dynamodb:Query` and `dynamodb:Scan` among others ([Specific table and indexes](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/iam-policy-specific-table-indexes.html)), so the table ARN does not cover its indexes. A user's report quotes the denial AWS sent a role whose policy named the table only: "is not authorized to perform: dynamodb:Query on resource: arn:aws:dynamodb:us-east-1:XXX:table/customers/index/email_index" ([Serverless forum, 2020-03-30](https://forum.serverless.com/t/arn-for-query-on-dynamodb-index-not-working/10936); a quoted AWS answer, none of the labels of section 1).
+- **`Scan` and `DescribeContributorInsights`: unknown; understudy asks on the table ARN and then on the index ARN (inferred).** No AWS page shows an index-only policy for either. The evidence, by direction:
+  - For the index: the SAR lists `index` for both, and the Books policy grants `dynamodb:Scan` on `index/*`. The Contributor Insights page says "To describe CloudWatch Contributor Insights for DynamoDB for a given DynamoDB table or index, you must have `dynamodb:DescribeContributorInsights` permission", and its policy that "denies the `UpdateContributorInsights` action for a specific global secondary index" names `table/Books/index/Author-index` ([Contributor Insights IAM](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Contributor_Insights_IAM.html)); that is the sibling action, and a Deny, which shows the index is evaluated and not that the table is not.
+  - For the table: the one public report of a `Scan` of an index. A role allowed `dynamodb:Query` and `dynamodb:Scan` on `table/prod-table/index/gsi1` alone could query the index, and its scan was denied `dynamodb:Scan` on `table/prod-table`, the table's ARN, with the reason "no identity-based policy allows the dynamodb:Scan action"; the answer is to grant the table ARN too ([re:Post, "DynamoDB IAM to scan an index, but not the table", November 2023](https://repost.aws/questions/QUcQH3fmUdSGyT3XYwZ3Vhcg/dynamodb-iam-to-scan-an-index-but-not-the-table); a quoted AWS answer, none of the labels of section 1). Limits: the page refused every fetch on 2026-12-26 (HTTP 403), so this is read from search-engine extracts of it, which agree on the policy, on the working query and on the denial naming the table. The poster's exact call was not seen: the title and the extracts say the scan was of the index, none shows `IndexName` in it. The extracts disagree on whether a grant on the table alone then let the scan through, so whether AWS evaluates the index as well is unknown.
+  - The choice: both. A policy must name the table and the index, as the Books policy does, so understudy refuses every policy AWS could refuse whichever ARN AWS evaluates, and `iam policy` grants both. The table is asked first, so the index-only policy's denial names the table, as the report has it; a table-only policy's denial names the index. The cost is on the other side: if AWS evaluates one ARN alone, understudy refuses a policy naming just that one, and applies an explicit Deny on the other that AWS would not. `DescribeContributorInsights` has no report of its own and takes the same value, since it rests on the same SAR row shape.
+- **A call without `IndexName`: the table ARN** (IAM-ENF-04, IAM-ENF-14, recorded 2026-11-03, for other table operations).
+- The denial text for an index follows the recorded grammar (4.1) with the index ARN after `on resource:`; the forum quote has that form for `Query`. Not recorded.
+
+Not covered: `PartiQLSelect` on an index, whose table and index are inside the statement (understudy asks about PartiQL actions on any resource, coverage note of `ExecuteStatement`). AWS documents the index-only grant for it: "Example: Allow PartiQL for DynamoDB select statements on an index" grants `dynamodb:PartiQLSelect` on `table/Music/index/index1` alone ([PartiQL IAM](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-iam.html), aws-doc), so a `SELECT` from an index is evaluated on the index ARN, and a user allowed only that is refused by understudy where AWS allows it. Also not covered: `UpdateContributorInsights` and `SearchVectors`, which understudy does not bind. What AWS answers when the index does not exist, and whether a `TableName` given as an ARN changes anything, are unrecorded; understudy forms `<table ARN>/index/<IndexName>` either way and denies before it resolves (5.3). IAM-ENF-44 (13.38) records all of it; switch `dynamodb.authorize.index-resource` (12.8).
+
 ## 11. Terraform under enforcement
 
 - Bootstrap: one `sts:GetCallerIdentity` with the default `skip_credentials_validation = false`, which AWS never denies (5.1; [iam-sts-kms.md](iam-sts-kms.md) 3.1).
@@ -513,7 +537,7 @@ Under `enforce`, `access.Advise`'s `WouldDeny` stops being advice and becomes th
 | Lambda DLQ | event deleted; `DeadLetterErrors` | aws-doc (8.5) |
 | Lambda ESM | create/update refused with `InvalidParameterValueException` when the execution role lacks the three SQS actions; at runtime per `lambda.esm.permission-loss` | provider-source text fragments; inferred runtime |
 | S3/SQS/SNS/SM to KMS (`AsCaller`) | evaluate the caller against the key policy and identity policy with `kms:ViaService` and the service's encryption context; surface the service's wrapper error (SQS `KMS.AccessDeniedException` 400, SNS `KMSAccessDenied` 400) | aws-doc (3.2, 8.7) |
-| Service principal into an SSE-KMS queue or topic | evaluate the key policy for the service principal (`kms:GenerateDataKey`, `kms:Decrypt`); refusal is a failed delivery as above | aws-doc (8.1) |
+| Service principal into an SSE-KMS queue or topic | evaluate the key policy for the service principal (`kms:GenerateDataKey`, `kms:Decrypt`), into a queue with the delivery's `aws:SourceArn` and `aws:SourceAccount` (amended 2026-12-26); refusal is a failed delivery as above. understudy asks about `kms:GenerateDataKey` into a queue only: SNS calls no KMS | aws-doc (8.1); the source keys inferred for S3 and EventBridge |
 
 Context per delivery: `aws:SourceArn` always; `aws:SourceAccount` per switches `sns.delivery.source-account`, `events.delivery.source-account-lambda` (present, IAM-ENF-22, recorded 2026-11-03, contrary to the troubleshooting page) and `events.delivery.source-account-sqs`; S3 always sends both (aws-doc); `aws:PrincipalServiceName` and `aws:PrincipalIsAWSService` true.
 
@@ -546,7 +570,7 @@ What understudy can supply from the parsed send: `ses:ApiVersion` on every SES b
 
 - Generate each operation's IAM list from the SAR operations tables (10.2; `GetObjectAttributes` per switch `s3.get-object-attributes.actions`, 10.3) instead of the model-wide "whole generated list" over-grant (ARCHITECTURE.md 4 step 11, ADR 0004), and declare per input which listed actions a call used, using the conditions in 10.4 (version id, ACL, tags, Object Lock, KMS key, passed role, session tags, source identity).
 - Record forward-access KMS actions (10.3) against the touched key with the `kms:ViaService` the call implies, and `iam:PassRole` against the passed role with an `iam:PassedToService` condition in the rendered statement (the SAR's fixed values, 10.2).
-- Pair each action with the resources it applies to, not with every resource the call touches. The access recorder and pipeline step 8 cross them today (ARCHITECTURE.md 4), so a `CopyObject` also records and asks about `s3:PutObject` on its source and `s3:GetObject` on its destination. A policy granting `s3:GetObject` on the source and `s3:PutObject` on the destination alone would then be denied under `enforce`. That AWS asks for only those two pairs is inferred, from [iam-evaluation.md](iam-evaluation.md) 2.1 (a request needs "every (action, resource) pair it needs") and from the source/destination split 8.7 documents for `CopyObject`'s KMS actions.
+- Pair each action with the resources it applies to, not with every resource the call touches. The access recorder and pipeline step 8 cross them today (ARCHITECTURE.md 4), so a `CopyObject` also records and asks about `s3:PutObject` on its source and `s3:GetObject` on its destination. A policy granting `s3:GetObject` on the source and `s3:PutObject` on the destination alone would then be denied under `enforce`. That AWS asks for only those two pairs is inferred, from [iam-evaluation.md](iam-evaluation.md) 2.1 (a request needs "every (action, resource) pair it needs") and from the source/destination split 8.7 documents for `CopyObject`'s KMS actions. A DynamoDB read that names a secondary index is the same case with one action: the call touches its table and the index, and a `Query` applies to the index alone; a `Scan` or `DescribeContributorInsights` is paired with both, since which one AWS evaluates is unknown (10.5).
 - Exclude `sts:GetCallerIdentity` from rendered policies: it is never needed (5.1).
 - Exclude a forward-access KMS action on an AWS managed key: the key's own policy grants it to every principal of the account that calls through the key's service (7.5, iam-evaluation.md 4.3). A direct call to such a key stays in: the key's policy grants it nothing, and leaves metadata actions such as `kms:DescribeKey` to the identity policies (iam-sts-kms.md 5.4).
 - Render `resourcePolicies` requirements with the keys AWS sends (12.4); EventBridge sends `aws:SourceAccount` to Lambda too (IAM-ENF-22, recorded 2026-11-03).
@@ -589,6 +613,7 @@ Leave unbound (501): EventBridge `PutPermission`/`RemovePermission`, Logs `PutRe
 | `sqs.denial.query-text` | `AccessDenied`, `Sender`, 403, the grammar of 4.1 with the action in lower case | aws-recorded (IAM-ENF-02, recorded 2026-11-03) | 3.2, 4.3 | IAM-ENF-02 |
 | `sns.denial.text` | grammar with the action's prefix written `SNS` | aws-recorded (IAM-ENF-03, recorded 2026-11-03) | 3.2 | IAM-ENF-03 |
 | `dynamodb.denial.type` | `com.amazon.coral.service#AccessDeniedException`, 400 | aws-recorded (IAM-ENF-04, recorded 2026-11-03) | 3.2 | IAM-ENF-04 |
+| `dynamodb.authorize.index-resource` | `index-arn` for `Query`: with `IndexName` it is evaluated on `table/<table>/index/<index>` and not on the table. `table-and-index-arn` for `Scan` and `DescribeContributorInsights`: with `IndexName` they are evaluated on the table and on the index | aws-doc for `Query`; inferred for `Scan` and `DescribeContributorInsights`, against a public report of AWS deciding a `Scan` of an index on the table, with the index's part unknown | 10.5 | IAM-ENF-44 |
 | `kms.denial.status` | 400 | aws-recorded (IAM-ENF-05, recorded 2026-11-03) | 3.2 | IAM-ENF-05 |
 | `secretsmanager.denial.status` | 400 | aws-recorded (IAM-ENF-06, recorded 2026-11-03) | 3.2 | IAM-ENF-06 |
 | `logs.denial.status` | 400 | aws-recorded (IAM-ENF-07, recorded 2026-11-03) | 3.2 | IAM-ENF-07 |
@@ -607,6 +632,7 @@ Leave unbound (501): EventBridge `PutPermission`/`RemovePermission`, Logs `PutRe
 | `events.delivery.denied-code` | `NO_PERMISSIONS` | aws-recorded (IAM-ENF-22, recorded 2026-11-03) | 8.4 | IAM-ENF-22 |
 | `events.delivery.source-account-lambda` | `present` | aws-recorded (IAM-ENF-22, recorded 2026-11-03), contrary to the troubleshooting page | 8.1 | IAM-ENF-22 |
 | `events.delivery.source-account-sqs` | `present` | aws-recorded (IAM-ENF-22, recorded 2026-11-03) | 8.1 | IAM-ENF-22 |
+| `sqs.sse-kms.delivery-source-keys` | `as-send-message`: the KMS call for a delivery into an SSE-KMS queue carries the `aws:SourceArn` and `aws:SourceAccount` of its `sqs:SendMessage` (added 2026-12-26) | inferred for S3 and EventBridge; for SNS the account is aws-doc and the topic ARN the AWS CDK's | 8.1 | IAM-ENF-43, not recorded |
 | `events.put-targets.sns-policy` | `unchanged` | aws-recorded (IAM-ENF-23, recorded 2026-11-03) | 8.4 | IAM-ENF-23 |
 | `lambda.esm.create-denied-text` | `The function execution role does not have permissions to call ReceiveMessage on SQS` | aws-recorded (IAM-ENF-24, recorded 2026-11-03) | 4.3, 8.6 | IAM-ENF-24 |
 | `lambda.esm.permission-loss` | `stay-enabled` (polls fail, nothing invoked, fields unchanged) | inferred; the fields stayed unchanged, whether polls fail is unsettled (IAM-ENF-25, recorded 2026-11-03) | 8.6 | IAM-ENF-25 |
@@ -642,7 +668,7 @@ Leave unbound (501): EventBridge `PutPermission`/`RemovePermission`, Logs `PutRe
 
 ## 13. Recording queue
 
-Run in the recording-kit shell (`docs/recording-kit.md` sections 1-2: `$P`, `$R`, `$A`, `$Q`, `$REC`, `rec`, `recurl`, `$E`). Agents never run these. On a free-plan project, an `explicit deny in a service control policy` answer is the guardrail, not the service: note it as `n/a (free-plan SCP)`. The helpers need `jq` and GNU `date` (on macOS, `date -u -v-15M +%FT%TZ` for `date -u -d '-15 min' +%FT%TZ`). Run 13.1, the cases and the 13.2 teardown in a kit shell of its own: 13.1 sets `B`, `K` and `KA`, and 13.36 sets `G`, which other queues set to other values (recording-kit.md 2); a queue run inside this one's lifetime would have 13.2 schedule its key for deletion and leak this one's. Every case below names its expected cost and time; together they cost under USD 0.50 (one KMS key for its 7-day pending window, about USD 0.25, and fractions of a cent of requests) and take about 4 hours (IAM-ENF-22 and IAM-ENF-25 grew by an hour when amended on 2026-11-11).
+Run in the recording-kit shell (`docs/recording-kit.md` sections 1-2: `$P`, `$R`, `$A`, `$Q`, `$REC`, `rec`, `recurl`, `$E`). Agents never run these. On a free-plan project, an `explicit deny in a service control policy` answer is the guardrail, not the service: note it as `n/a (free-plan SCP)`. The helpers need `jq` and GNU `date` (on macOS, `date -u -v-15M +%FT%TZ` for `date -u -d '-15 min' +%FT%TZ`). Run 13.1, the cases and the 13.2 teardown in a kit shell of its own: 13.1 sets `B`, `K` and `KA`, and 13.36 sets `G`, which other queues set to other values (recording-kit.md 2); a queue run inside this one's lifetime would have 13.2 schedule its key for deletion and leak this one's. Every case below names its expected cost and time; together they cost under USD 0.50 (one KMS key for its 7-day pending window, about USD 0.25, and fractions of a cent of requests) and take about 4 hours (IAM-ENF-22 and IAM-ENF-25 grew by an hour when amended on 2026-11-11). IAM-ENF-43, added 2026-12-26, adds a second KMS key, about USD 0.25, and 20 minutes.
 
 ### 13.1 Shared setup
 
@@ -1469,3 +1495,113 @@ rm -f "$REC/_work/IAM-ENF/lg.py" "$REC/_work/IAM-ENF/lg.zip"
 ```
 
 The two `delete-log-group` calls answer `ResourceNotFoundException` when the group was never created or the loop already deleted it.
+
+### 13.37 IAM-ENF-43. Source keys of the KMS call behind a delivery into an encrypted queue
+
+Not recorded. Settles `sqs.sse-kms.delivery-source-keys` (8.1): which `aws:SourceAccount` and `aws:SourceArn` the `kms:GenerateDataKey` call carries when SNS, S3 and EventBridge deliver into an SSE-KMS queue. Each case sets the key policy's condition, then uses a new queue, so SQS holds no data key from the case before. The queue policy admits the three services without a condition, so a missing message means the key refused it.
+
+```sh
+KD=$(aws kms create-key --description "$P-enf-sk" --query KeyMetadata.KeyId --output text)
+for case in control account source queue; do
+  DQ="$Q/$P-enf-sk-$case"; DQA="arn:aws:sqs:$R:$A:$P-enf-sk-$case"
+  case $case in
+    control) cond='{}' ;;
+    account) cond="{\"StringEquals\":{\"aws:SourceAccount\":\"$A\"}}" ;;
+    source)  cond="{\"ArnEquals\":{\"aws:SourceArn\":[\"$ET_ARN\",\"$RULE_ARN\",\"arn:aws:s3:::$B\"]}}" ;;
+    queue)   cond="{\"ArnEquals\":{\"aws:SourceArn\":\"$DQA\"}}" ;;
+  esac
+  aws kms put-key-policy --key-id "$KD" --policy-name default --policy "$(jq -nc --arg a "arn:aws:iam::$A:root" --argjson c "$cond" \
+    '{Version:"2012-10-17",Statement:[{Effect:"Allow",Principal:{AWS:$a},Action:"kms:*",Resource:"*"},
+      {Effect:"Allow",Principal:{Service:["sns.amazonaws.com","s3.amazonaws.com","events.amazonaws.com"]},Action:["kms:GenerateDataKey","kms:Decrypt"],Resource:"*",Condition:$c}]}')"
+  aws sqs create-queue --queue-name "$P-enf-sk-$case" --attributes "$(jq -nc --arg k "$KD" --arg p "$(jq -nc --arg q "$DQA" \
+    '{Version:"2012-10-17",Statement:[{Effect:"Allow",Principal:{Service:["sns.amazonaws.com","s3.amazonaws.com","events.amazonaws.com"]},Action:"sqs:SendMessage",Resource:$q}]}')" \
+    '{KmsMasterKeyId:$k,Policy:$p}')"
+  sleep 60
+  SUB=$(aws sns subscribe --topic-arn "$ET_ARN" --protocol sqs --notification-endpoint "$DQA" --return-subscription-arn --query SubscriptionArn --output text)
+  aws events put-targets --rule "$P-enf-r" --targets "Id=sk,Arn=$DQA"
+  aws s3api put-bucket-notification-configuration --bucket "$B" --skip-destination-validation --notification-configuration \
+    "{\"QueueConfigurations\":[{\"QueueArn\":\"$DQA\",\"Events\":[\"s3:ObjectCreated:*\"]}]}"
+  sleep 60
+  aws sns publish --topic-arn "$ET_ARN" --message "sk-$case"
+  aws events put-events --entries "[{\"Source\":\"$P.enf\",\"DetailType\":\"t\",\"Detail\":\"{\\\"case\\\":\\\"sk-$case\\\"}\"}]"
+  printf x | aws s3 cp - "s3://$B/sk-$case"
+  sleep 60
+  for i in 1 2 3; do
+    rec "IAM-ENF/43-$case-$i" aws sqs receive-message --queue-url "$DQ" --max-number-of-messages 10 --wait-time-seconds 20
+  done
+  aws sns unsubscribe --subscription-arn "$SUB"; aws events remove-targets --rule "$P-enf-r" --ids sk
+  aws s3api put-bucket-notification-configuration --bucket "$B" --notification-configuration '{}'
+  aws sqs delete-queue --queue-url "$DQ"
+done
+```
+
+`notes.md` lists per case which of the three services arrived. All three must arrive in `control`, or the case proves nothing. `source` against `queue` says whether `aws:SourceArn` is the delivery's source or the queue; understudy expects all three in `account` and `source` and none in `queue`.
+
+Cost about USD 0.25 (one KMS key for its 7-day pending window), 20 minutes. Teardown: `aws kms schedule-key-deletion --key-id "$KD" --pending-window-in-days 7`.
+
+### 13.38 IAM-ENF-44. DynamoDB reads of a secondary index
+
+Settles `dynamodb.authorize.index-resource` (10.5): which ARN a `Query`, `Scan` and `DescribeContributorInsights` with `IndexName` is evaluated on, the denial text for an index, a `TableName` given as an ARN, an index that does not exist, and PartiQL `SELECT` on an index. Unrecorded. Table `$P-enf-ix` has the global secondary index `byg`. Role `index` holds the three read actions and `dynamodb:PartiQLSelect` on the index ARN only, role `table` on the table ARN only, and role `deny` on both with an explicit Deny of `dynamodb:Query` on the index ARN. Each step is noted `allowed` or `denied`, and for a denial the ARN after `on resource:` and the reason clause.
+
+```sh
+T="$P-enf-ix"; TA="arn:aws:dynamodb:$R:$A:table/$T"; IA="$TA/index/byg"
+aws dynamodb create-table --table-name "$T" --billing-mode PAY_PER_REQUEST \
+  --attribute-definitions AttributeName=k,AttributeType=S AttributeName=g,AttributeType=S \
+  --key-schema AttributeName=k,KeyType=HASH \
+  --global-secondary-indexes 'IndexName=byg,KeySchema=[{AttributeName=g,KeyType=HASH}],Projection={ProjectionType=ALL}'
+aws dynamodb wait table-exists --table-name "$T"
+aws dynamodb put-item --table-name "$T" --item '{"k":{"S":"a"},"g":{"S":"x"}}'
+READS='["dynamodb:Query","dynamodb:Scan","dynamodb:DescribeContributorInsights","dynamodb:PartiQLSelect"]'
+ixpol() {  # ixpol <resource JSON> [extra statement JSON]: allow the reads on the resource
+  jq -nc --argjson a "$READS" --argjson r "$1" --argjson more "${2:-[]}" \
+    '{Version:"2012-10-17",Statement:([{Effect:"Allow",Action:$a,Resource:$r}] + $more)}'
+}
+for role in index table deny; do
+  aws iam create-role --role-name "$P-enf-ix-$role" --assume-role-policy-document "$TRUST_ACCT"
+done
+aws iam put-role-policy --role-name "$P-enf-ix-index" --policy-name ix --policy-document "$(ixpol "\"$IA\"")"
+aws iam put-role-policy --role-name "$P-enf-ix-table" --policy-name ix --policy-document "$(ixpol "\"$TA\"")"
+aws iam put-role-policy --role-name "$P-enf-ix-deny" --policy-name ix --policy-document "$(ixpol "[\"$TA\",\"$TA/index/*\"]" \
+  "$(jq -nc --arg r "$IA" '[{Effect:"Deny",Action:"dynamodb:Query",Resource:$r}]')")"
+sleep 15
+XV='{":x":{"S":"x"}}'; AV='{":a":{"S":"a"}}'
+for role in index table deny; do
+  enf_assume "$P-enf-ix-$role"
+  rec IAM-ENF/44-$role-query-index as_role dynamodb query --table-name "$T" --index-name byg \
+    --key-condition-expression 'g = :x' --expression-attribute-values "$XV"
+  rec IAM-ENF/44-$role-query-index-arn as_role dynamodb query --table-name "$TA" --index-name byg \
+    --key-condition-expression 'g = :x' --expression-attribute-values "$XV"
+  rec IAM-ENF/44-$role-query-table as_role dynamodb query --table-name "$T" \
+    --key-condition-expression 'k = :a' --expression-attribute-values "$AV"
+  rec IAM-ENF/44-$role-scan-index as_role dynamodb scan --table-name "$T" --index-name byg
+  rec IAM-ENF/44-$role-scan-table as_role dynamodb scan --table-name "$T"
+  rec IAM-ENF/44-$role-insights-index as_role dynamodb describe-contributor-insights --table-name "$T" --index-name byg
+  rec IAM-ENF/44-$role-insights-table as_role dynamodb describe-contributor-insights --table-name "$T"
+  rec IAM-ENF/44-$role-query-missing-index as_role dynamodb query --table-name "$T" --index-name nope \
+    --key-condition-expression 'g = :x' --expression-attribute-values "$XV"
+  rec IAM-ENF/44-$role-partiql-index as_role dynamodb execute-statement --statement "SELECT * FROM \"$T\".\"byg\" WHERE g = 'x'"
+  rec IAM-ENF/44-$role-partiql-table as_role dynamodb execute-statement --statement "SELECT * FROM \"$T\" WHERE k = 'a'"
+done
+SVC=dynamodb enf_curl IAM-ENF/44-deny-raw -H "$J10" -H 'X-Amz-Target: DynamoDB_20120810.Query' \
+  -d "{\"TableName\":\"$T\",\"IndexName\":\"byg\",\"KeyConditionExpression\":\"g = :x\",\"ExpressionAttributeValues\":$XV}" "https://dynamodb.$R.amazonaws.com/"
+enf_assume "$P-enf-none"
+```
+
+`notes.md` records, per role and step, `allowed` or `denied` and the denial's resource. understudy expects:
+
+- Role `index`: allowed on the two index queries; denied on `query-table`, `scan-table` and `insights-table` naming `$TA`; denied on `scan-index` and `insights-index` naming `$TA`, the table it asks first; denied on `query-missing-index` naming `$TA/index/nope`.
+- Role `table`: allowed on the three table steps; denied on the two index queries, `scan-index` and `insights-index` naming `$IA`, and on `query-missing-index` naming `$TA/index/nope`.
+- Role `deny`: denied on the two index queries `with an explicit deny in an identity-based policy`; allowed on the rest, the missing index answering DynamoDB's own error.
+- Every role denied on the two PartiQL steps, the denial naming no resource: understudy asks about PartiQL on any resource, where AWS documents the index ARN for a `SELECT` from an index (10.5).
+
+`44-index-scan-index` and `44-table-scan-index` together settle the inferred value: `index` allowed and `table` denied is `index-arn`, as for `Query`; `index` denied naming `$TA` and `table` allowed is the table alone, as the public report reads; both denied is `table-and-index-arn`. The two `insights-index` steps settle `DescribeContributorInsights` the same way. The raw step is the last because it is signed by the `deny` session.
+
+Cost under USD 0.01, 10 minutes. Teardown:
+
+```sh
+aws dynamodb delete-table --table-name "$P-enf-ix"
+for role in index table deny; do
+  aws iam delete-role-policy --role-name "$P-enf-ix-$role" --policy-name ix
+  aws iam delete-role --role-name "$P-enf-ix-$role"
+done
+```

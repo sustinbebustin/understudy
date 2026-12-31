@@ -455,15 +455,20 @@ func (p *Pool) occupiedLocked() int {
 // takeIdleLocked leases the most recently used idle environment of key.
 // Callers hold p.mu.
 func (p *Pool) takeIdleLocked(key Key) *Env {
-	for i, e := range slices.Backward(p.idle) {
+	for _, e := range slices.Backward(p.idle) {
 		if e.key == key {
-			p.idle = slices.Delete(p.idle, i, i+1)
-			e.state = Reserved{}
-			e.leased = true
+			p.reserveLocked(e)
 			return e
 		}
 	}
 	return nil
+}
+
+// reserveLocked leases the idle environment e. Callers hold p.mu.
+func (p *Pool) reserveLocked(e *Env) {
+	p.idle = slices.DeleteFunc(p.idle, func(x *Env) bool { return x == e })
+	e.state = Reserved{}
+	e.leased = true
 }
 
 // capIdleLocked evicts the least recently used idle environments of fn

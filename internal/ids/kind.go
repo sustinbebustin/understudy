@@ -95,6 +95,9 @@ const (
 	KindSecurityGroupID
 	// KindSecurityGroupRuleID is the ids of EC2 security group rules.
 	KindSecurityGroupRuleID
+	// KindLifecycleRuleID is the ID S3 gives a lifecycle rule sent without
+	// one, whose form is inferred (s3.md 4.2.8).
+	KindLifecycleRuleID
 
 	// endKind follows the last kind and is no kind: kindCount counts up to
 	// it, so a new kind is one line above it plus its String case.
@@ -192,6 +195,8 @@ func (k Kind) String() string {
 		return "ec2-security-group-id"
 	case KindSecurityGroupRuleID:
 		return "ec2-security-group-rule-id"
+	case KindLifecycleRuleID:
+		return "s3-lifecycle-rule-id"
 	}
 	return fmt.Sprintf("kind(%d)", uint8(k))
 }

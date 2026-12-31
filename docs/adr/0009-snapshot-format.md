@@ -92,3 +92,7 @@ understudy needs a versioned, deterministic file for the whole emulator state an
 ## Amendment 2026-11-13: Lambda state version 9 adds directory code
 
 - Lambda's state version 9 adds directory code, the code a function created from the `hot-reload` bucket stores (ADR 0010, amendment 2026-11-13): a third variant of a version's code, holding the directory's resolved path. A version 8 section holds none, so Lambda's `Import` reads it as version 9 unchanged, as it reads versions 7 to 4 under the amendments above; a version 3 section is still migrated. Lambda's oldest readable version stays 3, so a snapshot load accepts versions 3 to 9. A binary before version 9 refuses a version 9 section by its version, rather than failing on a code variant it does not know.
+
+## Amendment 2026-12-26: SES state version 5 adds a domain's DKIM key lengths
+
+- SES's state version 5 adds the Easy DKIM key length a domain was created with and the last one asked for (`ses.md` 5.4). Both fields are optional, and an absent one means the default the older versions answered, so SES's `Import` reads a version 4 section as version 5. SES declares 4 as its oldest readable version. Versions 1 to 3 are still refused; releases since 0.2.0 write version 4.

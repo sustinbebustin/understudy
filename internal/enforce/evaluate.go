@@ -119,8 +119,15 @@ func (s *Sources) resourceOf(pair kernel.Pair, account aws.AccountID) (authz.Res
 
 // via maps how c reaches its service onto the request context's
 // (iam-enforcement-surfaces.md 9): a forward-access call with the endpoint of the service that
-// forwards it (kms:ViaService, iam-enforcement-surfaces.md 9.2), an
-// execution role's, a delivery with its source keys, else a direct call.
+// forwards it (kms:ViaService, iam-enforcement-surfaces.md 9.2) and the
+// source keys of the delivery it is made for (8.1), an execution role's, a
+// delivery with its source keys, else a direct call.
+//
+// SQS is the one service that forwards a call for a delivery. AWS says the
+// source keys are not supported for EventBridge to an encrypted topic
+// (8.1), so SNS, which stores KmsMasterKeyId and calls no KMS, must not
+// carry them for that pair once it does; the server's
+// TestEventBridgeSendsAnEncryptedTopicNoSourceKeys holds it to that.
 func via(c *kernel.Call) authz.Via {
 	switch m := c.Mode().(type) {
 	case kernel.AsCaller:
@@ -128,14 +135,22 @@ func via(c *kernel.Call) authz.Via {
 		if svc, ok := c.ForwardedBy(); ok {
 			forward.ViaService = svc.SigningName + "." + c.Scope().Region.String() + ".amazonaws.com"
 		}
+		if d, ok := c.ForwardedDelivery(); ok {
+			forward.For = new(deliveryOf(d))
+		}
 		return forward
 	case kernel.AsExecutionRole:
 		return authz.ExecutionRole{}
 	case kernel.AsService:
-		return authz.Delivery{Source: m.Source, SourceAccount: m.SourceAccount}
+		return deliveryOf(m)
 	case kernel.AsPlatform, nil:
 	}
 	return authz.Direct{}
+}
+
+// deliveryOf is the source keys m's delivery sends.
+func deliveryOf(m kernel.AsService) authz.Delivery {
+	return authz.Delivery{Source: m.Source, SourceAccount: m.SourceAccount}
 }
 
 // serviceOf is the service of c's operation; "" for a call that names no

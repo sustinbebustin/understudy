@@ -41,6 +41,9 @@ func TestSESv2DomainIdentityLifecycle(t *testing.T) {
 	if created.IdentityType != types.IdentityTypeDomain || created.VerifiedForSendingStatus {
 		t.Errorf("CreateEmailIdentity = %+v, want DOMAIN not verified for sending", created)
 	}
+	if d := created.DkimAttributes; d == nil || d.Status != types.DkimStatusNotStarted || aws.ToString(d.SigningHostedZone) != "dkim.amazonses.com" {
+		t.Errorf("CreateEmailIdentity DKIM = %+v, want NOT_STARTED in dkim.amazonses.com (SES-13)", d)
+	}
 
 	got, err := client.GetEmailIdentity(ctx, &sesv2.GetEmailIdentityInput{EmailIdentity: aws.String(domain)})
 	ok(t, err, "GetEmailIdentity")
@@ -49,6 +52,14 @@ func TestSESv2DomainIdentityLifecycle(t *testing.T) {
 		len(d.Tokens) != 3 || d.NextSigningKeyLength != types.DkimSigningKeyLengthRsa2048Bit ||
 		d.CurrentSigningKeyLength != types.DkimSigningKeyLengthRsa2048Bit || d.LastKeyGenerationTimestamp == nil {
 		t.Errorf("GetEmailIdentity = %+v, DKIM %+v; want the ses.md 5.4 domain column", got, d)
+	} else if zone := aws.ToString(d.SigningHostedZone); zone != "dkim.amazonses.com" {
+		t.Errorf("GetEmailIdentity SigningHostedZone = %q, want dkim.amazonses.com, which the DKIM CNAMEs point into (ses.md 5.4)", zone)
+	}
+	if m := got.MailFromAttributes; m == nil || m.BehaviorOnMxFailure != types.BehaviorOnMxFailureUseDefaultValue || m.MailFromDomain != nil || got.Policies == nil {
+		t.Errorf("GetEmailIdentity MailFromAttributes = %+v, Policies = %v; want the default behavior, no domain and an empty map (SES-13)", m, got.Policies)
+	}
+	if v := got.VerificationInfo; v == nil || v.LastCheckedTimestamp != nil || v.LastSuccessTimestamp != nil || v.ErrorType != "" || v.SOARecord != nil {
+		t.Errorf("GetEmailIdentity VerificationInfo = %+v, want it present and empty (SES-13)", v)
 	}
 
 	listed, err := client.ListEmailIdentities(ctx, &sesv2.ListEmailIdentitiesInput{PageSize: aws.Int32(1000)})
@@ -80,20 +91,56 @@ func TestSESv2DomainIdentityLifecycle(t *testing.T) {
 	}
 }
 
-// An address made through v2 has a DKIM block with NOT_STARTED and no
-// tokens (ses.md 5.4 table), and v1 reads it Pending: one store behind
-// both APIs (2.3, switch ses.store.shared-v1-v2).
+// The Easy DKIM key length asked for, at creation or later, reads back as
+// the next one (ses.md 5.4), and the put names the domain's hosted zone.
+func TestSESv2NextSigningKeyLength(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	client := sesv2.NewFromConfig(awsCfg)
+	domain := name(t, "sesv2-key") + ".example.org"
+
+	_, err := client.CreateEmailIdentity(ctx, &sesv2.CreateEmailIdentityInput{
+		EmailIdentity:         aws.String(domain),
+		DkimSigningAttributes: &types.DkimSigningAttributes{NextSigningKeyLength: types.DkimSigningKeyLengthRsa2048Bit},
+	})
+	ok(t, err, "CreateEmailIdentity")
+	t.Cleanup(func() {
+		_, _ = client.DeleteEmailIdentity(context.Background(), &sesv2.DeleteEmailIdentityInput{EmailIdentity: aws.String(domain)})
+	})
+	put, err := client.PutEmailIdentityDkimSigningAttributes(ctx, &sesv2.PutEmailIdentityDkimSigningAttributesInput{
+		EmailIdentity:           aws.String(domain),
+		SigningAttributesOrigin: types.DkimSigningAttributesOriginAwsSes,
+		SigningAttributes:       &types.DkimSigningAttributes{NextSigningKeyLength: types.DkimSigningKeyLengthRsa1024Bit},
+	})
+	ok(t, err, "PutEmailIdentityDkimSigningAttributes")
+	if zone := aws.ToString(put.SigningHostedZone); zone != "dkim.amazonses.com" {
+		t.Errorf("PutEmailIdentityDkimSigningAttributes SigningHostedZone = %q, want dkim.amazonses.com", zone)
+	}
+	got, err := client.GetEmailIdentity(ctx, &sesv2.GetEmailIdentityInput{EmailIdentity: aws.String(domain)})
+	ok(t, err, "GetEmailIdentity")
+	if d := got.DkimAttributes; d == nil || d.NextSigningKeyLength != types.DkimSigningKeyLengthRsa1024Bit {
+		t.Errorf("GetEmailIdentity DKIM = %+v, want RSA_1024_BIT next", d)
+	}
+}
+
+// An address made through v2 answers its create without a DKIM block (SES-12)
+// and reads one with NOT_STARTED and no tokens (ses.md 5.4 table), and v1
+// reads it Pending: one store behind both APIs (2.3, switch
+// ses.store.shared-v1-v2).
 func TestSESv2EmailIdentitySharedWithV1(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	client := sesv2.NewFromConfig(awsCfg)
 	addr := name(t, "sesv2-address") + "@example.com"
 
-	_, err := client.CreateEmailIdentity(ctx, &sesv2.CreateEmailIdentityInput{EmailIdentity: aws.String(addr)})
+	created, err := client.CreateEmailIdentity(ctx, &sesv2.CreateEmailIdentityInput{EmailIdentity: aws.String(addr)})
 	ok(t, err, "CreateEmailIdentity")
 	t.Cleanup(func() {
 		_, _ = client.DeleteEmailIdentity(context.Background(), &sesv2.DeleteEmailIdentityInput{EmailIdentity: aws.String(addr)})
 	})
+	if created.DkimAttributes != nil {
+		t.Errorf("CreateEmailIdentity of an address: DKIM = %+v, want none", created.DkimAttributes)
+	}
 	got, err := client.GetEmailIdentity(ctx, &sesv2.GetEmailIdentityInput{EmailIdentity: aws.String(addr)})
 	ok(t, err, "GetEmailIdentity")
 	if d := got.DkimAttributes; got.IdentityType != types.IdentityTypeEmailAddress || d == nil || d.Status != types.DkimStatusNotStarted ||

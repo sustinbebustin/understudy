@@ -168,9 +168,7 @@ type Key struct {
 }
 
 // NewKey derives the key of spec. Every field of the Spec is part of the
-// key, the credentials included: the Lambda service must keep a function
-// generation's credentials stable, or no two invocations share a warm
-// environment.
+// key, the credentials included.
 func NewKey(spec launcher.Spec) Key {
 	return Key{Function: spec.Function.ARN(), Version: spec.Function.Version, Generation: spec.Generation, SpecHash: specHash(spec)}
 }

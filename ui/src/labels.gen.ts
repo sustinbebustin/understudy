@@ -36,6 +36,7 @@ export const vias = [
   "cloudwatch-alarm",
   "scheduler-target",
   "ssm-parameter",
+  "lambda-role",
 ] as const;
 
 export const mechanisms = [
@@ -105,4 +106,5 @@ export const idKinds = [
   "scheduler-flex-offset",
   "ec2-security-group-id",
   "ec2-security-group-rule-id",
+  "s3-lifecycle-rule-id",
 ] as const;

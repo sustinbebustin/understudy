@@ -44,8 +44,11 @@ type Call struct {
 	// forwarder is the service of the call that made this forward-access
 	// call (AsCaller); nil for every other call.
 	forwarder *registry.Service
-	op        *registry.Operation // nil only for an operation the service does not model
-	opID      ref.OperationID
+	// forwardedFor is the delivery whose call made this forward-access
+	// call; the zero AsService for every other call.
+	forwardedFor AsService
+	op           *registry.Operation // nil only for an operation the service does not model
+	opID         ref.OperationID
 	// label names the call in diagnostics: its operation, or the timer kind
 	// of a timer callback.
 	label string
@@ -179,6 +182,16 @@ func (c *Call) Mode() PrincipalMode { return c.mode }
 // (AsCaller), as kms:ViaService names it, and false for every other call
 // and for one a timer callback made.
 func (c *Call) ForwardedBy() (*registry.Service, bool) { return c.forwarder, c.forwarder != nil }
+
+// ForwardedDelivery returns the delivery this forward-access call
+// (AsCaller) is made for, when the call that made it is one a service
+// principal delivers (AsService): KMS generating the data key SQS needs to
+// store what SNS delivers. The original principal is then the service
+// principal, and the source keys it sent are its own
+// (iam-enforcement-surfaces.md 8.1). It is false for every other call.
+func (c *Call) ForwardedDelivery() (AsService, bool) {
+	return c.forwardedFor, c.forwardedFor != (AsService{})
+}
 
 // Op returns the operation's descriptor. It is nil only for a request that
 // names an operation its service does not model, which never reaches a

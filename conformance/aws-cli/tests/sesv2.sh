@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SES v2: email identities (CreateEmailIdentity, GetEmailIdentity,
-# ListEmailIdentities, DeleteEmailIdentity), email templates, the tag
+# ListEmailIdentities, DeleteEmailIdentity,
+# PutEmailIdentityDkimSigningAttributes), email templates, the tag
 # operations on an identity or template ARN, GetAccount, and SendEmail with
 # Simple, Raw and Template content. This CLI sends ListEmailIdentities as
 # POST /v2/email/list-identities (ses.md 3.2).
@@ -12,6 +13,8 @@ test_domain_identity_lifecycle() {
   aws_ok sesv2 create-email-identity --email-identity "$domain" --tags Key=env,Value=dev
   assert_jq '.IdentityType' 'DOMAIN'
   assert_jq '.VerifiedForSendingStatus' 'false'
+  # NOT_STARTED in the create's answer, PENDING on the read after it (SES-13).
+  assert_jq '.DkimAttributes.Status' 'NOT_STARTED'
   # The ses.md 5.4 domain column: PENDING, three stable tokens, RSA_2048_BIT.
   aws_ok sesv2 get-email-identity --email-identity "$domain"
   assert_jq '.VerificationStatus' 'PENDING'
@@ -19,6 +22,12 @@ test_domain_identity_lifecycle() {
   assert_jq '.DkimAttributes.Tokens | length' '3'
   assert_jq '.DkimAttributes.NextSigningKeyLength' 'RSA_2048_BIT'
   assert_jq '.DkimAttributes.CurrentSigningKeyLength' 'RSA_2048_BIT'
+  # The zone the DKIM CNAME records point into (ses.md 5.4), and no custom
+  # MAIL FROM domain, no policy and nothing checked yet (SES-13).
+  assert_jq '.DkimAttributes.SigningHostedZone' 'dkim.amazonses.com'
+  assert_jq '.MailFromAttributes | tojson' '{"BehaviorOnMxFailure":"USE_DEFAULT_VALUE"}'
+  assert_jq '.Policies | tojson' '{}'
+  assert_jq '.VerificationInfo | tojson' '{}'
   tokens=$(jq -c '.DkimAttributes.Tokens' <<<"$AWS_OUT")
   aws_ok sesv2 get-email-identity --email-identity "$domain"
   assert_jq '.DkimAttributes.Tokens | tojson' "$tokens"
@@ -37,10 +46,28 @@ test_domain_identity_lifecycle() {
   aws_error NotFoundException 404 sesv2 get-email-identity --email-identity "$domain"
 }
 
+test_dkim_key_length_reads_back() {
+  local domain
+  domain="$(new_name sesv2-key).example.org"
+  # The length asked for, at creation or by the put, is the next one
+  # (ses.md 5.4).
+  aws_ok sesv2 create-email-identity --email-identity "$domain" \
+    --dkim-signing-attributes NextSigningKeyLength=RSA_1024_BIT
+  aws_ok sesv2 get-email-identity --email-identity "$domain"
+  assert_jq '.DkimAttributes.NextSigningKeyLength' 'RSA_1024_BIT'
+  aws_ok sesv2 put-email-identity-dkim-signing-attributes --email-identity "$domain" \
+    --signing-attributes-origin AWS_SES --signing-attributes NextSigningKeyLength=RSA_2048_BIT
+  assert_jq '.SigningHostedZone' 'dkim.amazonses.com'
+  aws_ok sesv2 get-email-identity --email-identity "$domain"
+  assert_jq '.DkimAttributes.NextSigningKeyLength' 'RSA_2048_BIT'
+  aws_ok sesv2 delete-email-identity --email-identity "$domain"
+}
+
 test_address_is_shared_with_v1() {
   local addr
   addr="$(new_name sesv2-address)@example.com"
   aws_ok sesv2 create-email-identity --email-identity "$addr"
+  assert_jq '.DkimAttributes' 'null' # null on AWS too (SES-12)
   # The ses.md 5.4 email column: a DKIM block with NOT_STARTED and no tokens.
   aws_ok sesv2 get-email-identity --email-identity "$addr"
   assert_jq '.DkimAttributes.Status' 'NOT_STARTED'

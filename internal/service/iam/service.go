@@ -49,14 +49,16 @@ func New(d kernel.ServiceDeps, opts Options) *Service {
 	s.bindPolicies(b)
 	s.bindUsers(b)
 	s.bindAccessKeys(b)
+	s.bindUnheld(b)
 	s.bindInstanceProfiles(b)
 	s.bindTags(b)
 	s.declareAuthorization(d.Binder)
 	return s
 }
 
-// Switches lists the behaviors of IAM evaluation chosen without
-// AWS-recorded evidence: IAM's denial identity (iam-enforcement-surfaces.md
+// Switches lists the behaviors chosen without AWS-recorded evidence: the
+// answers for credentials no user holds (unheldSwitches) and those of IAM
+// evaluation, which are IAM's denial identity (iam-enforcement-surfaces.md
 // 12.8) and the evaluation switches (authz.Switches), which IAM reports.
 // The rules a policy document is evaluated by govern the operations that
 // store one; the grammar and the enforcement order govern every operation
@@ -84,11 +86,12 @@ func (s *Service) Switches() []fidelity.Entry {
 		}
 		out = append(out, e)
 	}
-	return append(out, authz.RecordedDenyFirstSwitch("iam.enforce.missing-resource.by-name",
+	out = append(out, authz.RecordedDenyFirstSwitch("iam.enforce.missing-resource.by-name",
 		"GetRole of a missing role, named \"role <name>\"",
 		"the other operations naming a user, role or instance profile by name (\"user <name>\", \"instance-profile <name>\"), "+
 			"and the ARN a missing entity is evaluated on, at the path / (missingPath)",
 		byName))
+	return append(out, unheldSwitches()...)
 }
 
 // documentOps are the IAM operations that store a policy document IAM

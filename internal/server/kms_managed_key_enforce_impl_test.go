@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -231,6 +232,41 @@ func TestEnforceManagedKeyRefusesADirectUse(t *testing.T) {
 	}
 	if after := named("after its first use", encrypt()); after != before {
 		t.Errorf("the denials name %s before the first use and %s after it, want one key", before, after)
+	}
+}
+
+// An AWS managed key's policy grants the account's principals only through
+// the key's own service; read directly or through another service, its
+// metadata is delegated to the account's identity policies (the statement
+// "Allow direct access to key metadata to the account", iam-sts-kms.md 5.4).
+// CloudWatch Logs describes the kmsKeyId of a new log group as the caller,
+// so under aws/s3 the caller needs kms:DescribeKey of its own, and the
+// rendered policy grants it. The S3 calls that need no kms permission are
+// TestEnforceManagedKeyServesCallersOfItsService.
+func TestPolicyGrantsAnotherServicesDescribeKey(t *testing.T) {
+	c, endpoint, u := enforced(t, server.IAMEnforceEnforce)
+	var described struct{ KeyMetadata struct{ Arn string } }
+	if w := jsonCall(t, dummy, endpoint, "kms", "1.1", "TrentService.DescribeKey", `{"KeyId":"alias/aws/s3"}`); w.status != http.StatusOK || json.Unmarshal([]byte(w.body), &described) != nil {
+		t.Fatalf("DescribeKey = %d %s", w.status, w.body)
+	}
+	create := func() wire {
+		t.Helper()
+		return jsonCall(t, u, endpoint, "logs", "1.1", "Logs_20140328.CreateLogGroup", `{"logGroupName":"/managed","kmsKeyId":"`+described.KeyMetadata.Arn+`"}`)
+	}
+	putUserPolicy(t, endpoint, allowOnly("logs:*", ""))
+	if w := create(); w.status == http.StatusOK || !strings.Contains(w.body, "kms:DescribeKey") {
+		t.Fatalf("CreateLogGroup without kms:DescribeKey = %d %s; want it refused naming the action", w.status, w.body)
+	}
+	putUserPolicy(t, endpoint, allowOnly("logs:*", `,{"Effect":"Allow","Action":"kms:DescribeKey","Resource":"*"}`))
+	if w := create(); w.status != http.StatusOK {
+		t.Fatalf("CreateLogGroup with kms:DescribeKey = %d %s; want 200", w.status, w.body)
+	}
+	policy, err := c.IAMPolicy(t.Context(), "arn:aws:iam::000000000000:user/u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := policyPairs(t, policy.Document); !slices.Contains(got, "kms:DescribeKey arn:aws:kms:us-east-1:000000000000:key/*") {
+		t.Errorf("the policy grants %q, want kms:DescribeKey on the account's keys among them", got)
 	}
 }
 

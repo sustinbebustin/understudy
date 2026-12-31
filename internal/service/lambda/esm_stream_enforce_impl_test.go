@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sustinbebustin/understudy/internal/api/dynamodbstreamsapi"
+	"github.com/sustinbebustin/understudy/internal/api/iamapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
 	"github.com/sustinbebustin/understudy/internal/api/snsapi"
@@ -90,7 +91,7 @@ func runGatedStream(t *testing.T, gate *actionGate, f esm.StreamFidelity, fn fun
 			fn(&streamHarness{execHarness: h, stream: stream, rec: rec, topics: topics, queues: queues})
 		}, func(c *execConfig) { c.svc.Streams = f })
 	}, kerneltest.Deliver(box), kerneltest.Authorizer(gate),
-		kerneltest.Services(lambdaapi.Service(), logsapi.Service(), sqsapi.Service(), snsapi.Service(), dynamodbstreamsapi.Service()))
+		kerneltest.Services(lambdaapi.Service(), iamapi.Service(), logsapi.Service(), sqsapi.Service(), snsapi.Service(), dynamodbstreamsapi.Service()))
 }
 
 // streamRoleDenied is CreateEventSourceMapping's and

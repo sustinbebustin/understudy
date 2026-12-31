@@ -146,6 +146,35 @@ SQS queues, S3 buckets, S3 keys and KMS keys answer not-found first, as AWS does
 
 IAM and Secrets Manager deny first, as AWS does: a caller not allowed `iam:GetRole` gets the denial whether or not the role exists, naming it `role <name>`, and Secrets Manager names the secret as the `SecretId` gave it, existing or not. A caller allowed the action gets `NoSuchEntity` or `ResourceNotFoundException`. Which ARN AWS evaluates for a missing resource is unrecorded: understudy asks about a missing user, role or instance profile on its ARN at the path `/`, and a missing secret on the ARN its `SecretId` implies, without a suffix, so a grant on `*`, `role/*` or `secret:*` covers it (the `iam.enforce.missing-resource.by-name` and `secretsmanager.enforce.missing-resource.by-name` switches).
 
+### DynamoDB indexes
+
+A `Query` that names an index is decided on the index's ARN, `table/<table>/index/<index>`, and one without on the table's, as AWS documents. A statement on the table alone does not cover its indexes, so a policy for code that reads both names both, as AWS's guide writes it: `table/GameScores` and `table/GameScores/index/*`. A user allowed `dynamodb:Query` and `dynamodb:Scan` on `table/GameScores` only is refused a query of the table's index:
+
+```sh
+aws dynamodb query --table-name GameScores --index-name TopScoreDateTimeIndex \
+  --key-condition-expression 'GameTitle = :g' --expression-attribute-values '{":g":{"S":"Meteor Blasters"}}'
+```
+
+```text
+aws: [ERROR]: An error occurred (AccessDeniedException) when calling the Query operation: User: arn:aws:iam::000000000000:user/table-only is not authorized to perform: dynamodb:Query on resource: arn:aws:dynamodb:us-east-1:000000000000:table/GameScores/index/TopScoreDateTimeIndex because no identity-based policy allows the dynamodb:Query action
+```
+
+A user allowed the two actions on `table/GameScores/index/TopScoreDateTimeIndex` only gets the item from that query, and is refused a query of the table itself, on `table/GameScores`.
+
+A `Scan` that names an index is decided on the table's ARN and on the index's, so it needs both. This is inferred, not what AWS is known to do. AWS documents no policy that scans an index with the index ARN alone, and the one public report of such a policy on AWS has the scan refused on the table; whether AWS looks at the index as well is not known. understudy asks about both, so the index-only user's scan of the index is refused, on the table:
+
+```sh
+aws dynamodb scan --table-name GameScores --index-name TopScoreDateTimeIndex
+```
+
+```text
+aws: [ERROR]: An error occurred (AccessDeniedException) when calling the Scan operation: User: arn:aws:iam::000000000000:user/index-only is not authorized to perform: dynamodb:Scan on resource: arn:aws:dynamodb:us-east-1:000000000000:table/GameScores because no identity-based policy allows the dynamodb:Scan action
+```
+
+The table-only user's scan of the index is refused too, on the index. A policy that names the table and `index/*` passes on understudy and on AWS whichever of the two AWS evaluates. If AWS evaluates one alone, understudy is the stricter: it refuses a policy that names only that one, and an explicit `Deny` on the other refuses a scan AWS would allow. `DescribeContributorInsights` with an index name is decided as `Scan` is, on the same inference. The denial text for an index is unrecorded (the `dynamodb.authorize.index-resource` switch).
+
+A PartiQL `SELECT` is not decided per table or index: understudy asks about the PartiQL actions on any resource, as the coverage note of `ExecuteStatement` says. AWS's guide grants `dynamodb:PartiQLSelect` on an index ARN alone for a `SELECT` from that index; on understudy that user is refused.
+
 ### What is not enforced
 
 These differences hold under every mode, and each is stated in the operation's coverage note (`understudy coverage --service <name>`):
@@ -222,6 +251,24 @@ understudy journal --kind delivery
 8      2026-10-27T01:22:00.236664666Z  delivery       000000000000/us-east-1 sns-to-sqs orders -> orders attempt 1 dropped: no dead-letter queue is set and the target refused it with a client-side error, which is not retried: com.amazon.coral.service#AccessDenied: User: sns.amazonaws.com is not authorized to perform: sqs:SendMessage because no resource-based policy allows the sqs:SendMessage action
 ```
 
+A delivery into a queue encrypted with a customer managed key also needs that key's policy to allow the service `kms:GenerateDataKey`; grant `kms:Decrypt` with it, which AWS requires and understudy does not check on a send. The KMS call carries the same `aws:SourceArn` and `aws:SourceAccount` as the delivery, so a statement can admit only your own account's topics:
+
+```json
+{"Effect":"Allow","Principal":{"Service":"sns.amazonaws.com"},"Action":["kms:GenerateDataKey","kms:Decrypt"],"Resource":"*","Condition":{"StringEquals":{"aws:SourceAccount":"000000000000"}}}
+```
+
+With another account's id in the condition, the message is dropped, or goes to the dead-letter queue when one is set:
+
+```text
+11     2026-12-26T21:37:41.572194448Z  delivery       000000000000/us-east-1 sns-to-sqs orders -> orders attempt 1 dropped: no dead-letter queue is set and the target refused it with a client-side error, which is not retried: com.amazonaws.sqs#KmsAccessDenied: User: sns.amazonaws.com is not authorized to perform: kms:GenerateDataKey on resource: arn:aws:kms:us-east-1:000000000000:key/<key id> because no resource-based policy allows the kms:GenerateDataKey action (Service: AWSKMS; Status Code: 400; Error Code: AccessDeniedException; ...)
+```
+
+AWS documents `aws:SourceAccount` for SNS. That SNS sends the topic as `aws:SourceArn` follows the AWS CDK, and what S3 and EventBridge send to the key is inferred ([differences](differences.md#sqs)).
+
+A queue encrypted with the AWS managed key `alias/aws/sqs` takes no deliveries: that key's policy admits only the account's own principals, and AWS lets nobody change it. `enforce` refuses every delivery into such a queue. `off` delivers it without an advisory, so the sign there is an `understudy iam policy` line saying that the managed key must allow the service. That statement cannot be added, since `PutKeyPolicy` on the managed key fails: encrypt the queue with a customer managed key instead.
+
+An encrypted topic needs no key policy here: understudy stores a topic's `KmsMasterKeyId` and never calls KMS for it.
+
 An event bus's policy, set with `PutPermission`, is evaluated like the other resource policies, for `PutEvents` to the bus and for the events rules forward to it. A user whose identity policy allows `events:PutEvents` on `*` is still refused once the root puts a bus policy with an explicit `Deny` for it (the first command as the root, the second as the user):
 
 ```sh
@@ -233,7 +280,7 @@ aws events put-events --entries '[{"Source":"app","DetailType":"order","Detail":
 aws: [ERROR]: An error occurred (AccessDeniedException) when calling the PutEvents operation: User: arn:aws:iam::000000000000:user/app is not authorized to perform: events:PutEvents on resource: arn:aws:events:us-east-1:000000000000:event-bus/default with an explicit deny in a resource-based policy
 ```
 
-The statements such deliveries need are the second part of [`understudy iam policy`](#print-the-policy). Which delivery choices are inferred is listed by `understudy coverage --switches` (the `*.delivery.*`, `sns.subscribe.*`, `events.put-targets.*` and `s3.notification.*` switches).
+The statements such deliveries need are the second part of [`understudy iam policy`](#print-the-policy). Which delivery choices are inferred is listed by `understudy coverage --switches` (the `*.delivery.*`, `sqs.sse-kms.delivery-source-keys`, `sns.subscribe.*`, `events.put-targets.*` and `s3.notification.*` switches).
 
 ## Make calls as the principal
 
@@ -277,6 +324,7 @@ arn:aws:iam::000000000000:role/worker  direct  sqs:SendMessage     arn:aws:sqs:u
 - `direct`: the principal itself.
 - `caller`: a service, with the principal's identity, such as S3 calling KMS for an SSE-KMS object.
 - `execution-role`: understudy, as a function's role, such as creating its log group, writing its logs or polling its SQS event source, or a permission of the role a configuration call or a Scheduler invocation checks, such as its write to a Lambda destination.
+- `service`: a service principal delivering, such as SNS sending to a queue, and the KMS call SQS makes to store what it sent in an encrypted queue.
 
 `--service sqs` narrows to one IAM prefix. The usage lists exact ARNs, except that S3 object calls are listed per bucket as `arn:aws:s3:::<bucket>/*`, so the record grows with the buckets a run used, not its keys; `understudy journal` shows each call's exact object.
 
@@ -372,7 +420,7 @@ arn:aws:iam::000000000000:root  direct  apigateway:GET                  arn:aws:
 
 `MISSING123` is not an id understudy mints, so its ARN stays exact, but `??????????` matches it, so its statement keeps only `apigateway:DELETE`.
 
-The second part lists the resource-policy statements that SNS, S3, EventBridge and Lambda deliveries would need on AWS: a queue policy allowing the topic, a function permission allowing the rule. Each names the `aws:SourceAccount` the delivery sends. Under `off` understudy attempts those deliveries anyway, and journals a `policy-would-deny` advisory for each one the target's stored policy would refuse; under `enforce` the target refuses them ([Deliveries](#deliveries)).
+The second part lists the resource-policy statements that SNS, S3, EventBridge and Lambda deliveries would need on AWS: a queue policy allowing the topic, a function permission allowing the rule, the policy of an encrypted queue's key allowing the service. Each names the `aws:SourceAccount` the delivery sends. A key's line names only `kms:GenerateDataKey`, the one KMS call understudy makes on a send; AWS requires `kms:Decrypt` in the same statement. A line for the key behind `alias/aws/sqs` cannot be followed: the queue needs a customer managed key ([Deliveries](#deliveries)). Under `off` understudy attempts those deliveries anyway, and journals a `policy-would-deny` advisory for each one the target's stored policy would refuse, though not for a key's; under `enforce` the target refuses them ([Deliveries](#deliveries)).
 
 Only deliveries are listed. Two kinds of call are the service acting on its own behalf: S3 checking that each destination exists when you configure a bucket's notifications, and DynamoDB deleting expired TTL items. On AWS, S3 validates a destination by sending it a test message, which needs the same grant as a delivery, so it adds nothing to the policy; understudy's existence check is not that message. Neither `iam usage` nor the resource policies list these calls. So a bucket that notifies a queue needs only `sqs:SendMessage` from the bucket. With `queue-policy.json` holding the queue's policy as its `Policy` attribute and `notification.json` sending `s3:ObjectCreated:*` to the queue:
 
@@ -410,7 +458,7 @@ The output is built from what your tests exercised. Check it before it goes into
 - **The operation's primary action, always**, on the resources it applies to: `s3:PutObject` for `PutObject`, `sqs:SendMessage` for `SendMessageBatch`.
 - **Other actions of the same service only when the request needs them.** Every operation for which AWS's Service Reference lists more than one action of its service records the others only when the request's members need them. A `PutObject` with `x-amz-tagging` adds `s3:PutObjectTagging`, one with an ACL or grant header `s3:PutObjectAcl`; a `GetObject` or `HeadObject` of a version adds `s3:GetObjectVersion`, a `GetObjectAttributes` of one records `s3:GetObjectVersion` and `s3:GetObjectVersionAttributes` where it would record `s3:GetObject`; an `AssumeRole` with session tags adds `sts:TagSession`, one with a source identity `sts:SetSourceIdentity`; a `CreateQueue`, `CreateRole`, `CreateKey` or `CreateFunction` with tags adds the service's tag action; a `GetLogEvents` with `unmask` adds `logs:Unmask`; a `ReEncrypt` adds `kms:ReEncryptTo`; a PartiQL `INSERT` adds `dynamodb:PartiQLInsert`. A plain `PutObject` records `s3:PutObject` alone. DynamoDB's replication actions, such as `dynamodb:ReadDataForReplication` on `GetItem`, are never recorded. Two operations record a primary AWS does not always need: `TransactWriteItems` records `dynamodb:PutItem` on every table it names, and the PartiQL operations record `dynamodb:PartiQLSelect`, each with every PartiQL action on `"*"` (the coverage notes list both).
 - **Actions of another service only on a resource the call touched.** `CreateFunction` and `UpdateFunctionConfiguration` record `iam:PassRole` on the role they pass, as do EventBridge `PutRule` and `PutTargets` with a `RoleArn`, SNS `CreateTopic` and `SetTopicAttributes` with a delivery status role and `Subscribe` and `SetSubscriptionAttributes` with a `SubscriptionRoleArn`, S3 `PutBucketReplication` and Step Functions `CreateStateMachine` and `UpdateStateMachine`; a call that passes no role records none. Where understudy sends the `iam:PassedToService` the pass carries, as Lambda (`lambda.amazonaws.com`), Step Functions (`states.amazonaws.com`) and IAM `AddRoleToInstanceProfile` (`ec2.amazonaws.com`) do, the `iam:PassRole` statement is granted on that condition: `"Condition":{"StringEquals":{"iam:PassedToService":"states.amazonaws.com"}}`. Actions with no such resource, such as `s3-object-lambda:PutObject` on a `PutObject` that touched no Object Lambda access point, are never recorded.
-- **Each action on the resources it applies to, where understudy knows them.** A `CopyObject` records `s3:GetObject` on the source bucket's objects and `s3:PutObject` on the destination's; a `ReEncrypt` `kms:ReEncryptFrom` on the key that sealed the ciphertext and `kms:ReEncryptTo` on the destination key; a `StartMessageMoveTask` its receive, delete and attribute actions on the dead-letter queue and `sqs:SendMessage` on where the messages go; an `AddRoleToInstanceProfile` `iam:PassRole` on the role and its own action on the profile. Other calls that touch several resources of one service are granted each of their actions on each of them: a `DeleteObjects` with one versioned key grants `s3:DeleteObjectVersion` on every key it named; a `CreateFunction` with a capacity provider grants `lambda:CreateFunction` on the provider and `lambda:PassCapacityProvider` on the function. Trim those statements to the pairs your code needs.
+- **Each action on the resources it applies to, where understudy knows them.** A `CopyObject` records `s3:GetObject` on the source bucket's objects and `s3:PutObject` on the destination's; a `ReEncrypt` `kms:ReEncryptFrom` on the key that sealed the ciphertext and `kms:ReEncryptTo` on the destination key; a `StartMessageMoveTask` its receive, delete and attribute actions on the dead-letter queue and `sqs:SendMessage` on where the messages go; an `AddRoleToInstanceProfile` `iam:PassRole` on the role and its own action on the profile; a DynamoDB `Query` that names an index `dynamodb:Query` on `table/<name>/index/<index>` and not on the table, and a `Scan` or `DescribeContributorInsights` that names one its action on both ([DynamoDB indexes](#dynamodb-indexes)). Other calls that touch several resources of one service are granted each of their actions on each of them: a `DeleteObjects` with one versioned key grants `s3:DeleteObjectVersion` on every key it named; a `CreateFunction` with a capacity provider grants `lambda:CreateFunction` on the provider and `lambda:PassCapacityProvider` on the function. Trim those statements to the pairs your code needs.
 - **`s3:ListBucket` for a missing key.** A `GetObject`, `HeadObject` or `GetObjectAttributes` of a key that does not exist records `s3:ListBucket` on the bucket: AWS answers `404 NoSuchKey` to a caller with it and `403 AccessDenied` to one without, so a test that reads a missing key needs it.
 - **S3 objects per bucket.** Object operations touch the object's ARN (`journal` shows it), and are recorded, listed by `iam usage` and granted on `arn:aws:s3:::<bucket>/*`. Narrow that to a key prefix if your code only uses one.
 - **Lambda log delivery** records `logs:CreateLogGroup`, `logs:CreateLogStream` and `logs:PutLogEvents` for the function's execution role.

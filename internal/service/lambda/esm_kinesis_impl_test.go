@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sustinbebustin/understudy/internal/api/iamapi"
 	"github.com/sustinbebustin/understudy/internal/api/kinesisapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
@@ -124,7 +125,7 @@ func runRealKinesisExec(t *testing.T, f esm.StreamFidelity, exec []execOptions, 
 			fn(&realKinesisHarness{execHarness: h, rec: rec, topics: topics})
 		}, append([]execOptions{func(c *execConfig) { c.svc.Streams = f }}, exec...)...)
 	}, append([]kerneltest.Option{
-		kerneltest.Deliver(box), kerneltest.Services(lambdaapi.Service(), logsapi.Service(), sqsapi.Service(), snsapi.Service(), kinesisapi.Service()),
+		kerneltest.Deliver(box), kerneltest.Services(lambdaapi.Service(), iamapi.Service(), logsapi.Service(), sqsapi.Service(), snsapi.Service(), kinesisapi.Service()),
 	}, opts...)...)
 }
 

@@ -2,6 +2,7 @@ package ids
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -161,6 +162,7 @@ func TestSeededGoldenVectors(t *testing.T) {
 		{"role id", string(src.RoleID()), "AROAV35GFBG7AT2QBVERC"},
 		{"access key id", string(key), "AKIARZPUZDIKPK3NTIES"},
 		{"fault stream word", strconv.FormatUint(src.Uint64(KindFaultStream), 10), "8568185004654249808"},
+		{"lifecycle rule id", string(src.LifecycleRuleID()), "Y2MzMzU2ZjgtYjdlYS00Y2EyLTg0MDgtODYyM2Y4YTZiOWY5"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("NewSeeded(1) %s = %q, want %q", tc.what, tc.got, tc.want)
@@ -331,6 +333,27 @@ func TestS3RequestIDForm(t *testing.T) {
 			t.Fatalf("ForService(%s) of %s = %q, want the version 4 UUID as minted", other, id, got)
 		}
 	})
+}
+
+// A generated lifecycle rule ID is the base64 of a version 4 UUID's text:
+// the form of the Id S3 generated for a notification configuration sent
+// without one (testdata/parity/s3/IAM-ENF/21-config.json), which the same
+// check accepts. For a lifecycle rule the form is inferred (s3.md 4.2.8).
+func TestLifecycleRuleIDForm(t *testing.T) {
+	form := func(id string) bool {
+		text, err := base64.StdEncoding.DecodeString(id)
+		return err == nil && len(id) == 48 && uuidV4.Match(text)
+	}
+	const recorded = "YjFiZGQ4OTQtZjgyNS00M2Y3LWEzZTctNmM3N2YwNWFkZjYw"
+	if !form(recorded) {
+		t.Fatalf("the recorded notification Id %q does not have the form the test checks", recorded)
+	}
+	for name, src := range map[string]*Source{"random": NewRandom(), "seeded": NewSeeded(99)} {
+		first, second := string(src.LifecycleRuleID()), string(src.LifecycleRuleID())
+		if !form(first) || !form(second) || first == second {
+			t.Errorf("%s source minted %q then %q, want two different 48-character base64 texts of a version 4 UUID", name, first, second)
+		}
+	}
 }
 
 func TestFormats(t *testing.T) {
