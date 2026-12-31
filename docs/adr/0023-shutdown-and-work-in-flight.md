@@ -1,4 +1,4 @@
-# ADR 0022: The shutdown order and what a stop does to work in flight
+# ADR 0023: The shutdown order and what a stop does to work in flight
 
 Status: accepted, 2026-12-30.
 
