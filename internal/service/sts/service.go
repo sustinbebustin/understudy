@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sustinbebustin/understudy/internal/api/stsapi"
+	"github.com/sustinbebustin/understudy/internal/auth"
 	"github.com/sustinbebustin/understudy/internal/authz"
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awserr"
@@ -112,9 +113,14 @@ func assumeRoleKeys(_ *kernel.Call, in *stsapi.AssumeRoleInput) kernel.Condition
 	return keys
 }
 
-// Switches lists the service's fidelity switches.
+// Switches lists the service's fidelity switches. The last is the edge's:
+// a credential scope naming aws-global is served in us-east-1 for every
+// bound operation (sigv4-checksums-endpoints.md 1.4).
 func (s *Service) Switches() []fidelity.Entry {
-	return []fidelity.Entry{s.roleCheck().Entry(), denialReason().Entry()}
+	return []fidelity.Entry{
+		s.roleCheck().Entry(), denialReason().Entry(),
+		auth.GlobalRegionSwitch(string(stsapi.Service().ID), s.k.Bindings().BoundOps(stsapi.Service())),
+	}
 }
 
 // denialReason is switch sts.denial.reason: every AssumeRole denial omits

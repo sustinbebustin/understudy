@@ -444,7 +444,7 @@ func (s *Service) Switches() []fidelity.Entry {
 		lifecycleRuleLimits().Entry(),
 		lifecycleRuleWithoutID().Entry(),
 		lifecycleGeneratedRuleID().Entry(),
-	}, ssecSwitches(), objectLockSwitches(), []fidelity.Entry{
+	}, copySourcePlusSwitches(), ssecSwitches(), objectLockSwitches(), []fidelity.Entry{
 		authz.RecordedSwitch("s3.denial.text", "the S3 variant of 4.2: a quoted resource on every denial of one, \", with policy ARN:\", Access Denied outside the owner's account",
 			"4.2", "IAM-ENF-12", authz.SessionUnreplayed, s.k.Bindings().AuthorizedOps(s3api.Service())),
 		passRoleDenied(),

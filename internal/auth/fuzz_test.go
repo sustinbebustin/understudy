@@ -64,6 +64,8 @@ func FuzzParse(f *testing.F) {
 	f.Add("/b/k?AWSAccessKeyId=AKIAIOSFODNN7EXAMPLE&Signature=x%3D&Expires=1175139620", "", "", "", "", "", "")
 	f.Add("/b/k?AWSAccessKeyId=a&X-Amz-Algorithm=AWS4-HMAC-SHA256", header, "", "", "", "", "")
 	f.Add("/", "Bearer token", "", "", "", "", "")
+	f.Add("/", strings.Replace(header, "/us-east-1/s3/", "/aws-global/iam/", 1), "20130524T000000Z", "", "", "", "")
+	f.Add("/?Action=GetCallerIdentity&"+docPresignQuery(map[string]string{"X-Amz-Credential": url.QueryEscape(globalScope("sts"))}), "", "", "", "", "", "")
 	for _, r := range fuzzseed.RecordedRequests(f, "s3") {
 		if u, err := url.Parse(r.Request.URL); err == nil && strings.Contains(u.RawQuery, "X-Amz-") {
 			f.Add(u.RequestURI(), "", "", "", "", "", "")

@@ -273,7 +273,7 @@ func stringToSign(ts, scope, canonical string) string {
 
 func signingKey(secret string, c Credential) []byte {
 	k := hmacSHA256([]byte("AWS4"+secret), c.Date)
-	k = hmacSHA256(k, c.Region.String())
+	k = hmacSHA256(k, c.scopeRegion())
 	k = hmacSHA256(k, c.Service)
 	return hmacSHA256(k, terminator)
 }

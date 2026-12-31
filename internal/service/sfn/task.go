@@ -31,9 +31,11 @@ const TimerInvoke kernel.TimerKind = "sfn.invoke"
 
 // invocations are the Lambda tasks whose function is running, by taskKey,
 // so a TimerInvoke that a Rearm armed again does not invoke one twice. Each
-// claim has its own token, so an invocation that ends after a reset or a
-// load dropped its claim never frees a newer one. mu is a leaf lock
-// (ARCHITECTURE.md 8, lock hierarchy).
+// claim has its own token, so an invocation that ends after its claim was
+// dropped, with its execution, by a reset, a load or the retention expiry,
+// never frees a newer one, and its answer is not applied to the execution
+// that has the key since. mu is a leaf lock (ARCHITECTURE.md 8, lock
+// hierarchy).
 type invocations struct {
 	mu     sync.Mutex
 	tokens uint64
@@ -69,13 +71,35 @@ func (r *invocations) release(key string, token uint64) {
 	}
 }
 
+// holds reports whether the claim token still holds key: false once drop
+// or dropExecution forgot it, whether or not a newer claim took the key.
+func (r *invocations) holds(key string, token uint64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.keys[key]
+	return ok && c.token == token
+}
+
 // drop forgets the claims whose scope covers reports true: their
 // executions are gone, and one started again under the same name invokes
-// its own task.
+// its own task and takes only that invocation's answer.
 func (r *invocations) drop(covers func(aws.Scope) bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	maps.DeleteFunc(r.keys, func(_ string, c invocationClaim) bool { return covers(c.scope) })
+}
+
+// dropExecution forgets the claims of the execution whose ARN is arn, as
+// drop does for a scope: the retention expiry removed it, closed, while
+// the function of a task it had in flight when it closed still ran.
+func (r *invocations) dropExecution(arn string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	maps.DeleteFunc(r.keys, func(key string, _ invocationClaim) bool {
+		// A taskKey is the ARN, "/" and the task, as timerOf reads it.
+		execution, _, _ := strings.Cut(key, "/")
+		return execution == arn
+	})
 }
 
 // taskKey is the TimerInvoke ID of task of the execution exec.
@@ -84,10 +108,16 @@ func taskKey(exec executionRef, task asl.TaskID) string {
 }
 
 // onInvoke starts the invocation a TimerInvoke names, as tracked work
-// parented to the timer's call (ADR 0007), and
-// applies its result to the execution. A task no longer in flight, because
-// it timed out or its execution ended or is gone, is not invoked.
+// parented to the timer's call (ADR 0007), and applies its result to the
+// execution, unless that execution was dropped while the function ran, by
+// a reset, a load or the retention expiry. A task no longer in flight,
+// because it timed out or its execution ended or is gone, is not invoked.
 func (s *Service) onInvoke(c *kernel.Call, key clock.TimerKey, _ clock.Instant) {
+	if s.k.Stopping() {
+		// Lambda would refuse the task or cut it short, so it stays in
+		// flight and the next start invokes it.
+		return
+	}
 	exec, n, ok := timerOf(key.ID)
 	if !ok {
 		s.k.Log().LogAttrs(context.Background(), slog.LevelError, "a Step Functions invoke timer has a malformed ID and was dropped; this is a bug in understudy",
@@ -98,52 +128,45 @@ func (s *Service) onInvoke(c *kernel.Call, key clock.TimerKey, _ clock.Instant) 
 	if !ok {
 		return
 	}
-	type pending struct {
-		invoke asl.InvokeLambda
-		role   string
-		ok     bool
-	}
-	got := store.Read(cell, func(st *State) pending {
-		rec, ok := st.Executions[exec.key()]
-		if !ok {
-			return pending{}
-		}
-		for _, inv := range rec.Engine.InFlight() {
-			if inv.Task == asl.TaskID(n) {
-				return pending{invoke: inv, role: rec.Run.RoleArn, ok: true}
-			}
-		}
-		return pending{}
-	})
-	if !got.ok {
+	got, ok := s.claimTask(cell, exec, asl.TaskID(n))
+	if !ok {
 		return
 	}
-	id := taskKey(exec, asl.TaskID(n))
-	claim, free := s.running.claim(id, exec.machine.scope)
-	if !free {
-		// Its function is still running: a Rearm after a reset or a clock
-		// restart re-arms every task in flight.
-		return
-	}
+	id, claim := taskKey(exec, asl.TaskID(n)), got.claim
 	// Drawn here, in timer order, not in the goroutine, so a seeded run
 	// gives the same ids whatever order concurrent invocations run in
 	// (ADR 0018).
 	requestID := string(s.ids.RequestID())
 	s.k.Go(kernel.InvocationRunning, func(ctx context.Context) {
 		defer s.running.release(id, claim)
-		answer := s.invokeTask(ctx, c, exec, got.role, got.invoke, requestID)
-		if ctx.Err() != nil {
-			// The kernel is stopping: the invocation was cut short, not
-			// answered. The task stays in flight, so the final checkpoint
-			// saves it and a load invokes it again.
+		answer, failed := s.invokeTask(ctx, c, exec, got.role, got.invoke, requestID)
+		if failed && s.k.Stopping() {
+			// understudy is stopping: the invocation was cut short or
+			// refused, or the function failed on a call understudy no
+			// longer serves, which its answer does not tell from an error
+			// of its own. The task stays in flight, so the final
+			// checkpoint saves it and a load invokes it again. A result is
+			// the function's own whenever it arrives, and is kept.
 			return
 		}
 		if _, ok := s.cells.Lookup(exec.machine.scope); !ok {
-			// A reset dropped the execution while the function ran.
+			// A reset dropped the execution while the function ran, and
+			// the write below would make its cell again.
 			return
 		}
 		var ended *serviceevent.Queued
 		_, err := kernel.Write(c, s.cells, exec.machine.scope, func(st *State, now clock.Instant, tx *kernel.Tx) (struct{}, *awserr.Error) {
+			if !s.running.holds(id, claim) {
+				// A reset, a load or the retention expiry dropped the
+				// execution while the function ran. The one that has its
+				// key now, started again under the same names or loaded,
+				// has an invocation of its own to wait for. Asked here,
+				// under the gate a reset and a load take whole and the
+				// cell lock the expiry holds, so none falls between the
+				// question and the write.
+				tx.Unchanged()
+				return struct{}{}, nil
+			}
 			var err *awserr.Error
 			ended, err = s.advance(c, tx, st, exec, answer(now.Wire()), now)
 			return struct{}{}, err
@@ -156,20 +179,61 @@ func (s *Service) onInvoke(c *kernel.Call, key clock.TimerKey, _ clock.Instant) 
 	})
 }
 
+// claimedTask is a Task in flight whose invocation onInvoke claimed: the
+// engine's request, the execution role and the claim's token.
+type claimedTask struct {
+	invoke asl.InvokeLambda
+	role   string
+	claim  uint64
+}
+
+// claimTask claims the invocation of task. It claims nothing when exec no
+// longer has the task in flight in cell, or when the task's function is
+// still running: a Rearm after a reset or a clock restart re-arms every
+// task in flight.
+//
+// The claim is made in the read that finds the task, under the gate a
+// reset and a load take whole. One that came since cell was looked up
+// retired it, and nothing is claimed; one that comes later drops the
+// claim. Made after the read, a claim could follow the reset that should
+// have dropped it: the execution started again under the same names would
+// find its task taken, not invoke it, and take this invocation's answer.
+func (s *Service) claimTask(cell *store.Cell[State], exec executionRef, task asl.TaskID) (claimedTask, bool) {
+	type found struct {
+		task claimedTask
+		ok   bool
+	}
+	got := store.Read(cell, func(st *State) found {
+		rec, ok := st.Executions[exec.key()]
+		if !ok || cell.Retired() {
+			return found{}
+		}
+		for _, inv := range rec.Engine.InFlight() {
+			if inv.Task == task {
+				claim, free := s.running.claim(taskKey(exec, task), exec.machine.scope)
+				return found{task: claimedTask{invoke: inv, role: rec.Run.RoleArn, claim: claim}, ok: free}
+			}
+		}
+		return found{}
+	})
+	return got.task, got.ok
+}
+
 // invokeTask invokes inv's function as the execution role, synchronously
 // or, for InvocationType Event, through Lambda's asynchronous invoke, whose
 // acceptance is the result (SFN-13), and returns the engine event for its
-// result, given the instant the result is applied at. A Lambda service error is
-// named by switch sfn.integration.lambda-error; a function error by the
-// payload's errorType with the payload as cause (stepfunctions-asl.md 8.1).
-func (s *Service) invokeTask(ctx context.Context, c *kernel.Call, exec executionRef, role string, inv asl.InvokeLambda, requestID string) func(at time.Time) asl.Event {
-	failed := func(e asl.StateError) func(time.Time) asl.Event {
-		return func(at time.Time) asl.Event { return asl.LambdaFailed{At: at, Task: inv.Task, Err: e} }
+// result, given the instant the result is applied at, and whether that is a
+// failure. A Lambda service error is named by switch
+// sfn.integration.lambda-error; a function error by the payload's errorType
+// with the payload as cause (stepfunctions-asl.md 8.1).
+func (s *Service) invokeTask(ctx context.Context, c *kernel.Call, exec executionRef, role string, inv asl.InvokeLambda, requestID string) (answer func(at time.Time) asl.Event, failed bool) {
+	fail := func(e asl.StateError) (func(time.Time) asl.Event, bool) {
+		return func(at time.Time) asl.Event { return asl.LambdaFailed{At: at, Task: inv.Task, Err: e} }, true
 	}
 	roleARN, perr := aws.ParseARN(role)
 	if perr != nil {
 		// CreateStateMachine checked the role ARN's syntax, so this is a bug.
-		return failed(LambdaTaskError(LambdaError().Value, inv.Resource, awserr.Internalf(perr), requestID))
+		return fail(LambdaTaskError(LambdaError().Value, inv.Resource, awserr.Internalf(perr), requestID))
 	}
 	mode := lambdaapi.InvocationTypeRequestResponse
 	if inv.Invocation == asl.AsyncInvocation {
@@ -183,9 +247,9 @@ func (s *Service) invokeTask(ctx context.Context, c *kernel.Call, exec execution
 	out, err := kernel.Invoke(ctx, s.k, c, lambdaapi.OpInvoke, target, in)
 	switch {
 	case err != nil:
-		return failed(LambdaTaskError(LambdaError().Value, inv.Resource, err, requestID))
+		return fail(LambdaTaskError(LambdaError().Value, inv.Resource, err, requestID))
 	case out.FunctionError != nil:
-		return failed(functionError(out.Payload))
+		return fail(functionError(out.Payload))
 	}
 	payload := payloadValue(out.Payload)
 	return func(at time.Time) asl.Event {
@@ -197,7 +261,7 @@ func (s *Service) invokeTask(ctx context.Context, c *kernel.Call, exec execution
 			result = invokeResult(out, payload, requestID, at)
 		}
 		return asl.LambdaSucceeded{At: at, Task: inv.Task, Output: result}
-	}
+	}, false
 }
 
 // functionScope is the account and region of the function fn names: a

@@ -16,7 +16,7 @@ import (
 func TestRetiredPollerStartsNoStep(t *testing.T) {
 	kerneltest.Run(t, func(k *kerneltest.K) {
 		svc := New(k.Deps(lambdaapi.Service()), Options{})
-		p := &pollers{x: &Execution{svc: svc, k: k.Kernel}, byID: map[string]*poller{}}
+		p := &pollers{x: &Execution{svc: svc, k: k.Kernel, running: newConcurrency()}, byID: map[string]*poller{}}
 		pl := &poller{id: "arn:aws:lambda:us-east-1:000000000000:event-source-mapping:m", uuid: "m", scope: k.Scope, stop: func() {}, phase: phaseStepping}
 		p.byID[pl.id] = pl
 		if !p.end(pl, pollStop{}) {
@@ -59,7 +59,7 @@ func TestStepEndFollowsARequestMadeWhileItRan(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			kerneltest.Run(t, func(k *kerneltest.K) {
 				svc := New(k.Deps(lambdaapi.Service()), Options{})
-				p := &pollers{x: &Execution{svc: svc, k: k.Kernel}, byID: map[string]*poller{}}
+				p := &pollers{x: &Execution{svc: svc, k: k.Kernel, running: newConcurrency()}, byID: map[string]*poller{}}
 				p.kind = k.Kernel.Timers().Handle(TimerPoll, p.onPoll)
 				pl := &poller{id: "arn:aws:lambda:us-east-1:000000000000:event-source-mapping:m", uuid: "m", scope: k.Scope, stop: func() {}, phase: phaseStepping}
 				p.byID[pl.id] = pl

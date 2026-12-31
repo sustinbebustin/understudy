@@ -204,8 +204,8 @@ func TestHotReloadBucketCodeSurvivesASnapshotLoadAndIsBoundAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.Kernel.Timers().Scheduler().Clear()
-		h.svc.Rearm(h.Clock.Now())
 		h.x.RearmPollers()
+		h.svc.Rearm(h.Clock.Now())
 
 		loaded := call(h.harness, lambdaapi.OpGetFunctionConfiguration, &lambdaapi.GetFunctionConfigurationInput{FunctionName: "fn"})
 		if *loaded.CodeSha256 != *created.CodeSha256 {

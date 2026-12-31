@@ -95,7 +95,7 @@ func isLoopbackHost(host string) bool {
 }
 
 // linkClient follows SNS links: an https link is on understudy's TLS
-// listener, whose certificate run.sh puts in AWS_CA_BUNDLE. It refuses a
+// listener, whose CA certificate run.sh puts in AWS_CA_BUNDLE. It refuses a
 // link off loopback.
 func linkClient(t *testing.T) *http.Client {
 	t.Helper()

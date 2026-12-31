@@ -23,6 +23,8 @@ Each `accessKeyId` is 16 to 128 letters and digits (DynamoDB Local accepts no ot
 
 The region comes from the SigV4 credential scope. It must be an AWS region name, or a name listed in the top-level `regions` array of the file, such as `{"regions": ["local-1"]}`.
 
+One other name is accepted, for IAM and STS only: `aws-global`. An SDK client built with that pseudo-region, as AWS's Java samples build their IAM clients (`Region.AWS_GLOBAL`), signs `us-east-1` on AWS but `aws-global` once an endpoint override is set. understudy serves such an IAM or STS request in `us-east-1`, and under `--sigv4 verify` checks its signature against the scope as sent. This is understudy's own leniency: what AWS answers a request really scoped to `aws-global` is not recorded for IAM and STS ([differences](guide/differences.md#signatures)). A request signed for any other service is refused with the name, as with any unknown region; listing `aws-global` in `regions` makes it a region of its own for every service, as before.
+
 ## Signature verification
 
 `--sigv4` (`UNDERSTUDY_SIGV4`, file key `sigv4`) is `parse` by default: understudy reads every request's credentials for its account and region and checks no signature, so any secret works.
@@ -156,7 +158,7 @@ This is what `understudy serve --help` prints under Flags.
       serve the AWS API to every peer that reaches a listener guarded by the admin token; the token guards only /_understudy/, and every client may sign with the public dummy pair test/test, which verifies even under --sigv4 verify, so such a peer can read every secret and object and run any image as a Lambda function. Required with the token beyond loopback
       variable UNDERSTUDY_ALLOW_UNAUTHENTICATED_AWS_API, file key "allowUnauthenticatedAwsApi"
   --tls
-      also serve HTTPS with a self-signed certificate for localhost, *.localhost and 127.0.0.1
+      also serve HTTPS with a certificate from a local CA for localhost, *.localhost, 127.0.0.1 and ::1
       variable UNDERSTUDY_TLS, file key "tls"
   --tls-listen ADDR
       address of the TLS listener; implies --tls (default the listen address at port 4567, or port 0 when listening on port 0)

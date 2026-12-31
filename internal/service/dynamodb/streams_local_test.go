@@ -7,9 +7,11 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sustinbebustin/understudy/internal/api/dynamodbapi"
 	"github.com/sustinbebustin/understudy/internal/api/dynamodbstreamsapi"
@@ -27,8 +29,9 @@ import (
 // shared by every table (row 7), UUID event ids (row 8), wall-clock
 // timestamps floored to the minute (row 2), "<arn>|001|<base64>" iterators
 // (row 9), one shard per stream, no record for a write that changes nothing
-// or a DeleteItem of an absent key (7.6), and Local's UpdateTable stream
-// texts (5.1).
+// or a DeleteItem of an absent key (7.6), Local's UpdateTable stream texts
+// (5.1), and its retention: GetRecords refuses a position behind the oldest
+// record under 24 wall-clock hours old (8.4).
 type localStreams struct {
 	store *tableStore
 
@@ -40,6 +43,16 @@ type localStreams struct {
 	// failStreams makes every Streams call fail, as an unreachable or
 	// failing Local does.
 	failStreams bool
+	// bornOld makes every record past Local's retention as it is written.
+	bornOld bool
+	// clockStepsBack makes the next TRIM_HORIZON request bring every record
+	// back inside the retention, as Local's wall clock set back a day
+	// between two reads does.
+	clockStepsBack bool
+	// agesAtHorizon makes the record the next TRIM_HORIZON iterator is
+	// issued at pass the retention before the read, as a record 24 hours
+	// old to the millisecond does.
+	agesAtHorizon bool
 	// statement is what an ExecuteStatement writes: the fake does not parse
 	// PartiQL, the test says which table and item a statement puts.
 	statement func(stmt string) (table string, it item)
@@ -60,6 +73,11 @@ type localRecord struct {
 	OldImage  item
 	SizeBytes int
 	EventID   string
+	// num is Seq as a number.
+	num int
+	// old is whether the record is past Local's 24 wall-clock hours
+	// (dynamodb-streams.md 8.4).
+	old bool
 }
 
 func newLocalStreams() *localStreams {
@@ -245,6 +263,7 @@ func (l *localStreams) append(s *localStream, event, key string, old, now item) 
 	r := localRecord{
 		Seq: fmt.Sprintf("%021d", l.counter), EventName: event, Keys: keys, SizeBytes: 900 + l.counter,
 		EventID: fmt.Sprintf("1b3c5d7e-0000-4000-8000-%012d", l.counter),
+		num:     l.counter, old: l.bornOld,
 	}
 	if s.viewType == "NEW_IMAGE" || s.viewType == "NEW_AND_OLD_IMAGES" {
 		r.NewImage = now
@@ -266,16 +285,57 @@ func (r localRecord) wire(viewType string) map[string]any {
 	return map[string]any{"awsRegion": "ddblocal", "dynamodb": d, "eventID": r.EventID, "eventName": r.EventName, "eventSource": "aws:dynamodb", "eventVersion": "1.1"}
 }
 
+// localIterator is what Local's iterator holds: the stream and the sequence
+// number it reads from (dynamodb-streams.md 8.4).
 type localIterator struct {
-	ARN   string
-	Index int
+	ARN string
+	Seq int
+}
+
+// shardStart is the StartingSequenceNumber the fake reports for every
+// shard.
+const shardStart = 1
+
+// oldestYoung is the number of s's oldest record still inside Local's
+// retention, false when it holds none.
+func (s *localStream) oldestYoung() (int, bool) {
+	for _, r := range s.records {
+		if !r.old {
+			return r.num, true
+		}
+	}
+	return 0, false
+}
+
+// age is a day of wall clock: every record Local holds passes its
+// retention, and the bubble's wall clock, which understudy reads, is 25
+// hours on, as Local and understudy share the host's.
+func (l *localStreams) age() {
+	l.mu.Lock()
+	l.setOld(true)
+	l.mu.Unlock()
+	time.Sleep(25 * time.Hour)
+}
+
+func (l *localStreams) setOld(old bool) {
+	for _, s := range l.byARN {
+		for i := range s.records {
+			s.records[i].old = old
+		}
+	}
+}
+
+// trimmedReply is Local's answer to a read behind its retention, as the
+// server log of 2026-12-28 carries it (dynamodb-streams.md 8.4).
+func trimmedReply() reply {
+	return localErr("com.amazonaws.dynamodb.v20120810#TrimmedDataAccessException", "The operation attempted to read past the oldest stream record in a shard.")
 }
 
 func (l *localStreams) serveStreams(op, body string) reply {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.failStreams {
-		return reply{Status: http.StatusInternalServerError, Body: `{"__type":"com.amazonaws.dynamodb.v20120810#InternalFailure","Message":"The request processing has failed because of an unknown error, exception or failure."}`}
+		return localFailure()
 	}
 	var in struct {
 		StreamArn, ShardIteratorType, ShardIterator string
@@ -298,7 +358,7 @@ func (l *localStreams) serveStreams(op, body string) reply {
 		}
 		return ok(map[string]any{"StreamDescription": map[string]any{
 			"StreamArn": s.arn, "StreamLabel": s.label, "StreamStatus": status, "StreamViewType": s.viewType, "TableName": s.table,
-			"Shards": []map[string]any{{"ShardId": s.shard, "SequenceNumberRange": map[string]any{"StartingSequenceNumber": "000000000000000000001"}}},
+			"Shards": []map[string]any{{"ShardId": s.shard, "SequenceNumberRange": map[string]any{"StartingSequenceNumber": fmt.Sprintf("%021d", shardStart)}}},
 		}})
 	case "GetShardIterator":
 		s := l.byARN[in.StreamArn]
@@ -308,26 +368,41 @@ func (l *localStreams) serveStreams(op, body string) reply {
 		if in.ShardID != s.shard {
 			return localErr("com.amazonaws.dynamodb.v20120810#ResourceNotFoundException", "Shard does not exist")
 		}
-		idx := 0
+		// GetShardIterator checks no retention: only the read does (8.4).
+		from := shardStart
 		switch in.ShardIteratorType {
+		case "TRIM_HORIZON":
+			if l.clockStepsBack {
+				l.clockStepsBack = false
+				l.setOld(false)
+			}
+			if n, held := s.oldestYoung(); held {
+				from = n
+				if l.agesAtHorizon {
+					l.agesAtHorizon = false
+					for i := range s.records {
+						s.records[i].old = s.records[i].old || s.records[i].num == n
+					}
+				}
+			}
 		case "LATEST":
-			idx = len(s.records)
+			if n := len(s.records); n > 0 {
+				from = s.records[n-1].num + 1
+			}
 		case "AT_SEQUENCE_NUMBER", "AFTER_SEQUENCE_NUMBER":
 			if in.SequenceNumber == nil {
 				return localErr("com.amazon.coral.validate#ValidationException", "One or more parameter values were invalid: Invalid SequenceNumber")
 			}
-			idx = len(s.records)
-			for i, r := range s.records {
-				if r.Seq >= *in.SequenceNumber {
-					idx = i
-					if r.Seq == *in.SequenceNumber && in.ShardIteratorType == "AFTER_SEQUENCE_NUMBER" {
-						idx++
-					}
-					break
-				}
+			n, err := strconv.Atoi(*in.SequenceNumber)
+			if err != nil {
+				return localFailure()
+			}
+			from = n
+			if in.ShardIteratorType == "AFTER_SEQUENCE_NUMBER" {
+				from++
 			}
 		}
-		return ok(map[string]any{"ShardIterator": l.iterator(s, idx)})
+		return ok(map[string]any{"ShardIterator": l.iterator(s, from)})
 	case "GetRecords":
 		arnPart, rest, found := strings.Cut(in.ShardIterator, "|001|")
 		raw, err := base64.StdEncoding.DecodeString(rest)
@@ -336,26 +411,46 @@ func (l *localStreams) serveStreams(op, body string) reply {
 			return localErr("com.amazon.coral.validate#ValidationException", "Invalid ShardIterator")
 		}
 		s := l.byARN[it.ARN]
+		// A shard that ever held a record refuses a read when none is
+		// inside the retention, or from below the oldest that is (8.4).
+		if len(s.records) > 0 {
+			if oldest, held := s.oldestYoung(); !held || it.Seq < oldest {
+				return trimmedReply()
+			}
+		}
 		limit := 1000
 		if in.Limit != nil {
 			limit = *in.Limit
 		}
-		end := min(it.Index+limit, len(s.records))
-		out := []map[string]any{}
-		for _, r := range s.records[it.Index:end] {
+		out, next, more := []map[string]any{}, it.Seq, false
+		for _, r := range s.records {
+			if r.num < it.Seq {
+				continue
+			}
+			if len(out) == limit {
+				more = true
+				break
+			}
 			out = append(out, r.wire(s.viewType))
+			next = r.num + 1
 		}
 		answer := map[string]any{"Records": out}
-		if s.enabled || end < len(s.records) {
-			answer["NextShardIterator"] = l.iterator(s, end)
+		if s.enabled || more {
+			answer["NextShardIterator"] = l.iterator(s, next)
 		}
 		return ok(answer)
 	}
 	return localErr("com.amazonaws.dynamodb.v20120810#UnknownOperationException", "An unknown operation was requested.")
 }
 
-func (l *localStreams) iterator(s *localStream, idx int) string {
-	b, err := json.Marshal(localIterator{ARN: s.arn, Index: idx})
+// localFailure is Local's 500, which it also answers a SequenceNumber that
+// is not a number (dynamodb-streams.md 8.3 row 11).
+func localFailure() reply {
+	return reply{Status: http.StatusInternalServerError, Body: `{"__type":"com.amazonaws.dynamodb.v20120810#InternalFailure","Message":"The request processing has failed because of an unknown error, exception or failure."}`}
+}
+
+func (l *localStreams) iterator(s *localStream, from int) string {
+	b, err := json.Marshal(localIterator{ARN: s.arn, Seq: from})
 	if err != nil {
 		panic(err)
 	}
@@ -386,7 +481,7 @@ type streamsHarness struct {
 	streams *dynamodb.Streams
 }
 
-func runStreams(t *testing.T, opts dynamodb.Options, fn func(h *streamsHarness)) {
+func runStreams(t *testing.T, opts dynamodb.Options, fn func(h *streamsHarness), kopts ...kerneltest.Option) {
 	t.Helper()
 	ls := newLocalStreams()
 	local := &fakeLocal{answer: ls.serve}
@@ -403,7 +498,7 @@ func runStreams(t *testing.T, opts dynamodb.Options, fn func(h *streamsHarness))
 			k.Fatal(err)
 		}
 		fn(&streamsHarness{harness: &harness{K: k, local: local, svc: svc, front: front}, ls: ls, streams: streams})
-	}, kerneltest.Services(dynamodbapi.Service(), dynamodbstreamsapi.Service()))
+	}, append(kopts, kerneltest.Services(dynamodbapi.Service(), dynamodbstreamsapi.Service()))...)
 }
 
 // streamsCall sends a DynamoDB Streams operation signed for dynamodb, as

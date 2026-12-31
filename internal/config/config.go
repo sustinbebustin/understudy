@@ -151,7 +151,7 @@ func (Secret) GoString() string { return "[redacted]" }
 // LogValue redacts the secret.
 func (Secret) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
-// TLS is the self-signed TLS listener setting.
+// TLS is the TLS listener setting.
 //
 //sumtype:decl
 type TLS interface{ isTLS() }

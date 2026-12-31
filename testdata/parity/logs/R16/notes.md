@@ -29,7 +29,7 @@ Compared against understudy built on 2026-10-14, replaying a copy of r16.sh thro
 - Attribute name 257: matches
 - Number attribute "abc": differs: AWS "Could not cast message attribute 'n' value to number."; understudy "The message attribute 'n' with type 'Number' has a value that is not a number: abc" (internal/service/sns/message_attrs.go:81-83)
 - 11 attributes, Publish: matches (accepted)
-- 11 attributes to a raw SQS subscription: n/a (neither attribute-carrying message reached 03-sqs-raw*, but the enveloped queue also returned only 3 of 5 messages in two receives, so not conclusive)
+- 11 attributes to a raw SQS subscription: n/a (neither attribute-carrying message reached 03-sqs-raw*, but the enveloped queue also returned only 3 of 5 messages in two receives, so not conclusive). Note 2026-12-30: AWS raised the raw-delivery limit from 10 to 100 message attributes on 2026-12-21 (docs/research/sns.md 5.2, documented and not yet recorded), and understudy now delivers this message to the raw queue; the capture stays as the record of 2026-10-14.
 - MessageStructure json with duplicate "default": differs: AWS accepts and delivers the last value "b" (Lambda, raw SQS, envelope); understudy 400 "Invalid parameter: Message Structure - JSON message body failed to parse" (internal/service/sns/publish.go:159-169)
 - FIFO publish SequenceNumber: differs: AWS "10000000000000003000" (20 digits, first publish on a new topic); understudy "00000000000000000001" (internal/service/sns/publish.go:351). One sample, scheme unknown
 - FIFO SQS envelope (SequenceNumber after MessageId, no signature fields): matches

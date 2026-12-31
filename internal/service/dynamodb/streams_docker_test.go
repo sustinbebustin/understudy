@@ -3,6 +3,7 @@
 package dynamodb_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -63,8 +64,14 @@ func newStreamsKernel(t *testing.T, local dynamodb.Local) (*kernel.Kernel, *dyna
 // sendAt is send with the call admitted at at.
 func sendAt(t *testing.T, k *kernel.Kernel, scope aws.Scope, op kernel.Op[dynamodbapi.PutItemInput, kernel.RawOutput], body string, at clock.Instant) (kernel.RawResponse, *awserr.Error) {
 	t.Helper()
+	return sendUntil(t.Context(), t, k, scope, op, body, at)
+}
+
+// sendUntil is sendAt from a client that goes away when ctx ends.
+func sendUntil(ctx context.Context, t *testing.T, k *kernel.Kernel, scope aws.Scope, op kernel.Op[dynamodbapi.PutItemInput, kernel.RawOutput], body string, at clock.Instant) (kernel.RawResponse, *awserr.Error) {
+	t.Helper()
 	in := new(dynamodbapi.PutItemInput)
-	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(body))
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader(body))
 	if err := (awsjson.Codec{Version: awsjson.V10}).Decode(r, op.Descriptor(), in); err != nil {
 		t.Errorf("decoding %s: %s", body, err.Message)
 		return kernel.RawResponse{}, nil
@@ -76,7 +83,7 @@ func sendAt(t *testing.T, k *kernel.Kernel, scope aws.Scope, op kernel.Op[dynamo
 		Admitted:  at, Endpoint: kernel.Endpoint{Scheme: "http", Host: "localhost:4566"},
 	})
 	raw := kernel.RawRequest{Method: http.MethodPost, Path: "/", Header: target(op.Descriptor().ID.Name), Body: []byte(body)}
-	switch res := k.Dispatch(t.Context(), c, kernel.Ok{In: in, Wire: kernel.FromClient{Request: raw}}).(type) {
+	switch res := k.Dispatch(ctx, c, kernel.Ok{In: in, Wire: kernel.FromClient{Request: raw}}).(type) {
 	case kernel.Output:
 		out, ok := res.Out.(*kernel.RawOutput)
 		if !ok {

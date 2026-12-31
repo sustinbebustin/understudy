@@ -894,6 +894,37 @@ func TestBlockingTimerWorkDoesNotStallLaterTimers(t *testing.T) {
 	})
 }
 
+// TestStoppingIsMarkedBeforeWorkEnds: BeginStop marks the kernel as stopping
+// while its work and timers go on, and Run's own stop is marked before the
+// context of any tracked work ends, so work that sees its context end also
+// sees why.
+func TestStoppingIsMarkedBeforeWorkEnds(t *testing.T) {
+	var marked atomic.Bool
+	run(t, func(k *kerneltest.K) {
+		if k.Kernel.Stopping() {
+			k.Fatal("Stopping = true for a running kernel")
+		}
+		k.Kernel.Go(kernel.InvocationRunning, func(ctx context.Context) {
+			<-ctx.Done()
+			marked.Store(k.Kernel.Stopping())
+		})
+	})
+	if !marked.Load() {
+		t.Error("Stopping = false for work whose context Run's stop ended")
+	}
+	run(t, func(k *kerneltest.K) {
+		k.Kernel.BeginStop()
+		if !k.Kernel.Stopping() {
+			k.Error("Stopping = false after BeginStop")
+		}
+		ran := make(chan error, 1)
+		k.Kernel.Go(kernel.InvocationRunning, func(ctx context.Context) { ran <- ctx.Err() })
+		if err := <-ran; err != nil {
+			k.Errorf("the context of work started after BeginStop = %v, want it live", err)
+		}
+	})
+}
+
 // TestWorkStartedDuringAnAdvanceBeginsAfterIt: tracked work a timer handler
 // starts while the clock advances begins once the advance has reached its
 // target, so it reads the advanced time rather than the handler's due

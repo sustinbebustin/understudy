@@ -22,14 +22,30 @@ type Auth interface {
 type Credential struct {
 	Key string
 	// Date is the scope date, yyyymmdd, as signed.
-	Date   string
+	Date string
+	// Region is the region the request is served in: the scope's region,
+	// or the one Parse resolved the scope's pseudo-region to (SignedRegion).
 	Region aws.Region
+	// SignedRegion is the scope's region as the client signed it when Parse
+	// resolved it to Region: aws-global in a scope signed for IAM or STS
+	// (resolveScopeRegion). It is empty when the scope names Region itself.
+	// A signature covers the scope as signed, so the verifiers sign with
+	// this name and never with Region in its place.
+	SignedRegion string
 	// Service is the signing name: "sqs", "s3", "monitoring".
 	Service string
 }
 
+// scopeRegion is the region the scope names, as signed.
+func (c Credential) scopeRegion() string {
+	if c.SignedRegion != "" {
+		return c.SignedRegion
+	}
+	return c.Region.String()
+}
+
 func (c Credential) scope() string {
-	return c.Date + "/" + c.Region.String() + "/" + c.Service + "/" + terminator
+	return c.Date + "/" + c.scopeRegion() + "/" + c.Service + "/" + terminator
 }
 
 // SigV4Header is an Authorization: AWS4-HMAC-SHA256 header.

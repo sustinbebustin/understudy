@@ -125,6 +125,10 @@ func TestSwitchesNameEveryUnrecordedChoice(t *testing.T) {
 			"sqs.fifo.sequence-number":           "20-digit-decimal-per-queue",
 			"sqs.batch.unset-visibility-timeout": "zero",
 			"sqs.policy.limits":                  "bytes-and-statements",
+			// The limit AWS documents since 2026-12-21, and the refusal
+			// past it, which no recording shows (sqs.md 6.1).
+			"sqs.message-attributes.limit":      "100",
+			"sqs.message-attributes.over-limit": "InvalidParameterValue-with-the-text-recorded-for-the-limit-of-10",
 			// A bare account id principal is stored as the root ARN
 			// (iam-evaluation.md 5.4, IAM-EVAL-25).
 			"sqs.resource-policy.account-id-principal": "root-arn",

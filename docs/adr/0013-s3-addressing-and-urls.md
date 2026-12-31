@@ -13,7 +13,7 @@ Go v2 and JS v3 send `Host: <bucket>.localhost:<port>` against `http://localhost
 - S3 Control `ListTagsForResource`, `TagResource`, `UntagResource` are served on any `<account>.<base>` host and share the bucket tag store.
 - Bucket namespace is global across accounts with a home region. Default is AWS behavior for cross-region access: `AuthorizationHeaderMalformed` 400 with the `Region` element for SigV4 requests signed for the wrong region, `PermanentRedirect` 301 for unsigned ones, `x-amz-bucket-region` on `HeadBucket` and bucket-addressed errors; `IllegalLocationConstraintException` only from `CreateBucket`. `s3.crossRegion: lenient` serves the bucket regardless and records a journal warning. (Narrowed by the amendment of 2026-11-13: of the bucket-addressed errors, only `HeadBucket`'s and `ListObjectsV2`'s, the cross-region refusals and those to a request that asserts no region carry `x-amz-bucket-region`.)
 - Queue URLs are `<scheme>://<host as received>/<account>/<name>`; the path is the identity. Function URLs are `http://<url-id>.lambda-url.<region>.localhost:<port>/` with the path fallback `/_understudy/lambda-url/<url-id>/...`. Presigned URLs carry the signing client's host.
-- An opt-in TLS listener with a generated self-signed certificate (SANs `localhost`, `*.localhost`, `127.0.0.1`) exists because aws-sdk-go-v2 refuses unseekable `PutObject` bodies over plain HTTP; `understudy env --tls` prints the CA-bundle variables.
+- An opt-in TLS listener with a generated self-signed certificate (SANs `localhost`, `*.localhost`, `127.0.0.1`) exists because aws-sdk-go-v2 refuses unseekable `PutObject` bodies over plain HTTP; `understudy env --tls` prints the CA-bundle variables. (Superseded by the amendment of 2026-12-30: the certificate is issued by a local CA, and covers `::1` as well.)
 
 ## Alternatives considered
 
@@ -85,3 +85,29 @@ Alternatives considered:
 - Let browsers use the names: it weakens the rebinding guard, since a port published on the host's loopback address is reachable from a browser on the host.
 - Warn on the Host's shape alone: false warnings for a legitimate dotted endpoint, such as `understudy.internal`.
 - Refuse the request, or serve it as virtual-hosted: routing would change on a guess.
+
+## Amendment 2026-12-30: the TLS listener presents a certificate from a local CA
+
+The listener's one certificate was its own CA, with critical name constraints to `localhost` and loopback addresses. rustls refuses a CA certificate as a server's own whatever is trusted, so the AWS SDK for Rust could make no call with its default client, and had no route to SSE-C, which is refused over HTTP. `sigv4-checksums-endpoints.md 6.4` has what twelve clients accept.
+
+- `serve --tls` generates a CA and two server certificates it signs, which share one key: one for `localhost`, `127.0.0.1` and `::1`, and one for `*.localhost`. `crypto/tls` presents the second to a client that asks for a name one label under `localhost`, such as `bucket.localhost`. Every other client gets the first: one that asks for `localhost`, one that asks for no name, as a client that dials an address does, and one that asks for any other name, `<bucket>.s3.localhost` among them (`certificates` in `internal/server/tls.go`). `env --tls` writes the CA certificate, which is the last of the chain the listener presents.
+- The wildcard stays, because Go, Java, Ruby, boto3 and the AWS CLI match `bucket.localhost` with it. It is a certificate of its own because rustls refuses every name of a certificate that holds it under a DNS name constraint.
+- The CA's key is dropped as soon as it has signed. It is never stored, returned or logged, so nobody can sign as the certificate a user installs as a root. The key the server keeps, in memory and as `tls.key` under `--persist`, belongs to certificates that are not CAs, and every client measured refuses what it signs. Before, it was the installed root's own key, and only the name constraints limited it, which Java does not apply to a root.
+- The CA keeps a critical name constraint to DNS names at and under `localhost`, and may issue no further CA. It no longer names IP ranges: bun (BoringSSL) refuses a certificate that holds an IP address under a CA that has any.
+- `env --tls` still writes only a root of understudy's exact shape: self-signed, with those constraints and no others, and the issuer of the listener's own certificate for the host (`understudyAuthority` in `internal/cli/env.go`). That serve dropped the CA's key does not show in a certificate, and the constraint now leaves IP addresses open. To make up for it, `env --tls` connects to the TLS listener only at a loopback address, whatever the host's name (`loopbackOnly`). What is left is a process of the same machine that takes the port and copies the shape with a key it kept: a client that trusts the bundle would believe it about an IP address, and as before about `localhost`.
+- Under `--persist`, `tls.crt` holds the three certificates and `tls.key` the one key the server keeps. Certificates of another shape stored there are replaced at start, with the warning that a CA bundle written before is stale.
+
+Alternatives considered:
+
+- One self-signed certificate with cA false, trusted directly. It is the smallest change, and bun refuses it. rustls accepts it, but makes a trust anchor of it without looking at cA, so its key, which the server keeps, could sign for every site; the crate documents the use as unsupported. Adding the name constraints closes that, but bun still refuses it, and RFC 5280 4.2.1.10 allows name constraints only in a CA certificate.
+- The CA with its IP ranges kept. It bounds a stranger's root more tightly in `env --tls`, and breaks bun at the endpoint `env --tls` prints, `https://127.0.0.1:4567`, which worked with the old certificate.
+- The wildcard dropped. One certificate would do, and Go, Java and Ruby programs that address S3 virtual-hosted at `https://localhost:4567` would stop working.
+- A certificate issued on demand for the name each client asks for. It would name `<bucket>.s3.localhost` and the execute-api hosts exactly, which neither certificate covers; no client was measured with it. It needs the CA's key for as long as the server runs, and on disk under `--persist`.
+
+Consequences:
+
+- The AWS SDK for Rust and other rustls clients accept the listener's certificate for `127.0.0.1`, `::1` and `localhost`. The SDK reads neither `AWS_CA_BUNDLE` nor `NODE_EXTRA_CA_CERTS`, the variables in which `env --tls` names the CA file, and takes the CA from `SSL_CERT_FILE` (`docs/guide/sdks.md`).
+- Virtual-hosted S3 over TLS stays impossible in the clients that match `*.localhost` to no name: curl, Python's `ssl`, PHP, .NET, Node, bun and rustls (`sigv4-checksums-endpoints.md 6.4`). At `https://localhost:4567` they need path style.
+- A client that trusted the first certificate of the handshake must take the last (`CHANGELOG.md`).
+- A CLI and a server on either side of this change refuse each other in `env --tls`, and no CA file is written. The newer CLI refuses the older server's one certificate, and its message says to check that the server is no older than the CLI. The older CLI refuses the newer server's certificate because it is not self-signed.
+- macOS's and Windows's own TLS stacks and GnuTLS are unmeasured (`sigv4-checksums-endpoints.md 6.4` marks them UNVERIFIED).

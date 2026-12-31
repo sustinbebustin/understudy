@@ -1,8 +1,10 @@
 package cli_test
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -49,6 +51,21 @@ func TestEnvTLS(t *testing.T) {
 	if err := resp.Body.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// The file holds the listener's authority, not the certificate it
+	// presents as its own: rustls, the TLS client of the AWS SDK for Rust,
+	// has no support for a certificate that is both (rustls-webpki
+	// 0.103.17, anchor_from_trusted_cert).
+	block, rest := pem.Decode(pemData)
+	if block == nil || len(bytes.TrimSpace(rest)) > 0 {
+		t.Fatalf("%s = %q, want one PEM certificate", ca, pemData)
+	}
+	authority, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leaf := resp.TLS.PeerCertificates[0]; !authority.IsCA || leaf.IsCA || leaf.Equal(authority) {
+		t.Errorf("%s holds a certificate with cA %t and the listener's own has cA %t, want a CA in the file and an end entity on the listener", ca, authority.IsCA, leaf.IsCA)
+	}
 	js := runCLI(t.Context(), s.endpoint, nil, "env", "--sdk", "js", "--format", "dotenv", "--tls-endpoint", s.tlsEndpoint, "--ca-file", ca)
 	if !strings.Contains(js.stdout, "NODE_EXTRA_CA_CERTS="+ca+"\n") || strings.Contains(js.stdout, "AWS_CA_BUNDLE") {
 		t.Errorf("env --tls --sdk js:\n%s", js.stdout)
@@ -68,6 +85,11 @@ func TestEnvTLS(t *testing.T) {
 	if named.code != admin.ExitOK || !strings.Contains(named.stdout, "AWS_ENDPOINT_URL="+byName+"\n") ||
 		!strings.Contains(named.stdout, hostNote) || strings.Contains(named.stdout, ipNote) {
 		t.Errorf("env --sdk go --tls-endpoint %s at main endpoint %s = %d, want the host-name S3 note:\n%s%s", byName, s.endpoint, named.code, named.stdout, named.stderr)
+	}
+	// Host names compare without case.
+	upper := "https://LOCALHOST:" + tlsURL.Port()
+	if r := runCLI(t.Context(), s.endpoint, nil, "env", "--tls-endpoint", upper, "--ca-file", ca); r.code != admin.ExitOK {
+		t.Errorf("env --tls-endpoint %s = %d, want 0:\n%s%s", upper, r.code, r.stdout, r.stderr)
 	}
 	plain := runCLI(t.Context(), s.endpoint, nil, "env", "--tls-endpoint", s.endpoint)
 	if plain.code != admin.ExitUsage {
@@ -159,7 +181,10 @@ func TestEnvFormats(t *testing.T) {
 
 // env refuses a --region no region could be, and notes one that is no AWS
 // region, which serve accepts only when its configuration file's regions
-// list names it.
+// list names it. The note for aws-global makes one exception: serve takes a
+// scope that names it from IAM and STS clients with no configuration, as a
+// leniency of its own (sigv4-checksums-endpoints.md 1.4), and from clients
+// of the other services only by the regions list.
 func TestEnvRegion(t *testing.T) {
 	bad := runCLI(t.Context(), closedEndpoint(t), nil, "env", "--region", "Mars_1")
 	if bad.code != admin.ExitUsage || !strings.Contains(bad.stderr, "malformed") {
@@ -169,6 +194,12 @@ func TestEnvRegion(t *testing.T) {
 	mars := runCLI(t.Context(), closedEndpoint(t), nil, "env", "--region", "mars")
 	if mars.code != admin.ExitOK || !strings.Contains(mars.stdout, "# region \"mars\" is not an AWS region name") || !strings.Contains(mars.stdout, note) {
 		t.Errorf("env --region mars = %d:\n%s%s", mars.code, mars.stdout, mars.stderr)
+	}
+	global := runCLI(t.Context(), closedEndpoint(t), nil, "env", "--region", "aws-global")
+	const served = `# region "aws-global" is not an AWS region name; understudy serves the requests IAM and STS clients sign for it in us-east-1, ` +
+		`and those of any other service only when serve's configuration file lists it, as in {"regions": ["aws-global"]}`
+	if global.code != admin.ExitOK || !strings.Contains(global.stdout, served+"\n") || strings.Contains(global.stdout, "accepts it only when") {
+		t.Errorf("env --region aws-global = %d:\n%s%s\nwant the note %s", global.code, global.stdout, global.stderr, served)
 	}
 	known := runCLI(t.Context(), closedEndpoint(t), nil, "env", "--region", "eu-west-1")
 	if strings.Contains(known.stdout, `"regions"`) {

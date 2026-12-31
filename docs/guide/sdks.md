@@ -157,20 +157,75 @@ aws sns subscribe --topic-arn arn:aws:sns:us-east-1:000000000000:orders --protoc
   --attributes '{"RawMessageDelivery":"true","FilterPolicy":"{\"kind\":[\"order\"]}"}'
 ```
 
+## IAM and STS clients built with `aws-global`
+
+AWS's Java samples build their IAM clients with the pseudo-region `aws-global`:
+
+```java
+IamClient iam = IamClient.builder().region(Region.AWS_GLOBAL).build();
+```
+
+On AWS such a client signs its requests for `us-east-1`. With `AWS_ENDPOINT_URL` set it signs for `aws-global` itself, which is no region. understudy accepts that from IAM and STS clients, of any SDK and the CLI, and serves the request in `us-east-1`:
+
+```sh
+aws iam create-user --user-name ada --region aws-global --query User.Arn --output text
+# arn:aws:iam::000000000000:user/ada
+aws sts get-caller-identity --region aws-global --query Arn --output text
+# arn:aws:iam::000000000000:root
+understudy journal --service iam
+# 45     2026-12-30T00:29:32.322326840Z  api-call       000000000000/us-east-1 iam.CreateUser ok
+```
+
+IAM is global, so a client of any other region sees the same user. Under `--sigv4 verify` the signature is checked against the scope the client sent. A request that signs the name for any other service is not accepted: `aws sqs list-queues --region aws-global` is refused like any unknown region, with a message naming the `regions` array of [the configuration file](../configuration.md#accounts-and-regions). S3 clients are not affected, since they sign `us-east-1` for `aws-global` at any endpoint. `understudy env --region aws-global` prints the variables with a note that says which requests are served.
+
+understudy accepts the scope for IAM and STS on its own judgement: what AWS answers a request that really carries it is not recorded, since no SDK sends one there ([differences](differences.md#signatures)).
+
 ## TLS
 
-Some SDK behavior only happens over HTTPS: the Go SDK, boto3 and the AWS CLI send streaming S3 uploads with `aws-chunked` checksum trailers there, and with a signed payload hash and checksum headers over plain HTTP. To test the HTTPS path, start a second listener with a self-signed certificate and point the clients at it:
+Some SDK behavior only happens over HTTPS: the Go SDK, boto3 and the AWS CLI send streaming S3 uploads with `aws-chunked` checksum trailers there, and with a signed payload hash and checksum headers over plain HTTP. To test the HTTPS path, start a second listener, whose certificate a local CA issues, and point the clients at it:
 
 ```sh
 understudy serve --tls
 eval "$(understudy env --tls)"
 ```
 
-The TLS listener is on port 4567 unless `--tls-listen` moves it. `env --tls` asks the server's health for the listener's URL, so it finds one on any port; with `--tls-listen 127.0.0.1:4599` it prints `export AWS_ENDPOINT_URL='https://127.0.0.1:4599'`. Its default comes from health, and `--tls-endpoint URL` overrides it; for a server whose health names no TLS listener, or cannot be read, it tries the endpoint's host at port 4567. `env --tls` writes the certificate to the user cache directory (or `--ca-file`) and sets `AWS_CA_BUNDLE`, and `NODE_EXTRA_CA_CERTS` for Node. Without `--persist` the certificate is new at every start, so run `env --tls` again after a restart. With `--persist` it is kept in the data directory (`tls.crt`, and `tls.key` readable by its owner only) and the CA bundle keeps working across restarts. A start replaces a kept certificate that is unreadable, expires within a day, or differs from the one this build issues, and logs why at warn level:
+The TLS listener is on port 4567 unless `--tls-listen` moves it. `env --tls` asks the server's health for the listener's URL, so it finds one on any port; with `--tls-listen 127.0.0.1:4599` it prints `export AWS_ENDPOINT_URL='https://127.0.0.1:4599'`. Its default comes from health, and `--tls-endpoint URL` overrides it; for a server whose health names no TLS listener, or cannot be read, it tries the endpoint's host at port 4567. `env --tls` writes the CA certificate to the user cache directory (or `--ca-file`) and sets `AWS_CA_BUNDLE`, and `NODE_EXTRA_CA_CERTS` for Node. Without `--persist` the CA and its certificates are new at every start, so run `env --tls` again after a restart. With `--persist` they are kept in the data directory (`tls.crt`, and `tls.key` readable by its owner only) and the CA bundle keeps working across restarts. A start replaces kept certificates that are unreadable, expire within a day, or differ from the ones this build issues, as after an upgrade from 0.2.1 or earlier, and logs why at warn level:
 
 ```
 level=WARN msg="replaced the stored TLS certificate with a new one; a CA bundle written before this start is stale, so run understudy env --tls again" reason="tls.crt and tls.key are not a certificate and its key: tls: failed to find any PEM data in certificate input" dir=...
 ```
+
+The AWS SDK for Rust reads neither variable. Its default HTTPS client trusts the certificates `SSL_CERT_FILE` names, in place of the system's, so set it for the program alone:
+
+```sh
+SSL_CERT_FILE="$AWS_CA_BUNDLE" cargo run
+```
+
+The certificate covers `localhost`, `127.0.0.1`, `::1` and, for S3 addressed virtual-hosted, `<bucket>.localhost`. Go, Java, Ruby, boto3 and the AWS CLI accept that last form. The TLS clients of the JavaScript, Rust, .NET and PHP SDKs accept no wildcard directly under `localhost`, so at `https://localhost:4567` they need path style; at the `https://127.0.0.1:4567` that `env --tls` prints, every SDK uses it by itself.
+
+The CA certificate can vouch for no DNS name outside `localhost`. It is not limited in the IP addresses it can vouch for, since bun refuses a CA that is. understudy discards the CA's key once it has signed, so nobody can use that. `env --tls` refuses a listener whose CA has other constraints, and connects to nothing but this machine's loopback. It cannot tell understudy from another program on this machine that listens there with a CA of the same shape and keeps its key, so point it only at an understudy you started, and set the variables only for the programs that use understudy.
+
+## S3 copy sources
+
+S3 form-decodes the `CopySource` of `CopyObject`: `+` is a space and `%2B` is a `+`. understudy reads that of `UploadPartCopy` the same way, which is inferred ([differences](differences.md#s3)). The AWS CLI and boto3 escape the key for you:
+
+```sh
+aws s3api create-bucket --bucket docs
+echo hello | aws s3 cp - 's3://docs/annual report+notes.txt'
+aws s3api copy-object --bucket docs --key copy.txt --copy-source 'docs/annual report+notes.txt'
+```
+
+The Go, JavaScript and Rust SDKs send the string you give them, so escape it yourself:
+
+```go
+CopySource: aws.String(url.QueryEscape("docs/annual report+notes.txt")) // docs%2Fannual+report%2Bnotes.txt
+```
+
+```js
+CopySource: `docs/${key.split("/").map(encodeURIComponent).join("/")}` // docs/annual%20report%2Bnotes.txt
+```
+
+Without the escaping, a key holding a `+` is not found: `CopyObject` fails with `NoSuchKey`, here as on AWS.
 
 ## S3 SSE-C and Object Lock
 

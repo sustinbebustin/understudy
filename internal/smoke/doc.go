@@ -32,8 +32,8 @@
 //     DynamoDB Streams answer 501 saying DynamoDB Local needs Docker; under
 //     the docker tag DynamoDB lists tables through DynamoDB Local and
 //     DynamoDB Streams lists none.
-//   - The test trusts the TLS listener's self-signed certificate by
-//     reading it from a first handshake, then verifies every request
+//   - The test trusts the authority behind the TLS listener's certificate
+//     by reading it from a first handshake, then verifies every request
 //     against it.
 //   - The in-container run leaves out the TLS step, since the image is
 //     started without the TLS listener.

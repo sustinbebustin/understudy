@@ -93,6 +93,7 @@ func New(d kernel.ServiceDeps, o Options) *Service {
 // The sqs.md sections the switches below cite.
 const (
 	refAttributes = "docs/research/sqs.md#4-queue-attributes"
+	refSends      = "docs/research/sqs.md#61-sendmessage-validation-order-and-rules"
 	refBatches    = "docs/research/sqs.md#62-sendmessagebatch-and-the-other-batch-apis"
 	refReceipts   = "docs/research/sqs.md#72-receipt-handles-deletemessage-changemessagevisibility"
 	refDedup      = "docs/research/sqs.md#82-deduplication"
@@ -185,6 +186,37 @@ func policyLimits() fidelity.Switch[string] {
 	}
 }
 
+// attributeLimitUnrecorded is why no scenario settles the two message
+// attribute switches: the one recording of the limit predates AWS's change
+// of 2026-12-21 (sqs.md 6.1).
+const attributeLimitUnrecorded = "unrecorded: SQS-07 waits in the recording queue (sqs.md 14.2); " +
+	"sqs/R11 x-send-11-attributes recorded the limit of 10 on 2026-10-14, before AWS raised it"
+
+// attributeLimit is how many message attributes a message carries: the
+// 100 AWS documents since 2026-12-21, where the one recording shows the 10
+// of before (sqs.md 6.1). It bounds a client's send and a delivery alike,
+// so an SNS raw delivery carries as many.
+func attributeLimit() fidelity.Switch[int] {
+	return fidelity.Switch[int]{
+		Name: "sqs.message-attributes.limit", Value: maxMessageAttributes, Label: evidence.AWSDoc, Ref: refSends, Record: "SQS-07",
+		Ops:     []string{"sqs.SendMessage", "sqs.SendMessageBatch"},
+		Settles: fidelity.NoScenario{Reason: attributeLimitUnrecorded},
+	}
+}
+
+// attributeOverLimit is what a send past the limit answers:
+// InvalidParameterValue with the sentence AWS sent for an 11th attribute
+// under the limit of 10, the new numbers in it. No source says what AWS
+// answers a 101st (sqs.md 6.1).
+func attributeOverLimit() fidelity.Switch[string] {
+	return fidelity.Switch[string]{
+		Name: "sqs.message-attributes.over-limit", Value: "InvalidParameterValue-with-the-text-recorded-for-the-limit-of-10",
+		Label: evidence.Inferred, Ref: refSends, Record: "SQS-07",
+		Ops:     []string{"sqs.SendMessage", "sqs.SendMessageBatch"},
+		Settles: fidelity.NoScenario{Reason: attributeLimitUnrecorded},
+	}
+}
+
 // Switches lists the service's fidelity switches, with SQS's denial
 // identity per protocol (iam-enforcement-surfaces.md 12.8).
 func (s *Service) Switches() []fidelity.Entry {
@@ -193,7 +225,7 @@ func (s *Service) Switches() []fidelity.Entry {
 		s.deletedRecently().Entry(),
 		visibilityCeiling().Entry(), fifoReceiptExpiry().Entry(), fifoDuplicate().Entry(),
 		contentDedupFormat().Entry(), sequenceFormat().Entry(), batchUnsetVisibility().Entry(),
-		policyLimits().Entry(), kmsDeniedText(), kmsKeyError().Entry(), kmsDataKey().Entry(), kmsDeliverySourceKeys().Entry(),
+		policyLimits().Entry(), attributeLimit().Entry(), attributeOverLimit().Entry(), kmsDeniedText(), kmsKeyError().Entry(), kmsDataKey().Entry(), kmsDeliverySourceKeys().Entry(),
 		authz.AccountIDPrincipalSwitch("sqs", "IAM-EVAL-25", []string{"sqs.CreateQueue", "sqs.SetQueueAttributes"}),
 		authz.RecordedSwitch("sqs.denial.json-identity", "header AccessDenied;Sender, __type com.amazon.coral.service#AccessDeniedException, 403",
 			"3.2", "IAM-ENF-01", authz.SessionUnreplayed, authorized),

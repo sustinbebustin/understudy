@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sustinbebustin/understudy/internal/api/iamapi"
+	"github.com/sustinbebustin/understudy/internal/auth"
 	"github.com/sustinbebustin/understudy/internal/authz"
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/fidelity"
@@ -25,7 +26,8 @@ type Service struct {
 	codec     jsonx.Codec
 	cells     *store.Partitioned[aws.AccountID, State]
 	catalogue policycatalogue.Loader
-	// bindings names the operations a denial can answer, for the switches.
+	// bindings names the operations a switch governs: those a denial can
+	// answer, and every bound one.
 	bindings *kernel.Bindings
 }
 
@@ -65,7 +67,9 @@ func New(d kernel.ServiceDeps, opts Options) *Service {
 // a denial answers. A missing resource is denied first; the operations
 // that name a user, role or instance profile by name, and name it so in a
 // denial (byName), report their own switch. Whether a named principal
-// exists governs the operations that store a trust policy.
+// exists governs the operations that store a trust policy. The last switch
+// is the edge's: a credential scope naming aws-global is served in
+// us-east-1 for every bound operation (sigv4-checksums-endpoints.md 1.4).
 func (s *Service) Switches() []fidelity.Entry {
 	authorized := s.bindings.AuthorizedOps(iamapi.Service())
 	byName := s.bindings.NamedDenialOps(iamapi.Service())
@@ -91,7 +95,8 @@ func (s *Service) Switches() []fidelity.Entry {
 		"the other operations naming a user, role or instance profile by name (\"user <name>\", \"instance-profile <name>\"), "+
 			"and the ARN a missing entity is evaluated on, at the path / (missingPath)",
 		byName))
-	return append(out, unheldSwitches()...)
+	out = append(out, unheldSwitches()...)
+	return append(out, auth.GlobalRegionSwitch(string(iamapi.Service().ID), s.bindings.BoundOps(iamapi.Service())))
 }
 
 // documentOps are the IAM operations that store a policy document IAM
