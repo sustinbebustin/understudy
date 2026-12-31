@@ -108,7 +108,7 @@ understudy reset --clock --faults
 
 A reset drops state, all of it or for the services, accounts and regions named, and keeps the clock and fault rules unless `--clock` or `--faults` is given. It is faster than a restart: pulled images stay, and DynamoDB Local keeps running with its tables dropped.
 
-The deliveries understudy accepted and has not made yet, such as an SNS fan-out still on its way to its queues or a delivery waiting for a retry, are state too, held under the service name `outbox`. A reset of everything drops them and none is attempted afterwards, so a queue created after the reset under a name used before it receives nothing from before it. You do not need to settle first:
+The deliveries understudy accepted and has not made yet, such as an SNS fan-out still on its way to its queues or a delivery waiting for a retry, are state too, held under the service name `outbox`. A reset of everything drops them and none is attempted afterwards, so a queue created after the reset under a name used before it receives nothing from before it. CloudWatch stores nothing about them after the reset either: no point of `AWS/SNS` `NumberOfNotificationsFailed` for a delivery that failed before it, and no `Action` history item of an alarm's notification. You do not need to settle first:
 
 ```sh
 aws sns publish --topic-arn arn:aws:sns:us-east-1:000000000000:orders --message before-the-reset

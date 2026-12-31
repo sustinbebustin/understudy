@@ -239,7 +239,7 @@ func (k *Kernel) before(ctx context.Context, c *Call, items int) (Result, *fault
 				signal()
 			}
 			err := k.wallDelay(ctx, d.Wall)
-			if err == nil && c.withdrawn != nil && c.withdrawn() {
+			if err == nil && c.Withdrawn() {
 				err = withdrawal()
 			}
 			if err != nil {
@@ -253,8 +253,8 @@ func (k *Kernel) before(ctx context.Context, c *Call, items int) (Result, *fault
 	}
 }
 
-// withdrawal is the answer of an internal call whose caller withdrew it
-// (Target.Withdrawn), when a latency hold ended or at a Write:
+// withdrawal is the answer of a call whose caller withdrew it
+// (Call.Withdrawn), when a latency hold ended or at a Write:
 // RequestAborted, as for a client that left, in words the journal reader
 // can tell from that.
 func withdrawal() *awserr.Error {

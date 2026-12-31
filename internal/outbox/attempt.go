@@ -195,6 +195,10 @@ func (a *attempt) do(ctx context.Context) {
 	// attempt the delivery again.
 	defer a.release()
 	if outcome, ok := a.run(ctx); ok && a.finish(ctx, a.counted(outcome)) {
+		// A reporter's write comes after finish's, so a reset or load can
+		// land between the two: the report is then of a delivery that is
+		// gone, and the kernel refuses the write.
+		a.c.WithdrawWhen(a.cell.Retired)
 		a.report(ctx, outcome)
 		if a.e.notifications != nil && a.countsAsFailed(outcome) {
 			a.e.notifications.NotificationFailed(ctx, a.c, a.entry.Request.Source, a.ended)

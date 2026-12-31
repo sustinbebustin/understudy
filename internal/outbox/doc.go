@@ -179,6 +179,12 @@
 // outside a write when the reset lands: a function a synchronous invoke
 // waits for, a POST to an HTTP endpoint. Its outcome is discarded.
 //
+// What the outbox tells its reporters of an attempt (Options.Alarms,
+// Options.Notifications) follows the write that recorded it, so a reset can
+// land there too. The attempt's call is withdrawn by the same rule
+// (kernel.Call.WithdrawWhen), so no metric or history item of a delivery
+// from before the reset is written after it.
+//
 // An SNS-to-Lambda dead letter is the SQS notification envelope, which only
 // SNS can write: SNS builds it and hands it over as
 // delivery.Request.DLQMessage, and the outbox sends it as it is (sns.md

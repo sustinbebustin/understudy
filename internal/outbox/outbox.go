@@ -51,8 +51,10 @@ type Options struct {
 // ActionEnded is called once per delivery, from the attempt that ended it,
 // at the attempt's due instant, after the outbox has removed the entry: a
 // snapshot cut between the two loses the report, never repeats the
-// delivery. c is the attempt's call, for the reporter's own write; the
-// call must not block on the outbox.
+// delivery. c is the attempt's call, for the reporter's own write, which
+// the kernel refuses once a reset or snapshot load has dropped the state the
+// delivery belonged to (kernel.Call.Withdrawn). The report must not block on
+// the outbox.
 type AlarmReporter interface {
 	ActionEnded(ctx context.Context, c *kernel.Call, req delivery.Request, at clock.Instant, o delivery.Outcome)
 }
@@ -64,8 +66,8 @@ type AlarmReporter interface {
 // (attempt.countsAsFailed), with the topic and the emulator instant the
 // attempt ended, after the outbox has recorded its outcome: a snapshot cut
 // between the two loses the count, never repeats it. c is the attempt's
-// call, for the reporter's own write; the call must not block on the
-// outbox.
+// call, withdrawn by a reset or load as AlarmReporter's is; the report must
+// not block on the outbox.
 type NotificationReporter interface {
 	NotificationFailed(ctx context.Context, c *kernel.Call, topic aws.ARN, at clock.Instant)
 }

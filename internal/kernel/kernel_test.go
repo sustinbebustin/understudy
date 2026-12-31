@@ -578,6 +578,38 @@ func TestAWithdrawnCallWritesNothing(t *testing.T) {
 	}
 }
 
+// TestWithdrawWhenRefusesTheWritesAfterIt: a call that is no internal
+// call's has no Target.Withdrawn; WithdrawWhen gives it the same question,
+// asked at each Write from then on and not before.
+func TestWithdrawWhenRefusesTheWritesAfterIt(t *testing.T) {
+	run(t, func(k *kerneltest.K) {
+		counts := cells(k)
+		c := k.Call(sqsapi.OpListQueues.Descriptor())
+		add := func() *awserr.Error {
+			_, err := kernel.Write(c, counts, k.Scope, func(n *int, _ clock.Instant, _ *kernel.Tx) (int, *awserr.Error) {
+				*n++
+				return *n, nil
+			})
+			return err
+		}
+		gone := false
+		if err := add(); err != nil || c.Withdrawn() {
+			k.Errorf("the first write = %+v, Withdrawn = %t, want a write of a call no one withdrew", err, c.Withdrawn())
+		}
+		c.WithdrawWhen(func() bool { return gone })
+		if err := add(); err != nil || c.Withdrawn() {
+			k.Errorf("the write before the withdrawal = %+v, Withdrawn = %t, want it to write", err, c.Withdrawn())
+		}
+		gone = true
+		if err := add(); err == nil || err.ID != awserr.RequestAborted().ID || !c.Withdrawn() {
+			k.Errorf("the write after the withdrawal = %+v, Withdrawn = %t, want RequestAborted", err, c.Withdrawn())
+		}
+		if n := store.View(counts, k.Scope, func(n *int) int { return *n }); n != 2 {
+			k.Errorf("%d writes, want the 2 before the withdrawal", n)
+		}
+	})
+}
+
 // TestTheCallEventKeepsTheTraceHeader: ADR 0007 journals the X-Amzn-Trace-Id
 // a request carried.
 func TestTheCallEventKeepsTheTraceHeader(t *testing.T) {
