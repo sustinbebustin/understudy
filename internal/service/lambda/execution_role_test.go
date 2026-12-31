@@ -334,3 +334,38 @@ func TestAnEnvironmentFreedWhileTheRoleIsReadIsTaken(t *testing.T) {
 		}
 	})
 }
+
+// A change of the minted names of the function's account and region
+// replaces its environments (ADR 0011, amendment 2026-12-29), and the
+// environment started for the new names is a new session of the role, as
+// one that replaces a removed environment is: the role is read again, and
+// the replaced environment's credentials are revoked. While the names
+// stay, invocations share the warm environment and its one read.
+func TestEnvironmentCredentialsAreMintedAgainWhenTheMintedNamesChange(t *testing.T) {
+	const recreated = "AROA3TXGELV7K3CH7MPNM"
+	apis := &fakeNames{}
+	runExec(t, pooltest.Echo, func(h *execHarness) {
+		h.createFunction("fn")
+		for range 2 {
+			h.invoke(invokeInput("fn", `{}`))
+		}
+		if started, read := len(h.started()), len(h.roles.readBy()); started != 1 || read != 1 {
+			t.Fatalf("two invocations under the same names started %d containers and read the role %d times, want 1 and 1", started, read)
+		}
+		h.roles.set(func(r *iamRoles) { r.held[role] = recreated })
+		apis.set(h.Scope, "aaa111.execute-api.us-east-1.localhost")
+		for range 2 {
+			h.invoke(invokeInput("fn", `{}`))
+		}
+		if started, read := len(h.started()), len(h.roles.readBy()); started != 2 || read != 2 {
+			t.Fatalf("two more after an API was created: %d containers and %d role reads, want 2 and 2", started, read)
+		}
+		if got := h.session(1).Role.ID; got != recreated {
+			t.Errorf("the role id of the environment started for the new names = %q, want %q", got, recreated)
+		}
+		replaced := h.started()[0].Credentials.AccessKeyID
+		if p, res := h.Identity.Resolve(string(replaced)); isMinted(res) {
+			t.Errorf("the replaced environment's credentials still resolve to %#v", p)
+		}
+	}, mintedBy(apis))
+}
