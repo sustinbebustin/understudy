@@ -116,6 +116,9 @@ type Manager struct {
 	cfg       Config
 	log       *slog.Logger
 	transport *http.Transport
+	// createContext is the package's createContext; a test replaces it to
+	// end a create the daemon has not answered.
+	createContext func(context.Context) (context.Context, context.CancelFunc)
 
 	mu    sync.Mutex
 	state state
@@ -198,8 +201,9 @@ func New(cfg Config) (*Manager, error) {
 			IdleConnTimeout:     90 * time.Second,
 			DisableCompression:  true,
 		},
-		state:    stopped{},
-		launched: none,
+		createContext: createContext,
+		state:         stopped{},
+		launched:      none,
 	}, nil
 }
 
@@ -372,11 +376,7 @@ func (m *Manager) run(ctx context.Context) (running, error) {
 	if err := ctx.Err(); err != nil {
 		return running{}, err
 	}
-	// The create is not cancelled with ctx: a create the daemon has received
-	// may land after its client gives up, even after a removal by name found
-	// nothing, and would then outlive understudy. Its answer names what to
-	// remove.
-	createCtx, cancelCreate := context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
+	createCtx, cancelCreate := m.createContext(ctx)
 	created, err := m.cfg.Docker.ContainerCreate(createCtx, m.name(), cfg, host, netCfg)
 	unanswered := createCtx.Err() != nil
 	cancelCreate()
@@ -531,6 +531,14 @@ const removeTimeout = 30 * time.Second
 // createTimeout bounds a create, which runs until the daemon answers even
 // when the start is cancelled.
 const createTimeout = 30 * time.Second
+
+// createContext is the context of the create of a start under ctx. It does
+// not end with ctx: a create the daemon has received may land after its
+// client gives up, even after a removal by name found nothing, and would
+// then outlive understudy. Its answer names what to remove.
+func createContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
+}
 
 // remove force-removes a container with its anonymous volumes; one already
 // gone is not an error.
