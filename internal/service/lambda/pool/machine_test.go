@@ -12,6 +12,7 @@ import (
 
 	"github.com/sustinbebustin/understudy/internal/service/lambda/launcher"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/pool"
+	"github.com/sustinbebustin/understudy/internal/service/lambda/runtimeapi"
 )
 
 const (
@@ -32,10 +33,13 @@ type machine struct {
 	leased []*pool.Env
 	// all is every environment ever leased, in the order of its first lease.
 	all []*pool.Env
+	// served are the environments that ran an invocation.
+	served map[*pool.Env]bool
 }
 
 func newMachine(t *rapid.T) *machine {
 	return &machine{
+		served:     map[*pool.Env]bool{},
 		h:          newHarness(t, pool.Options{IdleCap: machineIdleCap, GlobalCap: machineGlobalCap, IdleTimeout: machineIdleTimeout}, outcomeHandler),
 		functions:  []string{"alpha", "beta"},
 		generation: map[string]uint64{"alpha": 1, "beta": 1},
@@ -94,7 +98,21 @@ func (m *machine) release(t *rapid.T) {
 		}
 		return
 	}
+	if isFaulted(e.State()) && m.served[e] {
+		o, err := e.Invoke(context.Background(), invocationOf(payload))
+		if _, ok := errors.AsType[*runtimeapi.ExitedError](err); !ok {
+			t.Fatalf("Invoke in an environment that served before and crashed = %#v, %v; want *ExitedError", o, err)
+		}
+		if err := m.h.pool.Release(context.Background(), e, nil); err != nil {
+			t.Fatalf("Release: %v", err)
+		}
+		if !isGone(e.State()) {
+			t.Fatalf("after a crash the released environment is %#v, want Gone", e.State())
+		}
+		return
+	}
 	m.h.invoke(t, e, payload)
+	m.served[e] = true
 	switch payload {
 	case "timeout", "exit":
 		if !isGone(e.State()) {

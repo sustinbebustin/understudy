@@ -372,7 +372,7 @@ func (s *Service) invokeFunction(ctx context.Context, c *kernel.Call, r *http.Re
 		RequestID:      string(c.ID()),
 		StageVariables: t.stageVariables,
 		At:             c.Admitted().Wire(),
-		TraceID:        c.Trace(),
+		TraceID:        lambdaproxy.TraceHeader(c),
 		Authorizer:     httpevent.NoAuthorizer{},
 	}, httpevent.REST{
 		ResourceID: t.resourceID, ResourcePath: t.resourcePath, DeploymentID: t.deployment, ExtendedRequestID: extended,

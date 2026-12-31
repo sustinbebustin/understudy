@@ -691,6 +691,9 @@ func (s *Service) deleteFunction(ctx context.Context, c *kernel.Call, in *lambda
 	s.release(ctx, released...)
 	touch(c, ref.arn())
 	s.syncCode(ref.scope)
+	if s.functionDeleted != nil {
+		s.functionDeleted(ctx, ref)
+	}
 	return &lambdaapi.DeleteFunctionOutput{}, nil
 }
 

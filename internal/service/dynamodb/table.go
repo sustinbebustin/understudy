@@ -53,6 +53,11 @@ type Table struct {
 	// IndexThroughput is the provisioned throughput of each global
 	// secondary index that has one, by index name.
 	IndexThroughput map[string]Throughput `json:"indexThroughput,omitempty"`
+	// Maximums are the table's on-demand maximums, which Local drops on the
+	// next UpdateTable (dynamodb-local.md 6.1). Nil when the shim knows of
+	// none, as while the table is PROVISIONED and in a record saved before
+	// version 5; the table then has those Local describes.
+	Maximums *Maximums `json:"maximums,omitempty"`
 }
 
 // Billing is a table's billing mode as the shim saw it set. AWS reports
@@ -152,6 +157,36 @@ func provisioned(was *Throughput, p *dynamodbapi.ProvisionedThroughput, now cloc
 	return next
 }
 
+// Maximums are a table's on-demand maximums (OnDemandThroughput), at least
+// one of them set; zero is one that is not set.
+type Maximums struct {
+	Reads  int64 `json:"reads,omitzero"`
+	Writes int64 `json:"writes,omitzero"`
+}
+
+// capped is the on-demand maximums after a request sets in on top of was:
+// a member it leaves out keeps its value, and noMaximum removes one, as any
+// other value below 1 does that Local accepts. Nil when none is set.
+func capped(was *Maximums, in *dynamodbapi.OnDemandThroughput) *Maximums {
+	if in == nil {
+		return was
+	}
+	var m Maximums
+	if was != nil {
+		m = *was
+	}
+	if in.MaxReadRequestUnits != nil {
+		m.Reads = max(*in.MaxReadRequestUnits, 0)
+	}
+	if in.MaxWriteRequestUnits != nil {
+		m.Writes = max(*in.MaxWriteRequestUnits, 0)
+	}
+	if m == (Maximums{}) {
+		return nil
+	}
+	return &m
+}
+
 // TTLSpec is an enabled time-to-live specification.
 type TTLSpec struct {
 	// Attribute holds each item's expiry in Unix epoch seconds.
@@ -213,6 +248,7 @@ func newTable(c *kernel.Call, in *dynamodbapi.CreateTableInput, sse *SSE) Table 
 		t.IndexWarm = indexWarmed(t.IndexWarm, g.IndexName, g.WarmThroughput)
 	}
 	if onDemand {
+		t.Maximums = capped(nil, in.OnDemandThroughput)
 		return t
 	}
 	if in.ProvisionedThroughput != nil {
@@ -227,8 +263,9 @@ func newTable(c *kernel.Call, in *dynamodbapi.CreateTableInput, sse *SSE) Table 
 }
 
 // tableID derives a TableId from the request id of the CreateTable that
-// made the table, so seeded runs mint the same ids and no two tables share
-// one, without drawing from another identifier's stream.
+// made the table, so seeded runs whose client settles between calls mint the
+// same ids (ADR 0018, amendment 2026-12-28) and no two tables share one,
+// without drawing from another identifier's stream.
 func tableID(request ids.RequestID) string {
 	return uuidOf(sha256.Sum256([]byte("dynamodb-table-id\x00" + string(request))))
 }
@@ -276,9 +313,11 @@ func warmed(was *Warm, in *dynamodbapi.WarmThroughput) *Warm {
 }
 
 // updated is t after an UpdateTable in admitted at now: the members the
-// shim owns, when the table last became PAY_PER_REQUEST, and its
-// provisioned throughput. sse is the encryption the request enables,
-// resolved through KMS, when it enables one (sseKMS).
+// shim owns, when the table last became PAY_PER_REQUEST, its on-demand
+// maximums and its provisioned throughput. A switch to PROVISIONED drops
+// the maximums, as Local does; what AWS does with them is unknown. sse is
+// the encryption the request enables, resolved through KMS, when it
+// enables one (sseKMS).
 func (t Table) updated(in *dynamodbapi.UpdateTableInput, now clock.Instant, sse *SSE) Table {
 	t = t.clone()
 	if in.TableClass != nil {
@@ -297,6 +336,11 @@ func (t Table) updated(in *dynamodbapi.UpdateTableInput, now clock.Instant, sse 
 		if *in.BillingMode == dynamodbapi.BillingModePayPerRequest {
 			t.Throughput, t.IndexThroughput = nil, nil
 		}
+	}
+	if _, onDemand := t.Billing.(OnDemand); onDemand {
+		t.Maximums = capped(t.Maximums, in.OnDemandThroughput)
+	} else {
+		t.Maximums = nil
 	}
 	if in.ProvisionedThroughput != nil {
 		t.Throughput = new(provisioned(t.Throughput, in.ProvisionedThroughput, now))

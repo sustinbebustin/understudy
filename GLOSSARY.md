@@ -19,7 +19,7 @@ The part of an advance during which timers fire and emulator time stands at the 
 _Avoid_: mid-advance, in-flight advance
 
 **Tracked work**:
-Work the kernel starts on its own goroutines and counts until it finishes: invocations, deliveries, poller steps. Tracked work started while stepping begins once the advance has reached its target.
+Work the kernel counts until it finishes: the invocations, deliveries and poller steps it starts on its own goroutines, and a wake of an event source mapping's poller, from the wake until the poller has armed its poll. Tracked work started while stepping begins once the advance has reached its target.
 _Avoid_: background job, task, goroutine
 
 **Settle**:

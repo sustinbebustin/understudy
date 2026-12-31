@@ -33,21 +33,26 @@ type Service struct {
 }
 
 // declareAccess states what CreateEventBus, PutRule and PutTargets touch
-// and use besides their primary action: each IAM role the input passes
-// (RoleArn), on which the access record keeps iam:PassRole, and
-// events:TagResource for a bus or rule created with tags (CreateEventBus
-// and PutRule, Permissions). It runs after the bind sites, whose bindings
-// it extends.
+// and use besides their primary action: events:TagResource for a bus or
+// rule created with tags (CreateEventBus and PutRule, Permissions), and
+// each IAM role the input passes to EventBridge (RoleArn), on which step 8
+// asks the caller's iam:PassRole with iam:PassedToService
+// events.amazonaws.com, the value the Service Authorization Reference
+// fixes for both operations, and the access record keeps the same
+// (iam-enforcement-surfaces.md 8.4, 10.2). A call that passes no role asks
+// and records none (10.4). What AWS answers a caller who may not pass the
+// role is unrecorded: passRoleDenied states what understudy answers. It
+// runs after the bind sites, whose bindings it extends.
 func declareAccess(b *kernel.Binder) {
 	kernel.Declare(b, eventbridgeapi.OpCreateEventBus,
 		kernel.WithActions(func(_ *kernel.Call, in *eventbridgeapi.CreateEventBusInput) []registry.IAMAction {
 			return tagActions(in.Tags)
 		}))
 	kernel.Declare(b, eventbridgeapi.OpPutRule,
-		kernel.WithResources(func(_ *kernel.Call, in *eventbridgeapi.PutRuleInput) []aws.ARN { return passedRoles(in.RoleArn) }),
+		kernel.WithPassedRoles(servicePrincipal, func(_ *kernel.Call, in *eventbridgeapi.PutRuleInput) []aws.ARN { return passedRoles(in.RoleArn) }),
 		kernel.WithActions(func(_ *kernel.Call, in *eventbridgeapi.PutRuleInput) []registry.IAMAction { return tagActions(in.Tags) }))
 	kernel.Declare(b, eventbridgeapi.OpPutTargets,
-		kernel.WithResources(func(_ *kernel.Call, in *eventbridgeapi.PutTargetsInput) []aws.ARN {
+		kernel.WithPassedRoles(servicePrincipal, func(_ *kernel.Call, in *eventbridgeapi.PutTargetsInput) []aws.ARN {
 			roles := make([]*string, 0, len(in.Targets))
 			for i := range in.Targets {
 				roles = append(roles, in.Targets[i].RoleArn)
@@ -76,8 +81,26 @@ func tagActions(tags []eventbridgeapi.Tag) []registry.IAMAction {
 	return []registry.IAMAction{{Prefix: "events", Name: "TagResource"}}
 }
 
-// passedRoles are the IAM roles among roles; a value that is not an IAM
-// ARN passes none, and the handler answers it.
+// passRoleDenied is what a PutRule or PutTargets answers a caller who may
+// not pass a role it names: EventBridge's own denial, AccessDeniedException
+// at 400 (events.denial.status), with IAM's text for iam:PassRole on the
+// role, for the whole call and before the rule or its bus is looked up, so
+// a PutTargets stores none of its targets and reports no failed entry. AWS
+// documents only that the action is required (iam-enforcement-surfaces.md
+// 10.2, 10.4); the identity and text follow Lambda's recorded refusal
+// (IAM-ENF-26), and the order EventBridge's recorded one for its own
+// actions (5.3).
+func passRoleDenied() fidelity.Entry {
+	return authz.EnforcementSwitch("events.passrole.denied", "AccessDeniedException 400 for the whole call, before the rule is looked up",
+		evidence.Inferred, "10.4", "IAM-ENF-45", []string{"eventbridge.PutRule", "eventbridge.PutTargets"})
+}
+
+// passedRoles are the IAM ARNs among roles, each asked about as a passed
+// role. Neither call checks a RoleArn's form, so an IAM ARN that names no
+// role is asked as the pass of that ARN, where AWS may answer a validation
+// error first, and a value that is not an IAM ARN passes none and is
+// stored as sent; both are unrecorded (iam-enforcement-surfaces.md 10.4,
+// IAM-ENF-45).
 func passedRoles(roles ...*string) []aws.ARN {
 	var out []aws.ARN
 	for _, r := range roles {
@@ -192,9 +215,10 @@ func (s *Service) Switches() []fidelity.Entry {
 	profile := ruler.Switches(s.profile)
 	table := rulerSwitches()
 	buses := busSwitches()
-	out := make([]fidelity.Entry, 0, 9+len(buses)+len(profile))
+	out := make([]fidelity.Entry, 0, 10+len(buses)+len(profile))
 	out = append(out, rateRestart().Entry(), unmatchedInputPath().Entry(), detailIntegerRange().Entry(), executionName().Entry(),
-		authz.RecordedSwitch("events.denial.status", "AccessDeniedException 400", "3.2", "IAM-ENF-08", authz.SessionUnreplayed, s.k.Bindings().AuthorizedOps(eventbridgeapi.Service())))
+		authz.RecordedSwitch("events.denial.status", "AccessDeniedException 400", "3.2", "IAM-ENF-08", authz.SessionUnreplayed, s.k.Bindings().AuthorizedOps(eventbridgeapi.Service())),
+		passRoleDenied())
 	out = append(out, deliverySwitches()...)
 	for _, sw := range buses {
 		out = append(out, sw.Entry())

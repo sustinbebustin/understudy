@@ -75,12 +75,14 @@ type Set struct {
 	names []Name
 }
 
-// snapshotNames and exchangeNames are the orders of Snapshot and Exchange.
+// snapshotNames, canonicalNames and exchangeNames are the orders of
+// Snapshot, Canonical and Exchange.
 //
 //nolint:gochecknoglobals // constant tables; Go has no constant arrays.
 var (
-	snapshotNames = [...]Name{RequestID, ReceiptHandle, WallTime, Duration, Host, Account, AccessKey, EventID}
-	exchangeNames = [...]Name{
+	snapshotNames  = [...]Name{RequestID, ReceiptHandle, WallTime, Duration, Host, Account, AccessKey, EventID}
+	canonicalNames = [...]Name{RequestID}
+	exchangeNames  = [...]Name{
 		Bound, RequestID, HostID, ISOTime, EpochTime, HTTPDate, Caller, UniqueID,
 		CanonicalID, PrincipalID, SourceIP, Credential, Account, ReceiptHandle,
 	}
@@ -88,6 +90,11 @@ var (
 
 // Snapshot is the set snapshot diff --normalize applies (ARCHITECTURE.md 12).
 func Snapshot() Set { return Set{names: snapshotNames[:]} }
+
+// Canonical is the set the journal's canonical trace applies to the text of
+// a failure (ARCHITECTURE.md 12). Two seeded runs agree on everything in it
+// but the request ids it quotes.
+func Canonical() Set { return Set{names: canonicalNames[:]} }
 
 // Exchange is the set the parity replayer applies to recorded HTTP
 // exchanges and understudy's answers (ARCHITECTURE.md 19). Bound comes

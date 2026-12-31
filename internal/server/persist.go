@@ -142,8 +142,8 @@ func openSub(root *os.Root, name string) (*os.Root, error) {
 }
 
 // blobStore opens the blob store under blobs/, indexing what an earlier
-// run left there.
-func (d *dataDir) blobStore() (*blob.Store, *os.Root, error) {
+// run left there. The store logs to log.
+func (d *dataDir) blobStore(log *slog.Logger) (*blob.Store, *os.Root, error) {
 	if err := d.root.MkdirAll(blobsDir, 0o750); err != nil {
 		return nil, nil, fmt.Errorf("server: creating %s under the data directory %s: %w", blobsDir, d.path, err)
 	}
@@ -151,7 +151,7 @@ func (d *dataDir) blobStore() (*blob.Store, *os.Root, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("server: opening %s under the data directory %s: %w", blobsDir, d.path, err)
 	}
-	store, err := blob.NewDisk(root)
+	store, err := blob.NewDisk(root, log)
 	if err != nil {
 		return nil, nil, errors.Join(fmt.Errorf("server: opening the blob store under %s: %w", filepath.Join(d.path, blobsDir), err), root.Close())
 	}

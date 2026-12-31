@@ -48,6 +48,13 @@
 //     and timers the clock is firing, from the moment it takes one off the
 //     scheduler until its handler returns (clock.Scheduler.DueOrFiring);
 //     timers not yet due never count, so a frozen clock settles.
+//   - A waiter whose reaction to a wake starts work, an event source
+//     mapping's poller, subscribes (Subscription) instead of waiting: its
+//     wakes count as WakePending from inside the Wake until the reaction
+//     has returned, so Settle sees no gap between a wake and the timer or
+//     the work it leads to, by whatever route the wake came. A waiter that
+//     answers its own caller, a long poll, uses Waiters.Wait and never
+//     counts (ARCHITECTURE.md 16).
 //   - An internal call made as an execution role runs as an assumed-role
 //     session of that role named "understudy": the access recorder keys on
 //     the role, and no environment's session exists for kernel-made calls.

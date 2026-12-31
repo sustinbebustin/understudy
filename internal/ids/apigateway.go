@@ -3,6 +3,7 @@ package ids
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
 )
 
 // API Gateway identifier types (apigateway-http.md 2.5). Their shapes are
@@ -35,6 +36,9 @@ const (
 	// apigatewayRequestIDBytes encode, padded, to 16 base64 characters
 	// ending in one "=".
 	apigatewayRequestIDBytes = 11
+	// apigatewayTraceIDBytes are the 24 hex digits that end a trace
+	// header's Root.
+	apigatewayTraceIDBytes = 12
 )
 
 // APIGatewayAPIID mints an API id from KindAPIGatewayAPIID. The caller
@@ -83,6 +87,22 @@ func (s *Source) APIGatewayResourceID() APIGatewayChildID {
 func APIGatewayRequestIDFor(call RequestID) APIGatewayRequestID {
 	sum := sha256.Sum256([]byte(call))
 	return APIGatewayRequestID(base64.URLEncoding.EncodeToString(sum[:apigatewayRequestIDBytes]))
+}
+
+// APIGatewayTraceIDFor derives the X-Amzn-Trace-Id header API Gateway adds
+// to an execute-api request from the call's request id and its request
+// time in epoch seconds, drawing nothing from any stream: the Root= part
+// alone, Root=1-<8 hex>-<24 hex>, as every recorded proxy event carries it
+// (APIGW1 16-get, APIGW2-07 01-get, recorded 2026-11-03;
+// apigateway-rest.md 5.1, apigateway-http.md 5.1). The 8 digits are the
+// low 32 bits of epoch, so the form holds whatever the emulator clock
+// reads. The 24 are the 12 bytes of the SHA-256 of the call id's text
+// after the 11 that APIGatewayRequestIDFor encodes, so a call's two
+// derived values share none.
+func APIGatewayTraceIDFor(call RequestID, epoch int64) string {
+	sum := sha256.Sum256([]byte(call))
+	id := sum[apigatewayRequestIDBytes : apigatewayRequestIDBytes+apigatewayTraceIDBytes]
+	return fmt.Sprintf("Root=1-%08x-%x", epoch&0xffffffff, id)
 }
 
 // apigatewayChars draws n characters uniformly from apigatewayAlphabet.

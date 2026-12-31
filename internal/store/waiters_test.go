@@ -64,6 +64,52 @@ func TestWaitersWakeWithoutWaitersIsANoOp(t *testing.T) {
 	}
 }
 
+// A subscriber is told of every wake of its key, and has been by the time
+// Wake returns; it is not a registration, and a wake of it still wakes the
+// key's waiters.
+func TestWaitersSubscribeIsToldOfEveryWakeBeforeItReturns(t *testing.T) {
+	t.Parallel()
+	var w store.Waiters
+	var a, b int
+	w.Subscribe(t.Context(), "a", func() { a++ })
+	w.Subscribe(t.Context(), "b", func() { b++ })
+	if n := w.Len("a"); n != 0 {
+		t.Fatalf("Len = %d with one subscriber, want 0: a subscriber is not a registration", n)
+	}
+	waiting := w.Wait(t.Context(), "a")
+	for want := 1; want <= 3; want++ {
+		w.Wake("a")
+		if a != want || b != 0 {
+			t.Fatalf("after %d wakes of a: a's subscriber was told %d times and b's %d, want %d and 0", want, a, b, want)
+		}
+	}
+	select {
+	case <-waiting:
+	default:
+		t.Fatal("a wake of a subscribed key did not wake its waiter")
+	}
+}
+
+// Two subscribers of one key are both told, and one whose context ended is
+// told no more while the other still is.
+func TestWaitersSubscribeEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var w store.Waiters
+		var kept, ended int
+		ctx, cancel := context.WithCancel(t.Context())
+		w.Subscribe(t.Context(), "k", func() { kept++ })
+		w.Subscribe(ctx, "k", func() { ended++ })
+		w.Wake("k")
+		cancel()
+		synctest.Wait()
+		w.Wake("k")
+		if kept != 2 || ended != 1 {
+			t.Fatalf("the standing subscriber was told %d times and the ended one %d, want 2 and 1", kept, ended)
+		}
+	})
+}
+
 func TestWaitersWaitAfterContextEndedLeavesNoRegistration(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

@@ -475,7 +475,7 @@ func (k *Kernel) recordCaller(ctx context.Context, c *Call, bnd *binding, outcom
 		paired = slices.DeleteFunc(slices.Clone(actions), func(a registry.IAMAction) bool { return a == primary })
 	}
 	pairs := pairsOf(paired, c.op.Service.IAMPrefix, c.pairingResources(), c.scoped)
-	recorded := accessPairs(pairs, c.keys)
+	recorded := accessPairs(pairs, AuthzQuery{Keys: c.keys, ActionKeys: c.actionKeys}.KeysFor(passRoleAction()))
 	// recorded is pairs mapped one to one; a pair the handler asked about
 	// keeps the iam:PassedToService it was asked with even when step 8's
 	// pairing already holds it without one.
@@ -563,6 +563,8 @@ func (k *Kernel) recordRoleUse(ctx context.Context, op *registry.Operation, id i
 // accessPairs maps step 8's pairs onto the access record's, an iam:PassRole
 // pair with the one iam:PassedToService keys supply, so the rendered policy
 // grants the pass on that condition (iam-enforcement-surfaces.md 12.6).
+// keys are the ones an iam:PassRole pair was asked with
+// (AuthzQuery.KeysFor).
 func accessPairs(pairs []Pair, keys ConditionKeys) []access.Pair {
 	var passedTo string
 	if v := keys["iam:PassedToService"]; len(v) == 1 {
@@ -577,7 +579,7 @@ func accessPairs(pairs []Pair, keys ConditionKeys) []access.Pair {
 		case AnyResource:
 		}
 		pair := access.Pair{Action: p.Action, Resource: scope}
-		if p.Action == (registry.IAMAction{Prefix: "iam", Name: "PassRole"}) {
+		if p.Action == passRoleAction() {
 			pair.PassedToService = passedTo
 		}
 		out = append(out, pair)

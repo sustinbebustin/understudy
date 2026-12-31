@@ -3,7 +3,6 @@ package ses
 import (
 	"context"
 	"fmt"
-	"strconv"
 
 	"github.com/sustinbebustin/understudy/internal/api/sesapi"
 	"github.com/sustinbebustin/understudy/internal/aws"
@@ -18,7 +17,10 @@ import (
 // as given, nil when the request left it out, so GetTemplate echoes the
 // parts given and omits the rest (ses.md 9.4).
 type template struct {
-	Name    string  `json:"name"`
+	Name string `json:"name"`
+	// Seq orders the scope's templates by creation; the list operations
+	// page by it (listed).
+	Seq     uint64  `json:"seq"`
 	Subject *string `json:"subject,omitempty"`
 	Text    *string `json:"text,omitempty"`
 	HTML    *string `json:"html,omitempty"`
@@ -124,7 +126,9 @@ func (s *Service) createTemplate(_ context.Context, c *kernel.Call, in *sesapi.C
 		if st.templates(s.view(APIv1)) >= MaxTemplates {
 			return struct{}{}, sesapi.ErrLimitExceededException(fmt.Sprintf(TemplateLimitText, MaxTemplates))
 		}
-		st.Templates = append(st.Templates, template{Name: t.TemplateName, Subject: t.SubjectPart, Text: t.TextPart, HTML: t.HtmlPart, API: APIv1, Created: now})
+		st.Templates = append(st.Templates, template{
+			Name: t.TemplateName, Seq: st.nextSeq(), Subject: t.SubjectPart, Text: t.TextPart, HTML: t.HtmlPart, API: APIv1, Created: now,
+		})
 		return struct{}{}, nil
 	})
 	if err != nil {
@@ -198,7 +202,7 @@ func (s *Service) deleteTemplate(_ context.Context, c *kernel.Call, in *sesapi.D
 // order, [] when there are none (ses.md 7). MaxItems defaults to
 // ListTemplatesDefaultItems and a larger one than ListTemplatesMaxItems is
 // clamped (model); below 1 is refused (the answer is inferred, SES-29).
-// NextToken is understudy's own, as ListIdentities' is.
+// NextToken names the next template (listing).
 func (s *Service) listTemplates(_ context.Context, c *kernel.Call, in *sesapi.ListTemplatesInput) (*sesapi.ListTemplatesOutput, *awserr.Error) {
 	limit := ListTemplatesDefaultItems
 	if in.MaxItems != nil {
@@ -207,31 +211,28 @@ func (s *Service) listTemplates(_ context.Context, c *kernel.Call, in *sesapi.Li
 		}
 		limit = min(int(*in.MaxItems), ListTemplatesMaxItems)
 	}
-	start := 0
-	if in.NextToken != nil {
-		n, ok := parseNextToken(*in.NextToken)
-		if !ok {
-			return nil, sesapi.ErrInvalidParameterValue("NextToken " + strconv.Quote(*in.NextToken) + " was not returned by ListTemplates")
-		}
-		start = n
-	}
-	var all []sesapi.TemplateMetadata
-	vw := s.view(APIv1)
+	var all []listed
 	if cell, ok := s.cells.Lookup(c.Scope()); ok {
-		all = store.Read(cell, func(st *state) []sesapi.TemplateMetadata {
-			var out []sesapi.TemplateMetadata
-			for i := range st.Templates {
-				t := &st.Templates[i]
-				if vw.owns(t.API) {
-					out = append(out, sesapi.TemplateMetadata{Name: new(t.Name), CreatedTimestamp: new(t.Created.Wire())})
-				}
-			}
-			return out
-		})
+		all = store.Read(cell, func(st *state) []listed { return st.listedTemplates(s.view(APIv1)) })
 	}
-	items, next := page(all, start, limit)
-	if items == nil {
-		items = []sesapi.TemplateMetadata{}
+	part, next, err := page(listingTemplates, all, listed.key, ascending, limit, in.NextToken)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]sesapi.TemplateMetadata, len(part))
+	for i, t := range part {
+		items[i] = sesapi.TemplateMetadata{Name: new(t.Name), CreatedTimestamp: new(t.Created.Wire())}
 	}
 	return &sesapi.ListTemplatesOutput{TemplatesMetadata: items, NextToken: next}, nil
+}
+
+// listedTemplates is the templates in v, in creation order.
+func (s *state) listedTemplates(v view) []listed {
+	var out []listed
+	for i := range s.Templates {
+		if t := &s.Templates[i]; v.owns(t.API) {
+			out = append(out, listed{Seq: t.Seq, Name: t.Name, Created: t.Created})
+		}
+	}
+	return out
 }

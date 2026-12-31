@@ -241,6 +241,28 @@ An `input` over 262,144 answers 400 with `__type` `com.amazon.coral.validate#Val
 - Event shape [M] `com.amazonaws.sfn#HistoryEvent`: `timestamp`, `type` (62 `HistoryEventType` values), `id` (from 1), `previousEventId`, one `<type>EventDetails` member. Data members `input`/`output` sit beside `inputDetails`/`outputDetails {truncated}`. Recorded: the first state's `*StateEntered` and an `ExecutionAborted` after `StopExecution` both carry `previousEventId: 0` (v2/test_sfn_api.snapshot.json:L330, L529); `ExecutionStarted` details carry `roleArn` (L313-L326). `TaskScheduled` carries `{resourceType, resource, region, parameters}`, for example `lambda`/`invoke` (v2/services/test_lambda_task_service.snapshot.json:L40-L53, 2025-11-06).
 - Recorded (SFN-05, 2026-11-03): `includeExecutionData: false` drops `input`/`output` and `inputDetails`/`outputDetails` and keeps every `*EventDetails` member (`executionStartedEventDetails {roleArn}`, `stateEnteredEventDetails {name}`). The page token is standard base64, 112 characters, starting `AwBsAAAA`; a malformed one answers `InvalidToken` `Invalid Token` (3.2).
 
+### 6.7 Status change events
+
+- "Status changes in state machine executions are sent to EventBridge automatically", to the default bus, and "Only standard workflows emit events to EventBridge" ([D] [eventbridge-integration](https://docs.aws.amazon.com/step-functions/latest/dg/eventbridge-integration.html), read 2026-12-28). Delivery is best effort and "Events might be delivered out of order" (same page; [D] [events-ref-states](https://docs.aws.amazon.com/eventbridge/latest/ref/events-ref-states.html)). No setting of the machine turns them on. understudy sends each event once, an execution's in the order of its statuses.
+- Envelope: `source` `aws.states`, `detail-type` `Step Functions Execution Status Change`, `resources` the execution ARN alone ([D] same page). AWS's own managed rule for `.sync` runs listens for this detail-type at the terminal statuses (`testdata/parity/events/SFN-11/03-managed-rule.json`, 2026-11-03); that is a pattern, not an event.
+- Recorded detail (v2/base/test_base.snapshot.json:L383-L462, 2024-02-07), at `RUNNING` and `SUCCEEDED`, in this order: `executionArn`, `stateMachineArn`, `name`, `status`, `startDate`, `stopDate`, `input`, `output`, `stateMachineVersionArn`, `stateMachineAliasArn`, `redriveCount`, `redriveDate`, `redriveStatus`, `redriveStatusReason`, `inputDetails`, `outputDetails`, `error`, `cause`. A member without a value is an explicit `null`: `output` and `outputDetails` at `RUNNING`, and at both statuses the version and alias ARNs, `redriveDate`, `error` and `cause`. `redriveCount` is 0, `redriveStatus` `NOT_REDRIVABLE`, the reason `Execution is RUNNING and cannot be redriven` or `Execution is SUCCEEDED and cannot be redriven`. The snapshot has `startDate` and `stopDate` at both statuses but masks their values; the documentation shows epoch milliseconds, as numbers, with `stopDate` `null` at `RUNNING`, and `input` and `output` as strings of JSON.
+- The nulls matter: an event pattern matches a null member with `[null]` and `{"exists": true}` and a missing one with neither (matching-engines.md 4), so understudy writes them.
+- `FAILED`, `TIMED_OUT` and `ABORTED` are documentation only ([D] same page, one example each):
+
+| `status` | `redriveStatus` | `redriveStatusReason` | `error` | `cause` |
+|---|---|---|---|---|
+| `FAILED` | `REDRIVABLE` | `Execution is FAILED and is redrivable` | `ErrorCode` | `An error occurred.` |
+| `TIMED_OUT` | `REDRIVABLE` | `Execution is TIMED_OUT and is redrivable` | `States.Timeout` | `An error occurred.` |
+| `ABORTED` | `NOT_REDRIVABLE` | `Execution is ABORTED and cannot be redriven` | `null` | `null` |
+
+  Two of these disagree with what AWS says of the execution itself:
+  - `ABORTED` as `NOT_REDRIVABLE`. `DescribeExecution` was recorded answering `REDRIVABLE` for an aborted execution (SFN-04, 2026-11-03); executions that can be redriven "include failed, aborted, or timed out executions" ([D] [redrive-executions](https://docs.aws.amazon.com/step-functions/latest/dg/redrive-executions.html), read 2026-12-28); and none of the `NOT_REDRIVABLE` reasons of API_DescribeExecution (6.3) is of an aborted one. understudy still sends the example's value, the only one AWS gives for the event: the event's redrive members are not a copy of `DescribeExecution`'s, which has no reason for a `REDRIVABLE` execution where the event has one.
+  - `TIMED_OUT` with an error and a cause. `DescribeExecution` was recorded giving neither (6.3). understudy sends the documented `States.Timeout`, and `null` for the cause [I]: `An error occurred.` stands in the `FAILED` example too and reads as a placeholder.
+- UNVERIFIED (SFN-17): both of those; the `error` and `cause` of a stop that gave them (sent as given); the redrive members of an execution failed at the history event limit (sent as `DescribeExecution` has them, ASL-16); and those of one ended by deleting its machine. API_DescribeExecution documents `NOT_REDRIVABLE` with `State machine is in DELETING status.`, but such an execution was recorded `REDRIVABLE` while its machine was `DELETING` (SFN-06), so the event says `REDRIVABLE`.
+- "If the combined escaped input and escaped output sent to EventBridge exceeds 248 KiB, then the input is excluded. Similarly, if the escaped output exceeds 248 KiB, then the output is excluded", and `inputDetails`/`outputDetails` tell whether they were ([D] same page). understudy counts the bytes of each text as escaped in the event, without its quotes, against 253,952, and sends an excluded member as `null` with `{"included": false}`. UNVERIFIED (SFN-17): the size and the form.
+- The envelope's `time` is the second the execution changed status [I] (SFN-17).
+- `PENDING_REDRIVE` is a documented status of the event; redrive is not implemented, so none is sent.
+
 ## 7. Task tokens, callbacks and activities
 
 ### 7.1 SendTaskSuccess, SendTaskFailure, SendTaskHeartbeat
@@ -436,7 +458,7 @@ Nothing is `StoredOnly`: every stored-only member sits inside an operation that 
 
 ### 13.2 Fidelity switches
 
-"Status in the Step Functions minimum" says how the Step Functions minimum carries each row: a `fidelity.Switch` (six in all, three of them in stepfunctions-asl.md 15.3), an exact coverage note naming the recording id with an inferred-choice test, a value implemented with its citation and no switch, or a later slice.
+"Status in the Step Functions minimum" says how the Step Functions minimum carries each row: a `fidelity.Switch` (six in all, three of them in stepfunctions-asl.md 15.3, besides the `sfn.status-event` rows, which came later with the events of 6.7), an exact coverage note naming the recording id with an inferred-choice test, a value implemented with its citation and no switch, or a later slice.
 
 | Name | Default | Label | Ground | Status in the Step Functions minimum |
 |---|---|---|---|---|
@@ -463,6 +485,17 @@ Nothing is `StoredOnly`: every stored-only member sits inside an operation that 
 | `sfn.error.type` | `com.amazonaws.swf.service.v2.model#<Code>` in `__type`, Coral's namespaces for the Coral errors (3.2) | aws-recorded (SFN-01, 2026-11-03) | 3.2 | overlay `dev.understudy#errorNamespace`, replayed by `testdata/parity/sfn/SFN-01` |
 | `sfn.integration.lambda-error` | a Lambda service error becomes `Lambda.<Shape>` when Lambda models the shape (`ResourceNotFoundException`, `TooManyRequestsException`, `ServiceException`, ...) and `Lambda.AWSLambdaException` otherwise (`AccessDeniedException` among them), with cause `<message> (Service: AWSLambda; Status Code: <status>; Error Code: <code>; Request ID: <id>; Proxy: null)`; a legacy function-ARN `Resource` gives the SDK v2 cause `<message> (Service: Lambda, Status Code: <status>, Request ID: <id>) (SDK Attempt Count: 1)` | aws-recorded (SFN-15, 2026-11-03: `AccessDeniedException` as `Lambda.AWSLambdaException` from both resources, `Lambda.TooManyRequestsException`) | 9.4 | switch |
 | `sfn.denial.status` | `AccessDeniedException` at 400, `__type` `com.amazon.coral.service#AccessDeniedException`, message key `Message` | aws-recorded (SFN-15, 2026-11-03) | iam-enforcement-surfaces.md 12.3 | switch; the capital `Message` key is not sent yet (a shared Coral shape) |
+| `sfn.status-event.detail` | the recorded members of a `RUNNING` and a `SUCCEEDED` event, in their order, with their nulls | third-party-recorded (2024-02-07) | 6.7 | switch |
+| `sfn.status-event.dates` | `startDate` and `stopDate` in epoch milliseconds, `stopDate` `null` at `RUNNING` | aws-doc | 6.7 | switch |
+| `sfn.status-event.unsuccessful-detail` | the documented examples of `FAILED`, `TIMED_OUT` and `ABORTED`, with the execution's own error and cause | aws-doc | 6.7 | switch |
+| `sfn.status-event.aborted-redrive-status` | `NOT_REDRIVABLE`, where `DescribeExecution` answers `REDRIVABLE` (SFN-04) and AWS's redrive guide counts aborted executions as redrivable | aws-doc | 6.7 | switch |
+| `sfn.status-event.timed-out-error` | `States.Timeout`, where `DescribeExecution` has no error | aws-doc | 6.7 | switch |
+| `sfn.status-event.timed-out-cause` | `null`, where the documented example has `An error occurred.` | inferred | 6.7 | switch |
+| `sfn.status-event.stop-error-cause` | the `error` and `cause` given to `StopExecution` | inferred | 6.7 | switch |
+| `sfn.status-event.history-limit-redrive` | `NOT_REDRIVABLE` with the reason `DescribeExecution` was recorded giving (ASL-16) | inferred | 6.7 | switch |
+| `sfn.status-event.deleted-machine-redrive` | `REDRIVABLE`, as `DescribeExecution` was recorded answering while the machine was `DELETING` (SFN-06) | inferred | 6.7 | switch |
+| `sfn.status-event.excluded-data` | over 253,952 escaped bytes, `null` with `{"included": false}` | inferred (the 248 KiB limit is aws-doc) | 6.7 | switch |
+| `sfn.status-event.envelope-time` | the second the execution changed status | inferred | 6.7 | switch |
 
 ### 13.3 Validation texts and limits
 
@@ -501,7 +534,7 @@ Bind `CreateStateMachine`, `DescribeStateMachine`, `UpdateStateMachine`, `Delete
 
 ## 14. Recording queue
 
-Agents never run these. Run them in the recording-kit shell ([recording-kit.md](../recording-kit.md) sections 1 and 2: `$P`, `$R`, `$A`, `$Q`, `$REC`, `rec`, `recurl`, redaction) with `jq` installed. The cases keep execution ARNs in `X`, `X1` and `X2`, never in `E` or `T`, which the kit's S3 and SNS items use. Costs are estimates at list price; every case stays well inside the Step Functions free tier of state transitions.
+Agents never run these. Run them in the recording-kit shell ([recording-kit.md](../recording-kit.md) sections 1 and 2: `$P`, `$R`, `$A`, `$Q`, `$REC`, `rec`, `recurl`, redaction) with `jq` installed. The cases keep execution ARNs in `X`, `X1` and `X2`, never in `E` or `T`, which the kit's S3 and SNS items use. Costs are estimates at list price; every case but SFN-17 stays well inside the Step Functions free tier of state transitions.
 
 ### 14.1 Shared setup and teardown
 
@@ -935,3 +968,57 @@ rm -f "$REC/SFN-16/gone-ran" "$REC/SFN-16/gone-idle"   # markers, not captures: 
 In `notes.md`, per machine, take the delete instant from the `Date` header of `01-delete-<name>.http` and the first `StateMachineDoesNotExist` poll's `Date` header: the gap, to the minute, is the answer, with the last `DELETING` poll as its lower bound. Note whether `02-list` still lists either name. If both are still `DELETING` after the 60 polls, write "more than 60 minutes" and describe each again in a later session (`aws stepfunctions describe-state-machine`, unrecorded, until it answers `StateMachineDoesNotExist`). The answer marks the "how long a deleted machine stays described is unmeasured" line of 5.4 recorded, and the "retention time is unmeasured" part of the `sfn.delete.idle-machine` row in 13.2.
 
 Teardown: none; the machines delete themselves. If one is still listed after the later check, `aws stepfunctions delete-state-machine --state-machine-arn "$SM:$P-delt-<name>"` again.
+
+### 14.18 SFN-17: status change events
+
+Settles the UNVERIFIED lines of 6.7 and the `sfn.status-event` switches: the whole event at every status, which no recording shows for `FAILED`, `TIMED_OUT` and `ABORTED`, and the 248 KiB rule. About 12,500 state transitions, all in `evt-loop`, which ends at the history event limit as ASL-16's did: USD 0.21 after the monthly free tier, USD 0.32 if it is used up; 15 minutes.
+
+```sh
+rule=arn:aws:events:$R:$A:rule/$P-evt
+aws sqs create-queue --queue-name "$P-evt" --attributes "$(jq -n --arg q "arn:aws:sqs:$R:$A:$P-evt" --arg r "$rule" \
+  '{VisibilityTimeout:"3600",Policy:({Version:"2012-10-17",Statement:[{Effect:"Allow",Principal:{Service:"events.amazonaws.com"},Action:"sqs:SendMessage",Resource:$q,Condition:{ArnEquals:{"aws:SourceArn":$r}}}]}|tostring)}')"
+aws events put-rule --name "$P-evt" --event-pattern "{\"source\":[\"aws.states\"],\"detail\":{\"name\":[{\"prefix\":\"$P-\"}]}}"
+aws events put-targets --rule "$P-evt" --targets "Id=q,Arn=arn:aws:sqs:$R:$A:$P-evt"
+sleep 30
+mk() { aws stepfunctions create-state-machine --name "$P-evt-$1" --role-arn "$SR" --definition "$2"; }
+mk pass '{"StartAt":"P","States":{"P":{"Type":"Pass","End":true}}}'
+mk fail '{"StartAt":"F","States":{"F":{"Type":"Fail","Error":"MyError","Cause":"my cause"}}}'
+mk bare '{"StartAt":"F","States":{"F":{"Type":"Fail"}}}'
+mk slow '{"StartAt":"W","TimeoutSeconds":5,"States":{"W":{"Type":"Wait","Seconds":300,"End":true}}}'
+mk loop '{"StartAt":"A","States":{"A":{"Type":"Pass","Next":"C"},"C":{"Type":"Choice","Choices":[{"Variable":"$.stop","IsPresent":true,"Next":"S"}],"Default":"A"},"S":{"Type":"Succeed"}}}'
+mk gone '{"StartAt":"W","States":{"W":{"Type":"Wait","Seconds":30,"Next":"P"},"P":{"Type":"Pass","End":true}}}'
+run() {  # run <machine> <execution> [input file]; the case's rec names the start
+  rec "SFN-17/start-$2" aws stepfunctions start-execution --state-machine-arn "$SM:$P-$1" --name "$P-$2" --input "file://${3:-empty.json}"
+}
+echo '{"k": "v"}' >empty.json
+run evt-pass pass; run evt-fail fail; run evt-bare bare; run evt-slow timeout; run evt-loop loop
+run wait stop; run wait stop-error; run evt-gone gone; sleep 2
+rec SFN-17/delete aws stepfunctions delete-state-machine --state-machine-arn "$SM:$P-evt-gone"  # its execution fails after 30 s
+rec SFN-17/stop aws stepfunctions stop-execution --execution-arn "arn:aws:states:$R:$A:execution:$P-wait:$P-stop"
+rec SFN-17/stop-error aws stepfunctions stop-execution --execution-arn "arn:aws:states:$R:$A:execution:$P-wait:$P-stop-error" --error MyError --cause "my cause"
+# Sizes: a JSON string's own quotes escape to two bytes each. half: input and output are 126,976 escaped bytes
+# each, 248 KiB together; half1: one byte more each. quoted: 126,002 bytes each, 252,000 and more once escaped,
+# so the pair is under the limit raw and over it escaped. big: the output alone is over the limit.
+jq -nj '"a"*126972|tojson' >half.json; jq -nj '"a"*126973|tojson' >half1.json
+jq -nj '"\""*63000|tojson' >quoted.json; jq -nj '"a"*253951|tojson' >big.json
+run evt-pass half half.json; run evt-pass half1 half1.json; run evt-pass quoted quoted.json; run evt-pass big big.json
+sleep 120
+for i in 1 2 3 4 5 6 7 8; do
+  rec "SFN-17/receive-$i" aws sqs receive-message --queue-url "$Q/$P-evt" --max-number-of-messages 1 --wait-time-seconds 10
+done
+for i in 1 2 3 4 5 6 7 8 9; do
+  rec "SFN-17/receive-more-$i" aws sqs receive-message --queue-url "$Q/$P-evt" --max-number-of-messages 10 --wait-time-seconds 10
+done
+```
+
+Expect two events per execution, 24 in all; a message is received once, since the visibility timeout outlasts the case. In `notes.md`, for each status, record the member order, every null, the redrive members and the `error` and `cause`; `startDate` and `stopDate` against the `start` and `stop` answers; the envelope's `time` against both; and for each sized execution which of `input` and `output` is present and what `inputDetails` and `outputDetails` hold.
+
+Teardown:
+
+```sh
+aws events remove-targets --rule "$P-evt" --ids q
+aws events delete-rule --name "$P-evt"
+aws sqs delete-queue --queue-url "$Q/$P-evt"
+for n in pass fail bare slow loop; do aws stepfunctions delete-state-machine --state-machine-arn "$SM:$P-evt-$n"; done
+rm -f empty.json half.json half1.json quoted.json big.json
+```

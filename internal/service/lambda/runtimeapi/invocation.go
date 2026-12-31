@@ -36,6 +36,11 @@ type Invocation struct {
 	// Timeout is the function's configured timeout. It bounds the invoke
 	// phase on a monotonic timer started at dispatch.
 	Timeout time.Duration
+	// Dispatched, when set, is called once when the runtime takes the
+	// invocation, before it has the event; never when Invoke ends without
+	// that. It runs under the environment's lock, so it must not block or
+	// call the environment.
+	Dispatched func()
 }
 
 // Validate reports, as an *InvocationError, a field the runtime protocol

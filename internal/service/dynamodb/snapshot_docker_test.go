@@ -215,6 +215,79 @@ func TestLateExportResetImportOnTheRealImage(t *testing.T) {
 	}
 }
 
+// TestOnDemandMaximumsOnTheRealImage: the pinned image describes an index
+// UpdateTable adds to an on-demand table with -1 for each maximum the
+// request left out, and drops the table's own maximums as it adds one;
+// understudy describes the maximums that are set, before and after an
+// export, a reset and an import (dynamodb-local.md 6.1). Each index has a
+// table of its own, since Local builds one index at a time.
+func TestOnDemandMaximumsOnTheRealImage(t *testing.T) {
+	k, svc := newRealKernel(t, startLocal(t))
+	running(t, k)
+	east := scopeOf(t, "111111111111", "us-east-1")
+	const attributes = `"AttributeDefinitions":[{"AttributeName":"id","AttributeType":"S"},{"AttributeName":"owner","AttributeType":"S"}]`
+	type maximums struct {
+		request string
+		want    any
+	}
+	none := maximums{"", nil}
+	writes := maximums{`,"OnDemandThroughput":{"MaxReadRequestUnits":-1,"MaxWriteRequestUnits":2}`, map[string]any{"MaxWriteRequestUnits": 2.0}}
+	both := maximums{`,"OnDemandThroughput":{"MaxReadRequestUnits":5,"MaxWriteRequestUnits":6}`, map[string]any{"MaxReadRequestUnits": 5.0, "MaxWriteRequestUnits": 6.0}}
+	want := map[string]any{}
+	for _, tt := range []struct {
+		name         string
+		table, index maximums
+	}{
+		{"None", none, none},
+		{"IndexWrites", none, maximums{`,"OnDemandThroughput":{"MaxWriteRequestUnits":2}`, writes.want}},
+		{"IndexBoth", none, both},
+		{"TableWrites", writes, none},
+		{"TableBoth", both, none},
+	} {
+		realCall(t, k, east, dynamodbapi.OpCreateTableRaw, onDemandTable(tt.name, tt.table.request))
+		realCall(t, k, east, dynamodbapi.OpUpdateTableRaw, `{"TableName":"`+tt.name+`",`+attributes+`,"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"ByOwner",`+
+			`"KeySchema":[{"AttributeName":"owner","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}`+tt.index.request+`}}]}`)
+		want[tt.name] = map[string]any{"table": tt.table.want, "ByOwner": tt.index.want}
+	}
+	check := func(when string) {
+		t.Helper()
+		got := map[string]any{}
+		for table := range want {
+			var out map[string]any
+			if err := json.Unmarshal([]byte(realCall(t, k, east, dynamodbapi.OpDescribeTableRaw, `{"TableName":"`+table+`"}`)), &out); err != nil {
+				t.Fatal(err)
+			}
+			described := indexMaximums(out["Table"])
+			described["table"] = path(out["Table"], "OnDemandThroughput")
+			got[table] = described
+		}
+		if !equalJSON(got, want) {
+			t.Errorf("OnDemandThroughput by table and index %s = %v, want %v", when, got, want)
+		}
+	}
+	check("before the export")
+
+	items, err := svc.ExportLate(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cells, err := svc.Export()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.ResetLate(t.Context(), kernel.ResetScope{}); err != nil {
+		t.Fatal(err)
+	}
+	svc.Reset(kernel.ResetScope{})
+	if err := svc.ImportLate(t.Context(), items); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Import(cells); err != nil {
+		t.Fatal(err)
+	}
+	check("after the import")
+}
+
 // withoutSizes drops the members Local recomputes as it writes, which an
 // import changes the timing of: index sizes and counts, and the decreases
 // of the day. The throughput's increase and decrease instants are the

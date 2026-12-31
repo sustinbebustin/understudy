@@ -37,6 +37,7 @@ export const vias = [
   "scheduler-target",
   "ssm-parameter",
   "lambda-role",
+  "sfn-execution",
 ] as const;
 
 export const mechanisms = [

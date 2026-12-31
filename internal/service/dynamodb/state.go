@@ -19,15 +19,19 @@ import (
 
 // stateVersion is the schema version of State in snapshots, and of the
 // item sections of ExportLate. Version 4 adds the scope's streams and its
-// iterator key (ADR 0009 amendment of 2026-10-27). A version 3 section is
-// migrated on import:
-// it is a version 4 section without streams, whose item sections are
-// written the same way (Service.Import).
-const stateVersion = 4
+// iterator key (ADR 0009 amendment of 2026-10-27), version 5 each table's
+// on-demand maximums (amendment of 2026-12-28). What each adds is optional
+// and the item sections are written alike in all of them, so an older
+// section is read as one of this version (readable).
+const stateVersion = 5
 
-// stateVersionNoStreams is the version before streams were saved, which
-// Import and ImportLate still read.
-const stateVersionNoStreams = 3
+// oldestStateVersion is the oldest version Import and ImportLate read, the
+// one before streams were saved.
+const oldestStateVersion = 3
+
+// readable reports whether a section of version is one Import and
+// ImportLate read.
+func readable(version int) bool { return version >= oldestStateVersion && version <= stateVersion }
 
 // stateCodec is the snapshot codec of State, with the Billing sum in the
 // tagged-union form. A table jsonx refuses is a bug in this file; the codec
@@ -132,26 +136,24 @@ func (*Service) SchemaVersion() int { return stateVersion }
 
 // OldestSchemaVersion returns the oldest version Import and ImportLate
 // read (snapshot.OlderReader).
-func (*Service) OldestSchemaVersion() int { return stateVersionNoStreams }
+func (*Service) OldestSchemaVersion() int { return oldestStateVersion }
 
 // Export serializes every non-empty scope to one section.
 func (s *Service) Export() ([]store.Section, error) {
 	return s.cells.Export(store.ScopeKeys(), stateVersion)
 }
 
-// Import loads sections written by Export of this schema version or of
-// version 3, and maps the streams of the tables ImportLate re-created in
-// Local (relink). A section that does not decode is left for the cells'
-// import to refuse.
+// Import loads sections written by Export of this schema version or of an
+// older readable one, and maps the streams of the tables ImportLate
+// re-created in Local (relink). A section that does not decode is left for
+// the cells' import to refuse.
 func (s *Service) Import(ss []store.Section) error {
 	relinks := s.takeRelinks()
 	now := s.kernel.Clock().Now()
 	out := make([]store.Section, 0, len(ss))
 	for _, sec := range ss {
-		if sec.Version == stateVersionNoStreams {
+		if readable(sec.Version) {
 			sec.Version = stateVersion
-		}
-		if sec.Version == stateVersion {
 			sec = s.relinked(sec, relinks, now)
 		}
 		out = append(out, sec)
@@ -226,11 +228,12 @@ func (s *Service) Resources(scope aws.Scope) []kernel.Resource {
 func (s *Service) Scopes() []aws.Scope { return s.cells.Keys(store.ScopeKeys()) }
 
 // Switches lists what understudy decides before forwarding
-// (iam-enforcement-surfaces.md 12.1, 12.8): the identity of a denial, and
-// the resources a read of a secondary index is authorized on. Every other
-// deviation is Local's, listed in coverage.
+// (iam-enforcement-surfaces.md 12.1, 12.8), the identity of a denial and the
+// resources a read of a secondary index is authorized on, and how it
+// describes an on-demand maximum that is not set (dynamodb-local.md 6.1).
+// Every other deviation is Local's, listed in coverage.
 func (s *Service) Switches() []fidelity.Entry {
 	denial := authz.RecordedSwitch("dynamodb.denial.type", "__type com.amazon.coral.service#AccessDeniedException, 400", "3.2", "IAM-ENF-04", authz.SessionUnreplayed,
 		s.kernel.Bindings().AuthorizedOps(dynamodbapi.Service()))
-	return append([]fidelity.Entry{denial}, indexResourceSwitches()...)
+	return append([]fidelity.Entry{denial, unsetOnDemandMaximum()}, indexResourceSwitches()...)
 }

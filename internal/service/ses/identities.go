@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sustinbebustin/understudy/internal/api/sesapi"
@@ -292,10 +291,8 @@ func (s *Service) getIdentityNotificationAttributes(_ context.Context, c *kernel
 // verification status", narrowed by IdentityType (ses.md 5.3), in
 // descending byte order of name (inferred from the one page SES-14
 // recorded). MaxItems is 1 to ListIdentitiesMaxItems, its default the
-// largest (aws-doc; the refusal's text is recorded, SES-29). NextToken is
-// understudy's own: the decimal position of the next identity among those
-// the filter keeps, base64url; an identity created or deleted between
-// pages shifts the later ones by one.
+// largest (aws-doc; the refusal's text is recorded, SES-29). NextToken
+// names the next identity among those the filter keeps (listing).
 func (s *Service) listIdentities(_ context.Context, c *kernel.Call, in *sesapi.ListIdentitiesInput) (*sesapi.ListIdentitiesOutput, *awserr.Error) {
 	limit := ListIdentitiesMaxItems
 	if in.MaxItems != nil {
@@ -303,14 +300,6 @@ func (s *Service) listIdentities(_ context.Context, c *kernel.Call, in *sesapi.L
 			return nil, sesapi.ErrInvalidParameterValue(fmt.Sprintf(ListIdentitiesMaxItemsText, *in.MaxItems, ListIdentitiesMaxItems))
 		}
 		limit = int(*in.MaxItems)
-	}
-	start := 0
-	if in.NextToken != nil {
-		n, ok := parseNextToken(*in.NextToken)
-		if !ok {
-			return nil, sesapi.ErrInvalidParameterValue("NextToken " + strconv.Quote(*in.NextToken) + " was not returned by ListIdentities")
-		}
-		start = n
 	}
 	var names []string
 	if cell, ok := s.cells.Lookup(c.Scope()); ok {
@@ -327,22 +316,17 @@ func (s *Service) listIdentities(_ context.Context, c *kernel.Call, in *sesapi.L
 		})
 		slices.SortFunc(names, func(a, b string) int { return strings.Compare(b, a) })
 	}
-	items, next := page(names, start, limit)
-	if items == nil {
-		items = []string{}
+	items, next, err := page(listingIdentities, names, identityKey, descending, limit, in.NextToken)
+	if err != nil {
+		return nil, err
 	}
 	return &sesapi.ListIdentitiesOutput{Identities: items, NextToken: next}, nil
 }
 
-// parseNextToken reads a ListIdentities NextToken back to its position.
-func parseNextToken(token string) (int, bool) {
-	raw, err := base64.RawURLEncoding.DecodeString(token)
-	if err != nil {
-		return 0, false
-	}
-	n, err := strconv.Atoi(string(raw))
-	return n, err == nil && n > 0
-}
+// identityKey is the paging key of the identity named name. Keys sort as
+// names do, and the prefix keeps the key of an identity named "" from being
+// empty: v1 sets no constraint on a domain's name (ses.md 5.3).
+func identityKey(name string) string { return "=" + name }
 
 // deleteIdentity removes an identity and its expiry timer; one the store
 // does not hold succeeds unchanged (inferred, SES-11). Sent messages stay.
@@ -368,18 +352,4 @@ func (s *Service) deleteIdentity(_ context.Context, c *kernel.Call, in *sesapi.D
 func (s *Service) drop(st *state, scope aws.Scope, i int, tx *kernel.Tx) {
 	tx.Disarm(s.expiry, expiryTimerID(scope, &st.Identities[i]))
 	st.Identities = append(st.Identities[:i:i], st.Identities[i+1:]...)
-}
-
-// page is the part of items a list call answers: limit of them from
-// position start, and the NextToken naming the position after them when
-// more remain (understudy's own token: the decimal position, base64url).
-func page[T any](items []T, start, limit int) (part []T, next *string) {
-	if start >= len(items) {
-		return nil, nil
-	}
-	end := min(start+limit, len(items))
-	if end < len(items) {
-		return items[start:end], new(base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(end))))
-	}
-	return items[start:end], nil
 }

@@ -77,6 +77,7 @@ func TestSetsHoldTheirNamesInRuleOrder(t *testing.T) {
 		want []Name
 	}{
 		{"snapshot", Snapshot(), []Name{RequestID, ReceiptHandle, WallTime, Duration, Host, Account, AccessKey, EventID}},
+		{"canonical", Canonical(), []Name{RequestID}},
 		// Bound first, so a bound value is replaced before any rule can mask
 		// part of it; Caller before Account, so the replay caller's root ARN
 		// is one placeholder rather than an ARN with a masked account.

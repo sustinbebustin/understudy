@@ -22,31 +22,6 @@ func Infer(payload []byte) (Response, error) {
 	return httpevent.InferV2(payload)
 }
 
-// preludeEnd is what separates the JSON prelude of a streamed response
-// from its body. JSON never holds a raw NUL, so the first eight in a row
-// end the prelude.
-const preludeEnd = "\x00\x00\x00\x00\x00\x00\x00\x00"
-
-// InferStreamed is Infer for a URL whose InvokeMode is RESPONSE_STREAM. A
-// payload in the HTTP integration streaming format, a JSON prelude, eight
-// NUL bytes and the body as is, is answered with the prelude's statusCode,
-// headers and cookies and that body (lambda-events.md 7.4). The format is
-// recognized by its NUL bytes alone, since a runtime need not name its
-// response mode: aws-lambda-go sends no Lambda-Runtime-Function-Response-Mode.
-// Any other payload is a buffered response, inferred as Infer does.
-func InferStreamed(payload []byte) (Response, error) {
-	prelude, body, ok := bytes.Cut(payload, []byte(preludeEnd))
-	if !ok {
-		return Infer(payload)
-	}
-	r, err := httpevent.Prelude(prelude)
-	if err != nil {
-		return Response{}, err
-	}
-	r.Body = body
-	return r, nil
-}
-
 // Write sends r on w, the answer to a request for method, as a function
 // URL frames it: always with a Content-Length, so a large body is never
 // chunked (lambda/R13/02-resp-big.json), and to HEAD with Content-Length

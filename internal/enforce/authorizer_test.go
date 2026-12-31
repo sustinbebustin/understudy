@@ -72,9 +72,11 @@ var (
 	kmsDecrypt = newOp("kms", "Decrypt", "kms:Decrypt")
 	allOps     = []testOp{guardRun, sqsSend, s3Get, stsAssume, iamGetRole, kmsDecrypt}
 
-	// relay and multi are registered but left for a test to bind.
-	relay = newOp("relay", "Deliver", "relay:Deliver")
-	multi = newOp("multi", "Run", "multi:Run")
+	// relay, multi and snsPublish are registered but left for a test to
+	// bind.
+	relay      = newOp("relay", "Deliver", "relay:Deliver")
+	multi      = newOp("multi", "Run", "multi:Run")
+	snsPublish = newOp("sns", "Publish", "sns:Publish")
 )
 
 func mustARN(s string) aws.ARN {
@@ -162,12 +164,12 @@ func parsed(owner aws.AccountID, text string) authz.StoredPolicy {
 
 // runEnforce runs fn against a kernel whose Authorizer is a bound
 // enforce.Authorizer in mode, every operation of allOps bound to a handler
-// that succeeds, relay and multi registered and unbound.
+// that succeeds, relay, multi and snsPublish registered and unbound.
 func runEnforce(t *testing.T, mode enforce.Mode, ids *identities, res resources, fn func(k *kerneltest.K)) {
 	t.Helper()
 	a := enforce.New(enforce.Options{Mode: mode})
-	svcs := make([]*registry.Service, 0, 2+len(allOps))
-	svcs = append(svcs, relay.svc, multi.svc)
+	svcs := make([]*registry.Service, 0, 3+len(allOps))
+	svcs = append(svcs, relay.svc, multi.svc, snsPublish.svc)
 	for _, o := range allOps {
 		svcs = append(svcs, o.svc)
 	}

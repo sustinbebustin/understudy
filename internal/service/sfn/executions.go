@@ -16,6 +16,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/protocol/smithy/document"
 	"github.com/sustinbebustin/understudy/internal/ruler"
 	"github.com/sustinbebustin/understudy/internal/service/sfn/asl"
+	"github.com/sustinbebustin/understudy/internal/serviceevent"
 	"github.com/sustinbebustin/understudy/internal/store"
 )
 
@@ -85,8 +86,10 @@ func checkInputSize(in *sfnapi.StartExecutionInput) *awserr.Error {
 // startExecution starts a Standard execution. The same name and input as a
 // running execution answers that execution; a closed one, or other input,
 // answers ExecutionAlreadyExists (stepfunctions-api.md 6.1). Input is
-// compared byte for byte (inferred, SFN-03).
-func (s *Service) startExecution(_ context.Context, c *kernel.Call, in *sfnapi.StartExecutionInput) (*sfnapi.StartExecutionOutput, *awserr.Error) {
+// compared byte for byte (inferred, SFN-03). A new execution's RUNNING
+// event, and its terminal one when the start runs it to its end, are on
+// the event bus before the call answers.
+func (s *Service) startExecution(ctx context.Context, c *kernel.Call, in *sfnapi.StartExecutionInput) (*sfnapi.StartExecutionOutput, *awserr.Error) {
 	machine, ok, err := machineOfARN(c.Scope(), in.StateMachineArn)
 	if err != nil {
 		return nil, err
@@ -111,6 +114,7 @@ func (s *Service) startExecution(_ context.Context, c *kernel.Call, in *sfnapi.S
 		trace = h
 	}
 	ref := executionRef{machine: machine, name: name}
+	var changed *serviceevent.Queued
 	started, err := kernel.Write(c, s.cells, machine.scope, func(st *State, now clock.Instant, tx *kernel.Tx) (startedExecution, *awserr.Error) {
 		m, ok := st.Machines[machine.name]
 		if !ok {
@@ -132,15 +136,29 @@ func (s *Service) startExecution(_ context.Context, c *kernel.Call, in *sfnapi.S
 		}
 		m.Tags = slices.Clone(m.Tags)
 		rec := Execution{Machine: m.Name, Name: name, Input: raw, TraceHeader: trace, Started: now, Run: m}
-		start := asl.Start{At: now.Wire(), Input: input, Context: startContext(ref, m.RoleArn, input, now), Jitter: s.ids.Uint64(ids.KindSFNJitter)}
-		x, events, effects := asl.Step(def, EngineRules(), intrinsicSource{s.ids}, asl.Execution{}, start)
-		s.record(tx, st, ref, rec, x, events, effects, now)
+		changed = s.begin(c, tx, st, ref, rec, def, input)
 		return startedExecution{arn: ref.arn().String(), started: now}, nil
 	})
+	s.events.Flush(ctx, changed)
 	if err != nil {
 		return nil, err
 	}
 	return &sfnapi.StartExecutionOutput{ExecutionArn: started.arn, StartDate: started.started.Wire()}, nil
+}
+
+// begin starts the new execution rec, ref, of the definition def with
+// input, and stores it as its first engine Step leaves it. It returns the
+// last status change event it pushed: RUNNING, or the terminal one of an
+// execution that needs no timer to end.
+func (s *Service) begin(c *kernel.Call, tx *kernel.Tx, st *State, ref executionRef, rec Execution, def *asl.Definition, input document.Value) *serviceevent.Queued {
+	at := rec.Started
+	start := asl.Start{At: at.Wire(), Input: input, Context: startContext(ref, rec.Run.RoleArn, input, at), Jitter: s.ids.Uint64(ids.KindSFNJitter)}
+	x, events, effects := asl.Step(def, EngineRules(), intrinsicSource{s.ids}, asl.Execution{}, start)
+	running := s.events.Push(c, at, statusChangeEvent(ref, &rec))
+	if ended := s.record(c, tx, st, ref, rec, x, events, effects, at); ended != nil {
+		return ended
+	}
+	return running
 }
 
 // definitionError answers the errors of a stored definition that no longer
@@ -199,6 +217,12 @@ func (s *Service) execution(c *kernel.Call, raw string) (executionRef, Execution
 	return ref, got.value, nil
 }
 
+// historyLimitRedriveReason is the redriveStatusReason of an execution
+// failed at the history event limit: ASL-16, recorded 2026-11-03, not the
+// documented "Execution history event limit exceeded."
+// (stepfunctions-api.md 6.3).
+const historyLimitRedriveReason = "Execution has exceeded the maximum history event limit"
+
 // describeExecution describes an execution. A SUCCEEDED one carries the
 // recorded redrive members (stepfunctions-api.md 6.3); others carry
 // redriveCount 0 only.
@@ -237,10 +261,8 @@ func (s *Service) describeExecution(_ context.Context, c *kernel.Call, in *sfnap
 		out.Error, out.Cause = optional(o.Error), optional(o.Cause)
 		out.RedriveStatus = new(sfnapi.ExecutionRedriveStatusRedrivable)
 		if o.Cause == asl.HistoryLimitCause {
-			// ASL-16, recorded 2026-11-03, not the documented "Execution
-			// history event limit exceeded." (stepfunctions-api.md 6.3).
 			out.RedriveStatus = new(sfnapi.ExecutionRedriveStatusNotRedrivable)
-			out.RedriveStatusReason = new("Execution has exceeded the maximum history event limit")
+			out.RedriveStatusReason = new(historyLimitRedriveReason)
 		}
 	case asl.TimedOut:
 		// Recorded REDRIVABLE (stepfunctions-api.md 6.3).
@@ -259,7 +281,7 @@ func (s *Service) describeExecution(_ context.Context, c *kernel.Call, in *sfnap
 // given, which DescribeExecution and ExecutionAborted keep
 // (stepfunctions-api.md 6.4). Stopping a closed execution answers its
 // stopDate and changes nothing (inferred, SFN-04).
-func (s *Service) stopExecution(_ context.Context, c *kernel.Call, in *sfnapi.StopExecutionInput) (*sfnapi.StopExecutionOutput, *awserr.Error) {
+func (s *Service) stopExecution(ctx context.Context, c *kernel.Call, in *sfnapi.StopExecutionInput) (*sfnapi.StopExecutionOutput, *awserr.Error) {
 	ref, ok, err := executionOfARN(c.Scope(), in.ExecutionArn)
 	if err != nil {
 		return nil, err
@@ -268,6 +290,7 @@ func (s *Service) stopExecution(_ context.Context, c *kernel.Call, in *sfnapi.St
 	if !ok {
 		return nil, missing
 	}
+	var ended *serviceevent.Queued
 	stopped, err := kernel.Write(c, s.cells, ref.machine.scope, func(st *State, now clock.Instant, tx *kernel.Tx) (clock.Instant, *awserr.Error) {
 		rec, ok := st.Executions[ref.key()]
 		if !ok {
@@ -277,11 +300,13 @@ func (s *Service) stopExecution(_ context.Context, c *kernel.Call, in *sfnapi.St
 			tx.Unchanged()
 			return rec.Stopped, nil
 		}
-		if err := s.advance(tx, st, ref, asl.Stop{At: now.Wire(), Error: smithy.Deref(in.Error), Cause: smithy.Deref(in.Cause)}, now); err != nil {
+		var err *awserr.Error
+		if ended, err = s.advance(c, tx, st, ref, asl.Stop{At: now.Wire(), Error: smithy.Deref(in.Error), Cause: smithy.Deref(in.Cause)}, now); err != nil {
 			return clock.Instant{}, err
 		}
 		return now, nil
 	})
+	s.events.Flush(ctx, ended)
 	if err != nil {
 		return nil, err
 	}

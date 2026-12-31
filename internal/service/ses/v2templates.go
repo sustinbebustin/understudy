@@ -3,14 +3,12 @@ package ses
 import (
 	"context"
 	"fmt"
-	"strconv"
 
 	"github.com/sustinbebustin/understudy/internal/api/sesv2api"
 	"github.com/sustinbebustin/understudy/internal/awserr"
 	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/registry"
-	"github.com/sustinbebustin/understudy/internal/store"
 )
 
 // bindV2Templates binds the v2 email template operations over the template
@@ -85,7 +83,7 @@ func (v *V2) createEmailTemplate(_ context.Context, c *kernel.Call, in *sesv2api
 			return struct{}{}, sesv2api.ErrLimitExceededException(fmt.Sprintf(TemplateLimitText, MaxTemplates))
 		}
 		st.Templates = append(st.Templates, template{
-			Name: in.TemplateName, Subject: tc.Subject, Text: tc.Text, HTML: tc.Html,
+			Name: in.TemplateName, Seq: st.nextSeq(), Subject: tc.Subject, Text: tc.Text, HTML: tc.Html,
 			Tags: mergeTags(nil, in.Tags), API: APIv2, Created: now,
 		})
 		return struct{}{}, nil
@@ -166,8 +164,8 @@ func (v *V2) deleteEmailTemplate(_ context.Context, c *kernel.Call, in *sesv2api
 // listEmailTemplates lists the templates in v2's view in creation order,
 // [] when there are none. PageSize is 1 to ListEmailTemplatesMaxPageSize
 // (model; the refusal's text is inferred, SES-29), its default
-// ListEmailTemplatesDefaultPageSize. NextToken is understudy's own, as
-// ListTemplates' is.
+// ListEmailTemplatesDefaultPageSize. NextToken names the next template
+// (listing).
 func (v *V2) listEmailTemplates(_ context.Context, c *kernel.Call, in *sesv2api.ListEmailTemplatesInput) (*sesv2api.ListEmailTemplatesOutput, *awserr.Error) {
 	limit := ListEmailTemplatesDefaultPageSize
 	if in.PageSize != nil {
@@ -176,31 +174,15 @@ func (v *V2) listEmailTemplates(_ context.Context, c *kernel.Call, in *sesv2api.
 		}
 		limit = int(*in.PageSize)
 	}
-	start := 0
-	if in.NextToken != nil {
-		n, ok := parseNextToken(*in.NextToken)
-		if !ok {
-			return nil, sesv2api.ErrBadRequestException("NextToken " + strconv.Quote(*in.NextToken) + " was not returned by ListEmailTemplates")
-		}
-		start = n
+	var all []listed
+	v.read(c.Scope(), func(st *state) { all = st.listedTemplates(v.svc.view(APIv2)) })
+	part, next, err := page(listingEmailTemplates, all, listed.key, ascending, limit, in.NextToken)
+	if err != nil {
+		return nil, err
 	}
-	var all []sesv2api.EmailTemplateMetadata
-	vw := v.svc.view(APIv2)
-	if cell, ok := v.svc.cells.Lookup(c.Scope()); ok {
-		all = store.Read(cell, func(st *state) []sesv2api.EmailTemplateMetadata {
-			var out []sesv2api.EmailTemplateMetadata
-			for i := range st.Templates {
-				t := &st.Templates[i]
-				if vw.owns(t.API) {
-					out = append(out, sesv2api.EmailTemplateMetadata{TemplateName: new(t.Name), CreatedTimestamp: new(t.Created.Wire())})
-				}
-			}
-			return out
-		})
-	}
-	items, next := page(all, start, limit)
-	if items == nil {
-		items = []sesv2api.EmailTemplateMetadata{}
+	items := make([]sesv2api.EmailTemplateMetadata, len(part))
+	for i, t := range part {
+		items[i] = sesv2api.EmailTemplateMetadata{TemplateName: new(t.Name), CreatedTimestamp: new(t.Created.Wire())}
 	}
 	return &sesv2api.ListEmailTemplatesOutput{TemplatesMetadata: items, NextToken: next}, nil
 }

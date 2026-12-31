@@ -9,17 +9,24 @@
 //
 // Reference counts: Put and Retain add one, Release removes one and the last
 // Release deletes the blob. A snapshot section lists one entry per reference
-// its state holds, so on load the snapshot layer calls Import (which adds
-// blobs with no references) and then Retains each listed entry, rebuilding
-// the live counts. NewDisk indexes the blobs already under its root the same
-// way, without re-hashing them. After that retain pass the snapshot load and
-// the --persist startup call Prune, which deletes every blob still at zero
-// references: blobs no loaded state names, such as those Put after the last
-// checkpoint before a crash, or those a failed Import left behind.
+// its state holds, so on load the snapshot layer calls Import, which stores
+// each blob the store lacks and holds one reference to every blob for the
+// load, taken as the blob is stored or found, so that no concurrent Release
+// deletes one the load needs. The load then Retains each listed entry,
+// rebuilding the live counts, and drops its holds, which deletes what
+// nothing retained. NewDisk indexes the blobs already under its root with no
+// references, without re-hashing them, for the --persist startup's load to
+// retain. After the retain pass a load calls Prune, which deletes every blob
+// still at zero references: the indexed blobs no loaded state names, such as
+// those Put after the last checkpoint before a crash.
 //
-// A disk store syncs each blob's bytes before naming it, and Sync makes the
-// names durable; whoever persists state that names blobs calls Sync before
-// making that state durable.
+// A disk store's Put does not wait for the disk, except that it flushes a large
+// blob, and one past the bounded number that may wait, itself. The other blobs
+// are flushed in the background, and Sync waits for those and makes the names
+// durable. So whoever persists state that names
+// blobs calls Sync before making that state durable, and after a crash drops
+// the blobs no persisted state names before storing anything: those may hold
+// partial bytes (ADR 0009, amendment 2026-12-28).
 //
 // A memory store keeps blobs of at most its spill threshold in memory and
 // streams larger ones to a private temporary directory that Close removes.

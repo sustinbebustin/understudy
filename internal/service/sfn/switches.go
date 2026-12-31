@@ -178,10 +178,60 @@ func EngineRules() asl.Rules {
 	}
 }
 
+// eventSwitches are the choices in the status change events an execution
+// puts on EventBridge (statusChangeEvent), none of which a recording of the
+// project's covers: SFN-17 in the recording queue would settle them
+// (stepfunctions-api.md 6.7, 14.18).
+func eventSwitches() []fidelity.Entry {
+	const start, stop = "sfn.StartExecution", "sfn.StopExecution"
+	sw := func(name, value string, label evidence.Label, ops ...string) fidelity.Entry {
+		return fidelity.Switch[string]{
+			Name:    name,
+			Value:   value,
+			Label:   label,
+			Ref:     "docs/research/stepfunctions-api.md#67-status-change-events",
+			Record:  "SFN-17",
+			Ops:     ops,
+			Settles: fidelity.NoScenario{Reason: "unrecorded: SFN-17 waits in the recording queue (stepfunctions-api.md 14.18)"},
+		}.Entry()
+	}
+	return []fidelity.Entry{
+		// The members of a RUNNING and a SUCCEEDED event, their order and
+		// their nulls are LocalStack's recording, which masks the dates.
+		sw("sfn.status-event.detail", "recorded-members-with-nulls", evidence.ThirdPartyRecorded, start),
+		sw("sfn.status-event.dates", "epoch-milliseconds-null-while-running", evidence.AWSDoc, start, stop),
+		// FAILED, TIMED_OUT and ABORTED have AWS's documented examples only.
+		sw("sfn.status-event.unsuccessful-detail", "documented-examples", evidence.AWSDoc, start, stop),
+		// The event's documented example. AWS contradicts it for the
+		// execution itself: DescribeExecution was recorded answering
+		// REDRIVABLE for an aborted one (SFN-04), dg/redrive-executions
+		// lists aborted executions as redrivable, and
+		// API_DescribeExecution has no NOT_REDRIVABLE reason for them.
+		sw("sfn.status-event.aborted-redrive-status", "NOT_REDRIVABLE", evidence.AWSDoc, stop),
+		// DescribeExecution was recorded giving neither for a timed-out
+		// execution. The documented example has a cause, "An error
+		// occurred.", read as a placeholder.
+		sw("sfn.status-event.timed-out-error", "States.Timeout", evidence.AWSDoc, start),
+		sw("sfn.status-event.timed-out-cause", "null", evidence.Inferred, start),
+		// The documented ABORTED example is of a stop without an error or a
+		// cause.
+		sw("sfn.status-event.stop-error-cause", "as-given", evidence.Inferred, stop),
+		sw("sfn.status-event.history-limit-redrive", "as-DescribeExecution", evidence.Inferred, start),
+		// API_DescribeExecution documents a NOT_REDRIVABLE reason for a
+		// DELETING machine, which the recorded DescribeExecution of an
+		// execution such a machine ended does not give (SFN-06).
+		sw("sfn.status-event.deleted-machine-redrive", "as-DescribeExecution", evidence.Inferred, start),
+		// The 248 KiB limit is documented; the size it is compared with and
+		// the form of a member left out are not.
+		sw("sfn.status-event.excluded-data", "null-with-included-false", evidence.Inferred, start, stop),
+		sw("sfn.status-event.envelope-time", "instant-of-the-transition", evidence.Inferred, start, stop),
+	}
+}
+
 // Switches lists the service's fidelity switches.
 func (*Service) Switches() []fidelity.Entry {
-	return []fidelity.Entry{
+	return append([]fidelity.Entry{
 		ChoiceNoMatch().Entry(), ChoiceMissingVariable().Entry(), IntrinsicFailure().Entry(),
 		LambdaError().Entry(), DeleteRunningExecution().Entry(), DenialStatus().Entry(),
-	}
+	}, eventSwitches()...)
 }

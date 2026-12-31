@@ -92,6 +92,62 @@ func TestPayloadV1Responses(t *testing.T) {
 	})
 }
 
+// A request that sends its own X-Amzn-Trace-Id sees that value in the
+// event, as sent, under the format's name. This is understudy's choice,
+// not AWS's recorded behavior: no recording sent the header (APIGW2-07,
+// APIGW2-08), and AWS documents only for a REST API that such a request
+// gets no header added and its trace passed through (apigateway-http.md
+// 5.1; InvokeApi's coverage note says so).
+//
+// API Gateway adds its own only to a request without the header, so one
+// sent empty counts as sent: the event reports the client's lines, an
+// empty one included, and no added Root takes the place of a value that
+// follows it. A 2.0 event joins the lines with a comma; a 1.0 event's
+// headers keep the last and its multiValueHeaders all of them.
+func TestClientTraceHeaderReachesTheEventAsSent(t *testing.T) {
+	const sent = "Root=1-5e5fe6fe-0123456789abcdef01234567;Sampled=1"
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		// v2 is the 2.0 event's header, v1 the 1.0 event's.
+		v2, v1 string
+	}{
+		{"one value", []string{sent}, sent, sent},
+		{"an empty value", []string{""}, "", ""},
+		{"an empty line, then a value", []string{"", sent}, "," + sent, sent},
+	} {
+		for _, format := range []struct{ version, header, want string }{
+			{"2.0", "x-amzn-trace-id", tc.v2},
+			{"1.0", "X-Amzn-Trace-Id", tc.v1},
+		} {
+			t.Run(tc.name+", payload "+format.version, func(t *testing.T) {
+				run(t, func(h *harness) {
+					id, _ := h.lambdaAPI(format.version, "GET /hello")
+					r := h.request(http.MethodGet, pathURL(id, "/hello"), "")
+					r.Header["X-Amzn-Trace-Id"] = tc.lines
+					if rec := h.send(r); rec.Code != http.StatusOK {
+						t.Fatalf("GET /hello = %d %s, want the function's 200", rec.Code, rec.Body)
+					}
+					ev := h.only().event(h)
+					if got, ok := strs(ev["headers"])[format.header]; !ok || got != format.want {
+						t.Errorf("headers.%s = %q (present %v), want the client's %q", format.header, got, ok, format.want)
+					}
+					if format.version != "1.0" {
+						return
+					}
+					want := make([]any, len(tc.lines))
+					for i, line := range tc.lines {
+						want[i] = line
+					}
+					if mv, ok := obj(h, ev, "multiValueHeaders")[format.header].([]any); !ok || !slices.Equal(mv, want) {
+						t.Errorf("multiValueHeaders.%s = %q, want the client's %q", format.header, obj(h, ev, "multiValueHeaders")[format.header], tc.lines)
+					}
+				})
+			})
+		}
+	}
+}
+
 // A 2.0 response's multiValueHeaders reach the client only when the
 // apigatewayv2.payload.unrecorded switch's V2MultiValueHeaders says so
 // (UNVERIFIED, apigateway-http.md 5.3, APIGW2-09); the format documents no

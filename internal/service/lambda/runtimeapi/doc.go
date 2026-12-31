@@ -49,6 +49,13 @@
 //     maps to; an exit before the first /next is reported with that same
 //     outcome (ExitError, OOM or ArchMismatch) rather than as InitError,
 //     which carries only what a runtime posted to /init/error.
+//   - A runtime may answer an invocation and then exit, as aws-lambda-go
+//     does after a panic (lambda-api.md 9.8). An invocation it never took
+//     is not failed with that exit but gets an ExitedError, so the caller
+//     runs it in another environment, as Lambda starts the runtime again
+//     with the next invocation (lambda-api.md 9.6). Only an environment
+//     that took an invocation before answers so: one that dies without
+//     taking any would do the same in its replacement, without end.
 //   - Payload wording: an exit with code 0 is "Runtime exited without
 //     providing a reason"; any other code "Runtime exited with error: exit
 //     status <n>", signals included. OOM is Runtime.OutOfMemory with
@@ -72,7 +79,11 @@
 //     the runtime sent none.
 //   - After a timeout or a caller abandoning a running invocation, the
 //     environment is spoiled: its runtime is still in the handler, so it
-//     refuses further invocations and its container must be replaced. A
+//     refuses further invocations and its container must be replaced. What
+//     the runtime still asks, such as to take the late response, stays
+//     unanswered until Close, by when the pool has killed it: Lambda kills
+//     it at the timeout, and a runtime told 400 or 410 logs an error the
+//     function's log group never holds on AWS (lambda-api.md 9.7). A
 //     queued invocation withdrawn before dispatch leaves it clean.
 //   - The Extensions API is not served (ADR 0010); unknown paths get 404.
 package runtimeapi

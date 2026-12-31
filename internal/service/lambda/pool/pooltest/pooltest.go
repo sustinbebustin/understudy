@@ -4,11 +4,9 @@
 //
 // FakeLauncher starts nothing: it records specs, hands out container IDs
 // and Linux bridge addresses, reports the exits a test scripts with Crash,
-// and fails the Start or Remove calls a test queues. FakeRuntime opens
-// endpoints whose
-// invocations a test handler answers; a Terminate fails the in-flight and
-// every later invocation with the exit's outcome, as the real Runtime API
-// does.
+// and fails the Start, Kill or Remove calls a test queues. FakeRuntime opens
+// endpoints whose invocations a test handler answers; a Terminate ends the
+// in-flight and every later invocation as the real Runtime API does.
 package pooltest
 
 import (
@@ -36,7 +34,9 @@ type FakeLauncher struct {
 	mu         sync.Mutex
 	started    []Started
 	live       map[string]bool
+	killed     map[string]bool
 	failNext   []error
+	failKill   []error
 	failRemove []error
 	exits      chan launcher.Exit
 	watching   bool
@@ -46,7 +46,7 @@ var _ pool.Launcher = (*FakeLauncher)(nil)
 
 // NewFakeLauncher returns a launcher with no containers.
 func NewFakeLauncher() *FakeLauncher {
-	return &FakeLauncher{live: map[string]bool{}, exits: make(chan launcher.Exit, exitQueue)}
+	return &FakeLauncher{live: map[string]bool{}, killed: map[string]bool{}, exits: make(chan launcher.Exit, exitQueue)}
 }
 
 // Start records the call and returns a new container, or the error queued
@@ -76,6 +76,36 @@ func fakeAddr(n int) netip.Addr {
 	return netip.AddrFrom4([4]byte{172, 17, byte(n / 254), byte(n%254 + 1)}) //nolint:gosec // tests start far fewer than 65000 containers
 }
 
+// Kill ends the container's processes and keeps the container, as with the
+// real launcher; killing one that does not run is not an error. A failure
+// queued by FailNextKill leaves it running and returns that error.
+func (f *FakeLauncher) Kill(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.failKill) > 0 {
+		err := f.failKill[0]
+		f.failKill = f.failKill[1:]
+		return err
+	}
+	f.killed[id] = true
+	return nil
+}
+
+// Running reports whether the container's processes run: it was started
+// and neither killed, removed nor crashed.
+func (f *FakeLauncher) Running(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.runningLocked(id)
+}
+
+// FailNextKill makes the next Kill fail with err.
+func (f *FakeLauncher) FailNextKill(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failKill = append(f.failKill, err)
+}
+
 // Remove deletes the container; removing an unknown one is not an error,
 // as with the real launcher. A failure queued by FailNextRemove leaves the
 // container live and returns that error.
@@ -95,12 +125,12 @@ func (f *FakeLauncher) Remove(_ context.Context, id string) error {
 // the Max Memory Used of AWS's recorded REPORT line (lambda-api.md 9.7).
 const FakeMemoryUsed = 36 << 20
 
-// MemoryUsed reports FakeMemoryUsed for a live container and fails for any
-// other, as the daemon has no statistics of a removed one.
+// MemoryUsed reports FakeMemoryUsed for a running container and fails for
+// any other, as the daemon has no statistics of one without processes.
 func (f *FakeLauncher) MemoryUsed(_ context.Context, id string) (uint64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.live[id] {
+	if !f.runningLocked(id) {
 		return 0, fmt.Errorf("pooltest: no container %s runs", id)
 	}
 	return FakeMemoryUsed, nil
@@ -195,6 +225,9 @@ func (f *FakeLauncher) Live() []string {
 	return ids
 }
 
+// runningLocked is Running. Callers hold f.mu.
+func (f *FakeLauncher) runningLocked(id string) bool { return f.live[id] && !f.killed[id] }
+
 // Handler answers one invocation for a FakeRuntime.
 type Handler func(ctx context.Context, inv runtimeapi.Invocation) (runtimeapi.Outcome, error)
 
@@ -250,6 +283,7 @@ type FakeEndpoint struct {
 	mu          sync.Mutex
 	invocations int
 	inFlight    bool
+	stopped     bool // by StopPolling
 	terminated  runtimeapi.Outcome
 	ended       chan struct{} // closed by Terminate or Close
 	closed      bool
@@ -259,9 +293,9 @@ type FakeEndpoint struct {
 func (e *FakeEndpoint) Addr() netip.AddrPort { return e.addr }
 
 // Invoke runs the runtime's handler, unless the endpoint is closed,
-// terminated or already busy with an invocation (a *runtimeapi.BusyError);
-// a Terminate or Close during the handler wins with its outcome. The
-// handler's context ends when Invoke returns, so a handler
+// terminated, stopped (StopPolling) or already busy with an invocation (a
+// *runtimeapi.BusyError); a Terminate or Close during the handler wins with
+// its outcome. The handler's context ends when Invoke returns, so a handler
 // that blocks until ctx is done never outlives its invocation.
 func (e *FakeEndpoint) Invoke(ctx context.Context, inv runtimeapi.Invocation) (runtimeapi.Outcome, error) {
 	e.mu.Lock()
@@ -270,15 +304,22 @@ func (e *FakeEndpoint) Invoke(ctx context.Context, inv runtimeapi.Invocation) (r
 		e.mu.Unlock()
 		return nil, &runtimeapi.ClosedError{Addr: e.addr}
 	case e.terminated != nil:
-		e.mu.Unlock()
-		return e.terminated, nil
+		defer e.mu.Unlock()
+		return e.notTaken()
 	case e.inFlight:
 		e.mu.Unlock()
 		return nil, &runtimeapi.BusyError{Addr: e.addr}
 	}
 	e.inFlight = true
-	e.invocations++
 	ended := e.ended
+	if e.stopped {
+		e.mu.Unlock()
+		return e.awaitEnd(ctx, inv, ended)
+	}
+	e.invocations++
+	if inv.Dispatched != nil {
+		inv.Dispatched()
+	}
 	e.mu.Unlock()
 	type result struct {
 		o   runtimeapi.Outcome
@@ -308,7 +349,9 @@ func (e *FakeEndpoint) Invoke(ctx context.Context, inv runtimeapi.Invocation) (r
 	return r.o, r.err
 }
 
-// Terminate fails the in-flight and later invocations with o.
+// Terminate fails the invocation the handler runs with o. One a stopped
+// runtime left waiting, and every later one, gets a *runtimeapi.ExitedError
+// when the handler ran an invocation before, else o.
 func (e *FakeEndpoint) Terminate(o runtimeapi.Outcome) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -327,6 +370,15 @@ func (e *FakeEndpoint) Close() error {
 		e.end()
 	}
 	return nil
+}
+
+// StopPolling makes the runtime take no further invocation, like one that
+// answered its last and is about to exit: a later Invoke waits for
+// Terminate, Close or the end of its context.
+func (e *FakeEndpoint) StopPolling() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.stopped = true
 }
 
 // Invocations counts the invocations the handler ran.
@@ -351,6 +403,33 @@ func ServerRuntime(s *runtimeapi.Server) pool.Runtime { return serverRuntime{s} 
 type serverRuntime struct{ s *runtimeapi.Server }
 
 func (r serverRuntime) Open(ctx context.Context) (pool.Endpoint, error) { return r.s.Open(ctx) }
+
+// awaitEnd is Invoke on a runtime that stopped polling.
+func (e *FakeEndpoint) awaitEnd(ctx context.Context, inv runtimeapi.Invocation, ended <-chan struct{}) (runtimeapi.Outcome, error) {
+	select {
+	case <-ended:
+	case <-ctx.Done():
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.inFlight = false
+	switch {
+	case e.terminated != nil:
+		return e.notTaken()
+	case e.closed:
+		return nil, &runtimeapi.ClosedError{Addr: e.addr}
+	}
+	return nil, fmt.Errorf("pooltest: invocation %s: %w", inv.RequestID, ctx.Err())
+}
+
+// notTaken is what a terminated endpoint answers an invocation its handler
+// never got. Callers hold e.mu.
+func (e *FakeEndpoint) notTaken() (runtimeapi.Outcome, error) {
+	if e.invocations > 0 {
+		return nil, &runtimeapi.ExitedError{Addr: e.addr, Exit: e.terminated}
+	}
+	return e.terminated, nil
+}
 
 // end wakes an in-flight Invoke, once. Callers hold e.mu.
 func (e *FakeEndpoint) end() {

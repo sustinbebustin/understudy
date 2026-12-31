@@ -116,7 +116,7 @@ type wantSwitch struct {
 // (section 12): recorded (S3SOL-02 on 2026-11-05, the rest on 2026-11-03)
 // and settled by no scenario, since the replayer skips S3's REST requests;
 // s3.encryption.after-delete is backed by the recording of section 2. IAM
-// enforcement's S3 switches (s3.denial.text,
+// enforcement's S3 switches (s3.denial.text, s3.passrole.denied,
 // s3.notification.delivery-denied, s3.enforce.missing-resource,
 // s3.root.bucket-policy-lockout) follow them (iam-enforcement-surfaces.md
 // 12.8), and the EventBridge event's eight come last (s3.md 13.3;
@@ -154,12 +154,13 @@ func TestSSECAndObjectLockSwitches(t *testing.T) {
 		// first: encryption after delete, cross-account access, public ACLs
 		// at create, tag limits, lifecycle rule limits, and the lifecycle
 		// rule without an ID with the form of its generated one (s3.md 4.2.8).
-		// IAM enforcement's follow: the denial text, the refused
-		// notification, the stored account principal, the missing resource
-		// answered before authorization, the SSE condition keys from the
-		// bucket default (one entry per label) and the root's
-		// bucket-policy lockout. The EventBridge event's are last.
-		const earlier, enforcement, eventBridge = 7, 7, 8
+		// IAM enforcement's follow: the denial text, the refused pass of a
+		// replication role, the refused notification, the stored account
+		// principal, the missing resource answered before authorization,
+		// the SSE condition keys from the bucket default (one entry per
+		// label) and the root's bucket-policy lockout. The EventBridge
+		// event's are last.
+		const earlier, enforcement, eventBridge = 7, 8, 8
 		if len(entries) != earlier+len(want)+enforcement+eventBridge {
 			names := make([]string, len(entries))
 			for i, e := range entries {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/netip"
@@ -317,6 +318,43 @@ func TestHTTPIntegrationResponseIsKeptAsPosted(t *testing.T) {
 	}
 }
 
+// The Node.js runtime posts a stream with the response mode header and the
+// content type its handler set; other runtimes send no such header
+// (lambda-events.md 7.5).
+func TestSuccessKeepsHowTheRuntimePostedIt(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		header http.Header
+		want   runtimeapi.Success
+	}{
+		{"buffered", http.Header{"Content-Type": {"application/json"}}, runtimeapi.Success{ContentType: "application/json"}},
+		{"no headers", nil, runtimeapi.Success{}},
+		{
+			"streaming",
+			http.Header{"Content-Type": {"text/html"}, "Lambda-Runtime-Function-Response-Mode": {"streaming"}},
+			runtimeapi.Success{ContentType: "text/html", Mode: runtimeapi.ModeStreaming},
+		},
+		{"another mode", http.Header{"Lambda-Runtime-Function-Response-Mode": {"buffered"}}, runtimeapi.Success{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, sim := openEnv(t)
+			done := invokeAsync(t.Context(), env, invocation(time.Minute, "{}"))
+			ev, err := sim.next(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r := sim.post(t.Context(), "/invocation/"+ev.requestID()+"/response", strings.NewReader("ok"), tc.header, nil); r.status != http.StatusAccepted {
+				t.Fatalf("POST /response = %d %s", r.status, r.body)
+			}
+			r := await(t, done)
+			s, ok := r.outcome.(runtimeapi.Success)
+			if r.err != nil || !ok || string(s.Payload) != "ok" || s.ContentType != tc.want.ContentType || s.Mode != tc.want.Mode {
+				t.Errorf("Invoke = %#v, %v; want Success of ok with content type %q, mode %q", r.outcome, r.err, tc.want.ContentType, tc.want.Mode)
+			}
+		})
+	}
+}
+
 func TestOversizedResponseIsResponseSizeTooLarge(t *testing.T) {
 	env, sim := openEnv(t)
 	done := invokeAsync(t.Context(), env, invocation(time.Minute, "{}"))
@@ -336,7 +374,11 @@ func TestOversizedResponseIsResponseSizeTooLarge(t *testing.T) {
 	}
 }
 
-func TestTimeoutReturnsSandboxTimedoutAndRefusesTheLateReply(t *testing.T) {
+// The runtime of a timed-out invocation is about to be killed, and on AWS
+// already was: "Lambda ends the process using a SIGKILL signal"
+// (lambda-api.md 9.7). A refusal would make it log an error of its own, so
+// what it still asks stays unanswered until the environment closes.
+func TestTimeoutReturnsSandboxTimedoutAndLeavesTheRuntimeUnanswered(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		env, sim := openBubbleEnv(t, 0)
 		inv := invocation(150*time.Millisecond, "{}")
@@ -357,13 +399,31 @@ func TestTimeoutReturnsSandboxTimedoutAndRefusesTheLateReply(t *testing.T) {
 		if got := string(r.outcome.Response(inv.RequestID)); got != want {
 			t.Errorf("timeout payload = %s, want %s", got, want)
 		}
-		late := sim.respond(t.Context(), ev.requestID(), `"too late"`)
-		if late.status != http.StatusBadRequest || !strings.Contains(late.body, `"errorType":"InvalidInvocationId"`) {
-			t.Errorf("late /response = %d %s, want 400 InvalidInvocationId", late.status, late.body)
+		answered := make(chan string, 3)
+		for _, path := range []string{"/response", "/error"} {
+			go func() {
+				r, err := sim.send(t.Context(), "/invocation/"+ev.requestID()+path, strings.NewReader(`"too late"`), nil, nil)
+				answered <- fmt.Sprintf("%s: %d %s %v", path, r.status, r.body, err)
+			}()
+		}
+		go func() {
+			next, err := sim.next(t.Context())
+			answered <- fmt.Sprintf("/next: %d %v", next.status, err)
+		}()
+		synctest.Wait()
+		if n := len(answered); n != 0 {
+			t.Errorf("the runtime got %d answers after its timeout, want none; the first is %s", n, <-answered)
 		}
 		var unusable *runtimeapi.UnusableError
 		if _, err := env.Invoke(t.Context(), invocation(time.Minute, "{}")); !errors.As(err, &unusable) || unusable.Reason != runtimeapi.TimedOut {
 			t.Errorf("Invoke after a timeout = %v, want *UnusableError TimedOut (the next invoke must be cold)", err)
+		}
+		if err := env.Close(); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if n := len(answered); n != cap(answered) {
+			t.Errorf("%d of %d requests ended with the environment, want all", n, cap(answered))
 		}
 	})
 }
@@ -393,10 +453,105 @@ func TestContainerExitFailsTheRunningInvocation(t *testing.T) {
 			if got := string(r.outcome.Response(inv.RequestID)); got != tc.want {
 				t.Errorf("payload = %s, want %s", got, tc.want)
 			}
-			if o, err := env.Invoke(t.Context(), invocation(time.Minute, "{}")); err != nil || o != tc.exit {
-				t.Errorf("Invoke after the exit = %#v, %v; want the same outcome", o, err)
+			if o, err := env.Invoke(t.Context(), invocation(time.Minute, "{}")); !isExited(err, tc.exit) {
+				t.Errorf("Invoke after the exit = %#v, %v; want *ExitedError: the runtime never took it", o, err)
 			}
 		})
+	}
+}
+
+func isExited(err error, exit runtimeapi.Outcome) bool {
+	exited, ok := errors.AsType[*runtimeapi.ExitedError](err)
+	return ok && exited.Exit == exit
+}
+
+// A runtime that posts an error and exits, as aws-lambda-go does on every
+// panic (lambda-api.md 9.8) and the Node client on an uncaught exception,
+// has not signalled that its invocation is over: "The invoke phase ends
+// after the runtime and all extensions signal that they are done by sending
+// a Next API request", and after a crash "Lambda re-initializes the
+// extension and runtime together with the next invocation"
+// (https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html).
+// So the next invocation never gets that runtime's exit, whether it was
+// waiting when the container ended or came after.
+func TestExitLeavesTheInvocationARuntimeNeverTookUnrun(t *testing.T) {
+	exit := runtimeapi.ExitError{Code: 2}
+	for name, invoke := range map[string]func(ctx context.Context, env *runtimeapi.Environment, inv runtimeapi.Invocation) <-chan result{
+		"queued when the container ends": func(ctx context.Context, env *runtimeapi.Environment, inv runtimeapi.Invocation) <-chan result {
+			done := invokeAsync(ctx, env, inv)
+			synctest.Wait()
+			env.Terminate(exit)
+			return done
+		},
+		"invoked after the container ended": func(ctx context.Context, env *runtimeapi.Environment, inv runtimeapi.Invocation) <-chan result {
+			env.Terminate(exit)
+			return invokeAsync(ctx, env, inv)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				env, sim := openBubbleEnv(t, 0)
+				panicked := invokeAsync(t.Context(), env, invocation(time.Minute, `"panic"`))
+				ev, err := sim.next(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				sim.fail(t.Context(), ev.requestID(), "", `{"errorMessage":"boom","errorType":"string"}`)
+				if r := await(t, panicked); r.err != nil || runtimeapi.FunctionErrorHeader(r.outcome) == "" {
+					t.Fatalf("Invoke of the panicking function = %#v, %v; want the posted error", r.outcome, r.err)
+				}
+
+				next := invocation(time.Minute, "{}")
+				next.Dispatched = func() { t.Error("Dispatched ran for an invocation no runtime took") }
+				if r := await(t, invoke(t.Context(), env, next)); r.outcome != nil || !isExited(r.err, exit) {
+					t.Fatalf("Invoke = %#v, %v; want *ExitedError and no outcome", r.outcome, r.err)
+				}
+			})
+		})
+	}
+}
+
+// A runtime that dies before it ever took an invocation reports its exit,
+// even once it asked for one: only a runtime that worked before is replaced,
+// so running the invocation elsewhere cannot repeat for ever.
+func TestExitBeforeAnyInvocationIsTheInvocationsOutcome(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		env, sim := openBubbleEnv(t, 0)
+		ctx, cancel := context.WithCancel(t.Context())
+		polled := make(chan error, 1)
+		go func() {
+			_, err := sim.next(ctx)
+			polled <- err
+		}()
+		synctest.Wait()
+		cancel()
+		if err := <-polled; !errors.Is(err, context.Canceled) {
+			t.Fatalf("GET /next of the dying runtime = %v, want it waiting until the runtime died", err)
+		}
+		exit := runtimeapi.ExitError{Code: 1}
+		env.Terminate(exit)
+		if o, err := env.Invoke(t.Context(), invocation(time.Minute, "{}")); err != nil || o != exit {
+			t.Fatalf("Invoke = %#v, %v; want %#v", o, err, exit)
+		}
+	})
+}
+
+func TestDispatchedRunsBeforeTheRuntimeHasTheEvent(t *testing.T) {
+	env, sim := openEnv(t)
+	var dispatched atomic.Int32
+	inv := invocation(time.Minute, "{}")
+	inv.Dispatched = func() { dispatched.Add(1) }
+	seen := make(chan int32, 1)
+	got := sim.serveOnce(t.Context(), func(event) string {
+		seen <- dispatched.Load()
+		return "{}"
+	})
+	if r := await(t, invokeAsync(t.Context(), env, inv)); r.err != nil {
+		t.Fatal(r.err)
+	}
+	receive(t, got)
+	if before, after := <-seen, dispatched.Load(); before != 1 || after != 1 {
+		t.Errorf("Dispatched had run %d times when the runtime got the event and %d times in all, want once", before, after)
 	}
 }
 

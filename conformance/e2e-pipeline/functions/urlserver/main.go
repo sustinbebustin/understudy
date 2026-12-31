@@ -1,7 +1,7 @@
 // Command urlserver is an http.Handler behind a RESPONSE_STREAM function
 // URL, through aws-lambda-go's lambdaurl: it answers every request in
 // Lambda's HTTP integration streaming format, a JSON prelude, eight NUL
-// bytes and the body (lambda-events.md 7.4). The body is the request's, so
+// bytes and the body (lambda-events.md 7.5). The body is the request's, so
 // a caller can check its bytes.
 //
 // The binary is built by the suite (GOOS=linux, CGO_ENABLED=0, the tag

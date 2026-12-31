@@ -121,7 +121,8 @@ func (s *Sources) resourceOf(pair kernel.Pair, account aws.AccountID) (authz.Res
 // (iam-enforcement-surfaces.md 9): a forward-access call with the endpoint of the service that
 // forwards it (kms:ViaService, iam-enforcement-surfaces.md 9.2) and the
 // source keys of the delivery it is made for (8.1), an execution role's, a
-// delivery with its source keys, else a direct call.
+// delivery with its source keys and the aws:SourceOwner it sends (7.2),
+// else a direct call.
 //
 // SQS is the one service that forwards a call for a delivery. AWS says the
 // source keys are not supported for EventBridge to an encrypted topic
@@ -142,13 +143,17 @@ func via(c *kernel.Call) authz.Via {
 	case kernel.AsExecutionRole:
 		return authz.ExecutionRole{}
 	case kernel.AsService:
-		return deliveryOf(m)
+		d := deliveryOf(m)
+		d.SourceOwner = authz.SourceOwner(m.Name, c.Op(), m.Source)
+		return d
 	case kernel.AsPlatform, nil:
 	}
 	return authz.Direct{}
 }
 
-// deliveryOf is the source keys m's delivery sends.
+// deliveryOf is the aws:SourceArn and aws:SourceAccount m's delivery sends,
+// which a call forwarded for the delivery carries too. The aws:SourceOwner
+// of the delivery itself is authz.SourceOwner.
 func deliveryOf(m kernel.AsService) authz.Delivery {
 	return authz.Delivery{Source: m.Source, SourceAccount: m.SourceAccount}
 }

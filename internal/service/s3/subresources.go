@@ -678,6 +678,11 @@ func atMidnight(t time.Time) bool {
 // recording masks the ID, so its form is unrecorded.
 const replicationRuleIDNote = "a rule sent without an ID is stored and returned without one, where a third-party recording shows AWS returning a generated ID"
 
+// replicationPassRoleNote is what the coverage of PutBucketReplication says
+// of the caller's iam:PassRole on the replication role (passRoleDenied).
+const replicationPassRoleNote = "under iam.enforce=enforce the caller needs iam:PassRole on the Role, asked with iam:PassedToService s3.amazonaws.com, " +
+	"and a caller without it is refused with AccessDenied, which is inferred (s3.passrole.denied)"
+
 func (s *Service) bindReplication(b s3api.Binder) {
 	get := func(in *s3api.GetBucketReplicationInput) access { return at(in.Bucket, in.ExpectedBucketOwner) }
 	b.GetBucketReplication(reader(s, get, func(_ *s3api.GetBucketReplicationInput, b *Bucket) (*s3api.GetBucketReplicationOutput, *awserr.Error) {
@@ -688,7 +693,7 @@ func (s *Service) bindReplication(b s3api.Binder) {
 	}), stored("the replication configuration is"), touches(s, get))
 	put := func(in *s3api.PutBucketReplicationInput) access { return at(in.Bucket, in.ExpectedBucketOwner) }
 	putCoverage := stored("the replication configuration is")
-	putCoverage.Note += "; " + replicationRuleIDNote
+	putCoverage.Note += "; " + replicationRuleIDNote + "; " + replicationPassRoleNote
 	b.PutBucketReplication(writer[s3api.PutBucketReplicationInput, s3api.PutBucketReplicationOutput](s, put, func(in *s3api.PutBucketReplicationInput, b *Bucket) *awserr.Error {
 		if b.versioning() != versionsEnabled {
 			return errReplicationNeedsVersioning()

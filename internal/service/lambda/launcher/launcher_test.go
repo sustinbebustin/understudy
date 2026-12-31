@@ -546,6 +546,46 @@ func TestExitsReportWhyAContainerStopped(t *testing.T) {
 	}
 }
 
+// Kill ends the processes only: the container stays to be read and removed,
+// its exit is understudy's own and not reported, and a container that no
+// longer runs is as good as killed.
+func TestKillEndsTheProcessesAndKeepsTheContainer(t *testing.T) {
+	d := newDaemon(t)
+	l := newLauncher(t, d, bridge())
+	exits := watchExits(t, l)
+	c, err := l.Start(t.Context(), spec(t), slot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := l.Kill(t.Context(), c.ID); err != nil {
+			t.Fatalf("Kill: %v", err)
+		}
+	}
+	info, err := d.Client(t).ContainerInspect(t.Context(), c.ID)
+	if err != nil || info.State.Running {
+		t.Errorf("after Kill the container is %+v, %v; want it stopped and kept", info.State, err)
+	}
+	if err := l.Remove(t.Context(), c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Kill(t.Context(), c.ID); err != nil {
+		t.Errorf("Kill of a removed container = %v, want no error", err)
+	}
+	// Exits arrive in event order, so once a later container's exit is
+	// reported, the killed one's has been seen and dropped.
+	second := slot()
+	second.ID = "fedcba9876543210fedcba9876543210"
+	later, err := l.Start(t.Context(), spec(t), second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Exit(later.ID, 5)
+	if e := nextExit(t, exits); e.ContainerID != later.ID {
+		t.Errorf("exit %+v reported; want none for the container Kill ended, then %s's", e, later.ID)
+	}
+}
+
 func TestExitsSkipRemovedContainersAndReplayEarlierExits(t *testing.T) {
 	d := newDaemon(t)
 	l := newLauncher(t, d, bridge())
