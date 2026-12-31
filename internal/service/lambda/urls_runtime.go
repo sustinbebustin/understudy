@@ -30,7 +30,7 @@ import (
 // streamingNote is what the coverage notes of function URLs say about how
 // a RESPONSE_STREAM URL is served (lambda-events.md 7.5).
 const streamingNote = "a RESPONSE_STREAM URL answers buffered: the stream is sent whole once the function ends, is held to a buffered response's 6,291,556 bytes where AWS streams up to 200 MB, " +
-	"and an error in the middle of it answers 502; a handler that does not stream behind a RESPONSE_STREAM URL, and a streaming one behind a BUFFERED URL, are read as a buffered response, what AWS does being unrecorded"
+	"and an error in the middle of it answers 502; a streaming handler behind a BUFFERED URL is read as a buffered response, and so is one that does not stream behind a RESPONSE_STREAM URL, unless its payload holds the 8 NUL bytes that end a stream's prelude, what AWS does being unrecorded"
 
 const urlNote = streamingNote + "; AWS_IAM requires a SigV4 signature, verified under sigv4 verify, and no identity or resource policy is evaluated for it under any iam.enforce mode"
 

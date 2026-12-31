@@ -101,8 +101,9 @@ func actionRuns(r alarmRef, a *Alarm, ch alarm.Change, transition string) []func
 // StateUpdate item is after the state write: a snapshot cut between the
 // two loses the item. A failed write is logged, not returned: the
 // delivery has ended either way. One refused because a reset or snapshot
-// load dropped the delivery's state (kernel.Call.Withdrawn) is no failure:
-// the alarm the item is about is gone too.
+// load dropped the delivery's state (kernel.Call.Withdrawn) is no failure
+// and is not logged: the item goes with that state. A reset that names the
+// outbox without CloudWatch leaves the alarm, whose history then lacks it.
 func (s *Service) ActionEnded(ctx context.Context, c *kernel.Call, req delivery.Request, at clock.Instant, o delivery.Outcome) {
 	r, ok := parseAlarmARN(req.Source.String())
 	topic, isTopic := req.Target.(delivery.SNSTopic)
