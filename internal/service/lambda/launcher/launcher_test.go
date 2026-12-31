@@ -361,6 +361,63 @@ func TestStartRemovesTheContainerWhenStartFails(t *testing.T) {
 	}
 }
 
+// A create the daemon has received may land after its client gave up, so a
+// Start whose context ends meanwhile waits for the answer, which names the
+// container to remove. Seen against a real daemon: a shutdown during a
+// burst of cold starts left the containers it met being created to the
+// instance's last sweep.
+func TestStartEndedDuringItsCreateLeavesNoContainer(t *testing.T) {
+	d := newDaemon(t)
+	l := newLauncher(t, d, bridge())
+	held, release := d.HoldNext("POST /containers/create")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := spec(t)
+	started := make(chan error, 1)
+	go func() {
+		_, err := l.Start(ctx, s, slot())
+		started <- err
+	}()
+	<-held
+	cancel()
+	// A Start that gives up on the create returns while it is held; one that
+	// waits for its answer returns only after the release.
+	var err error
+	returned := false
+	select {
+	case err = <-started:
+		returned = true
+	case <-time.After(200 * time.Millisecond):
+	}
+	release()
+	if !returned {
+		err = <-started
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("Start = %v, want context.Canceled", err)
+	}
+	created := d.Created()
+	if len(created) != 1 {
+		t.Fatalf("the daemon created %d containers, want the held create's one", len(created))
+	}
+	if c, live := d.Container(created[0].ID); live {
+		t.Errorf("container %s (%s) outlived the Start that met its create", c.Name, c.State.Status)
+	}
+}
+
+func TestStartWithAnEndedContextCreatesNothing(t *testing.T) {
+	d := newDaemon(t)
+	l := newLauncher(t, d, bridge())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := l.Start(ctx, spec(t), slot()); !errors.Is(err, context.Canceled) {
+		t.Errorf("Start = %v, want context.Canceled", err)
+	}
+	if created := d.Created(); len(created) != 0 {
+		t.Errorf("the daemon created %d containers, want none", len(created))
+	}
+}
+
 func TestStartCopiesTheCodeWhenTheDaemonCannotMountIt(t *testing.T) {
 	const denied = "Mounts denied: \nThe path /srv/understudy/code is not shared from the host and is not known to Docker.\nYou can configure shared paths from Docker -> Preferences... -> Resources -> File Sharing."
 	for _, route := range []string{"POST /containers/create", "POST /containers/{id}/start"} {
