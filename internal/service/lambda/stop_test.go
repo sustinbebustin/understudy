@@ -26,12 +26,12 @@ import (
 
 // What Lambda's queues do once understudy is stopping
 // (kernel.Kernel.BeginStop) is understudy's own contract, not AWS's
-// (ADR 0022): Lambda is about to refuse invocations, and a function that
+// (ADR 0023): Lambda is about to refuse invocations, and a function that
 // fails may have failed on a call understudy no longer serves.
 
 // Once understudy is stopping no step of a poller starts: a batch held for
 // its batching window is not invoked when the window closes, since Lambda
-// would refuse it. Its messages stay in flight, as received (ADR 0022).
+// would refuse it. Its messages stay in flight, as received (ADR 0023).
 func TestStoppingPollerStartsNoStep(t *testing.T) {
 	rec := &recorder{}
 	runESM(t, rec, func(h *execHarness) {

@@ -75,7 +75,7 @@ func TestDynamoDBStreamsCoverageNotes(t *testing.T) {
 	// inferred (sqs/R03/F-queue-attrs-90s.json).
 	esm += "; an SQS mapping whose function is deleted stays Enabled and keeps receiving from its queue (sqs/R03 F-queue-attrs-90s, lambda/R03 F-get-mapping-90s); " +
 		"that each received batch then fails its invocation, returns to the queue after its visibility timeout and is redriven to the dead-letter queue after maxReceiveCount is inferred, as AWS's handling of the batch is unrecorded"
-	// The stop clause: understudy's own contract (ADR 0022).
+	// The stop clause: understudy's own contract (ADR 0023).
 	esm += "; a mapping receives nothing more once understudy is stopping, and after a restart with --persist it goes on: an SQS message received before the stop has spent that receive, " +
 		"and a stream batch that fails during the stop is not discarded but read again from the checkpoint"
 	want["lambda.CreateEventSourceMapping"] = esm

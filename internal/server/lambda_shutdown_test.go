@@ -14,7 +14,7 @@ import (
 )
 
 // Stopping the emulator is not an AWS event, so these tests assert
-// understudy's own contract (ADR 0022): work that invokes a Lambda function
+// understudy's own contract (ADR 0023): work that invokes a Lambda function
 // loses to a stop no more than the invocation the stop cut short. What a
 // receive costs is AWS's rule: a message received maxReceiveCount times
 // goes to the dead-letter queue at the next receive (sqs.md 9.2).

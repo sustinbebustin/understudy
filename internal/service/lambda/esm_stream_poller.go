@@ -872,7 +872,7 @@ func streamVerdict(out *lambdaapi.InvokeOutput, report bool, seqs []string) esm.
 // The record names request, the last invocation's id. Once understudy is
 // stopping no batch is discarded, since the function may have failed on a
 // call understudy no longer serves: the checkpoint stays before b, which
-// the next start reads and invokes again (ADR 0022).
+// the next start reads and invokes again (ADR 0023).
 func (p *pollers) failStream(ctx context.Context, c *kernel.Call, pl *poller, t target, kind esm.EventSourceKind, s *shardHeld, b esm.Batch[esm.StreamRecord], attempts int, request ids.LambdaRequestID, response esm.RetryAttemptsExhausted) {
 	limit, limited := streamSettingsOf(kind).Retries.(esm.Attempts)
 	switch {

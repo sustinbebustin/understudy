@@ -469,7 +469,7 @@ func (s *Server) logStopping(ctx context.Context) {
 // calls to understudy fail, and then its environment goes. Step Functions'
 // tasks, Lambda's asynchronous queue and its event source mappings read the
 // mark; a batch an SQS mapping has already received still spends that
-// receive (ADR 0022). The background work stops before the containers are
+// receive (ADR 0023). The background work stops before the containers are
 // removed, so a DynamoDB Local start it began is stopped with the container
 // rather than launching after it.
 func (s *Server) shutdown(ctx context.Context, sess *session) error {

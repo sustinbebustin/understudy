@@ -436,7 +436,7 @@ func coverageIs(k *kerneltest.K, name string, cov registry.BindCoverage) {
 // Invoke's note drops the clause that asynchronous invocations deliver to
 // no destination or dead-letter queue and keeps the others
 // (lambda-destinations-layers.md 11.1). Its last clause is what a stop does
-// to an asynchronous invocation, understudy's own contract (ADR 0022).
+// to an asynchronous invocation, understudy's own contract (ADR 0023).
 func TestInvokeCoverageNoLongerDisclaimsDestinations(t *testing.T) {
 	runExec(t, pooltest.Echo, func(h *execHarness) {
 		coverageIs(h.K, "Invoke", registry.Partial{Note: "an alias with weighted routing always runs its primary version; " +

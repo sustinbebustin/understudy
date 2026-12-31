@@ -96,7 +96,7 @@ import (
 //     the stop cuts its invocation short, or it still waits for its
 //     batching window, its messages return to the queue with their
 //     visibility timeout or go to the dead-letter queue, as SQS has no
-//     operation that takes a receive back (ADR 0022).
+//     operation that takes a receive back (ADR 0023).
 //   - After a reset or load, RearmPollers reconciles the pollers. A poller
 //     whose mapping's cell was replaced gives back what it held without
 //     invoking it, since those messages belong to the state before; a
