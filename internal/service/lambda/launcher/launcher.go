@@ -57,6 +57,9 @@ type Launcher struct {
 	// peerNet is the network whose address of a container Start reports
 	// as Container.Addr; "" where the topology hides it (peerNetwork).
 	peerNet string
+	// createContext is the package's createContext; a test replaces it to
+	// end a create the daemon has not answered.
+	createContext func(context.Context) (context.Context, context.CancelFunc)
 
 	pulls flights[imageKey, Image]
 
@@ -108,16 +111,17 @@ func New(client *docker.Client, opts Options) (*Launcher, error) {
 		log = slog.New(slog.DiscardHandler)
 	}
 	return &Launcher{
-		client:       client,
-		ownership:    opts.Ownership,
-		test:         opts.Test,
-		extraLabels:  maps.Clone(opts.ExtraLabels),
-		addrs:        addrs,
-		delivery:     deliveryFor(opts.Topology),
-		peerNet:      peerNetwork(opts.Topology),
-		endpointPort: opts.EndpointPort,
-		log:          log,
-		live:         map[string]tracked{},
+		client:        client,
+		ownership:     opts.Ownership,
+		test:          opts.Test,
+		extraLabels:   maps.Clone(opts.ExtraLabels),
+		addrs:         addrs,
+		delivery:      deliveryFor(opts.Topology),
+		peerNet:       peerNetwork(opts.Topology),
+		createContext: createContext,
+		endpointPort:  opts.EndpointPort,
+		log:           log,
+		live:          map[string]tracked{},
 	}, nil
 }
 
@@ -220,10 +224,7 @@ func (l *Launcher) launch(ctx context.Context, name string, spec Spec, slot Slot
 	if err := ctx.Err(); err != nil {
 		return Container{}, fmt.Errorf("launch %s: %w", name, err)
 	}
-	// The create is not cancelled with ctx: one the daemon has received may
-	// land after its client gives up, even after a shutdown's last sweep.
-	// Its answer names what to remove, which prepare then fails to start.
-	createCtx, cancelCreate := context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
+	createCtx, cancelCreate := l.createContext(ctx)
 	created, err := l.client.ContainerCreate(createCtx, name, cfg, host, docker.NetworkingConfig{})
 	unanswered := createCtx.Err() != nil
 	cancelCreate()
@@ -250,6 +251,14 @@ const (
 	// discardTimeout bounds the removal of a failed start's container.
 	discardTimeout = 30 * time.Second
 )
+
+// createContext is the context of the create of a start under ctx. It does
+// not end with ctx: a create the daemon has received may land after its
+// client gives up, even after a shutdown's last sweep. Its answer names what
+// to remove, which prepare then fails to start.
+func createContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
+}
 
 // discard removes a failed start's container, by ID or name, also when ctx
 // has ended.

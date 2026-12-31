@@ -405,6 +405,44 @@ func TestStartEndedDuringItsCreateLeavesNoContainer(t *testing.T) {
 	}
 }
 
+// A create that goes unanswered until its context ends names no container,
+// but the daemon may make it all the same, so Start removes it by name.
+func TestStartRemovesByNameWhatAnUnansweredCreateMade(t *testing.T) {
+	d := newDaemon(t)
+	l := newLauncher(t, d, bridge())
+	creating, giveUp := context.WithCancel(t.Context())
+	defer giveUp()
+	launcher.SetCreateContext(l, func(context.Context) (context.Context, context.CancelFunc) { return creating, giveUp })
+	createHeld, finishCreate := d.HoldNext("POST /containers/create")
+	removeHeld, finishRemove := d.HoldNext("DELETE /containers/{id}")
+	s := spec(t)
+	started := make(chan error, 1)
+	go func() {
+		_, err := l.Start(t.Context(), s, slot())
+		started <- err
+	}()
+	<-createHeld
+	giveUp()
+	select {
+	case <-removeHeld:
+	case err := <-started:
+		finishCreate()
+		t.Fatalf("Start = %v without a removal of what its create may have made", err)
+	}
+	finishCreate()
+	finishRemove()
+	if err := <-started; !errors.Is(err, context.Canceled) {
+		t.Errorf("Start = %v, want the unanswered create's error", err)
+	}
+	created := d.Created()
+	if len(created) != 1 {
+		t.Fatalf("the daemon created %d containers, want the held create's one", len(created))
+	}
+	if c, live := d.Container(created[0].ID); live {
+		t.Errorf("container %s (%s) outlived the Start whose create went unanswered", c.Name, c.State.Status)
+	}
+}
+
 func TestStartWithAnEndedContextCreatesNothing(t *testing.T) {
 	d := newDaemon(t)
 	l := newLauncher(t, d, bridge())
