@@ -367,7 +367,7 @@ Each client made one HTTPS request to a loopback listener for each certificate s
 
 | Shape | Refused by, at `127.0.0.1`, `::1` and `localhost` |
 |---|---|
-| One self-signed certificate with cA true, presented and trusted (understudy 0.2.1) | rustls: `CaUsedAsEndEntity` |
+| One self-signed certificate with cA true, presented and trusted (understudy 0.3.0 and earlier) | rustls: `CaUsedAsEndEntity` |
 | One self-signed certificate with cA false, no NC, presented and trusted | bun: `UNABLE_TO_VERIFY_LEAF_SIGNATURE` |
 | The same with an NC to `localhost` and loopback addresses | bun: the same |
 | CA with that NC trusted, a cA false certificate presented | bun: `UNSUPPORTED_CONSTRAINT_TYPE` |

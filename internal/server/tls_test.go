@@ -228,8 +228,8 @@ func TestListenerCertificateReplacesAStoredOneThatDoesNotFit(t *testing.T) {
 	}
 }
 
-// storeEarlierBuilds stores in d what understudy 0.2.1 stored: one
-// self-signed certificate, both the authority a client trusts and the
+// storeEarlierBuilds stores in d what understudy 0.3.0 and earlier stored:
+// one self-signed certificate, both the authority a client trusts and the
 // listener's own.
 func storeEarlierBuilds(t *testing.T, d *dataDir) {
 	t.Helper()
