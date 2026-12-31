@@ -169,12 +169,12 @@ The journal is a ring of the newest 100,000 events or 128 MiB, whichever fills f
 
 Inputs are redacted from the AWS models' `sensitive` traits before they are recorded: a secret value appears as `"SecretString":"[redacted]"`, and signatures and session tokens are never stored.
 
-A Step Functions execution's status change event holds its input, output, error and cause, so the journal redacts the whole detail in the `eventbridge.PutServiceEventInternal` record that puts it on the bus. The record still names the execution, and the `state-change` event of the execution's end shows its status. Rules and targets receive the event in full:
+A Step Functions execution's status change event holds its input, output, error and cause, so the journal redacts the whole detail in the `eventbridge.PutServiceEventInternal` record that puts it on the bus. The `state-change` event of the execution's end shows its status, and the record's input still names the execution:
 
 ```json
 {"Source":"aws.states","DetailType":"Step Functions Execution Status Change","Detail":null,"SensitiveDetail":"[redacted]","Resources":["arn:aws:states:us-east-1:000000000000:execution:m:189a0165-0cf0-417a-b460-88adf2ede0b4"]}
 ```
 
-The events of other services, such as an S3 object's, are journaled with their `Detail`.
+Only the journal's copy is redacted: rules and targets receive the event in full. The events of other services, such as an S3 object's, are journaled with their `Detail`.
 
 Redaction is per member and does not follow a value. When a rule sends that event to a queue, or a function passes its input to `sqs:SendMessage` or `sns:Publish`, the journal records the data in that call's `MessageBody` or `Message`, which AWS's models do not mark `sensitive`.
