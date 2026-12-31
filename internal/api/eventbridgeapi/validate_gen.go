@@ -2535,9 +2535,6 @@ func (v *PutServiceEventInternalInput) validate(path awserr.Path, out *[]awserr.
 	if v.missing&(1<<1) != 0 {
 		*out = append(*out, awserr.Violation{Path: at(path, "detailType"), Value: awserr.RenderedNull{}, Constraint: awserr.Required{}})
 	}
-	if v.missing&(1<<2) != 0 {
-		*out = append(*out, awserr.Violation{Path: at(path, "detail"), Value: awserr.RenderedNull{}, Constraint: awserr.Required{}})
-	}
 	if v.Resources != nil {
 		for i2, e2 := range v.Resources {
 			p2 := at(at(path, "resources"), strconv.Itoa(i2+1), "member")
@@ -4602,6 +4599,7 @@ var policyPutServiceEventInternal = validationPolicy{
 		{segments: []string{"source"}, param: "Source"},
 		{segments: []string{"detailType"}, param: "DetailType"},
 		{segments: []string{"detail"}, param: "Detail"},
+		{segments: []string{"sensitiveDetail"}, param: "SensitiveDetail"},
 		{segments: []string{"resources"}, param: "Resources"},
 		{segments: []string{"resources", "*", "member"}, param: "Resources"},
 	},

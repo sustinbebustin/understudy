@@ -1,12 +1,19 @@
 package server_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/sustinbebustin/understudy/admin"
+	"github.com/sustinbebustin/understudy/internal/api/eventbridgeapi"
+	"github.com/sustinbebustin/understudy/internal/journal"
 	"github.com/sustinbebustin/understudy/internal/server"
 )
 
@@ -81,5 +88,86 @@ func TestSFNStatusChangeNullsMatchAPattern(t *testing.T) {
 	}
 	if detail, ok := got[0]["detail"].(map[string]any); !ok || detail["status"] != "SUCCEEDED" {
 		t.Errorf("event = %v, want detail.status SUCCEEDED", got[0])
+	}
+}
+
+// The journal redacts what StartExecution and StopExecution send as input,
+// error and cause, so it does not hold them in the record of the status
+// change event either (ADR 0007), in memory or in its file. The record still
+// says which execution changed. A service event without sensitive data, here
+// Parameter Store's, keeps its detail in the journal.
+func TestJournalKeepsExecutionDataOutOfStatusChangeEvents(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "journal.ndjson")
+	r := launch(t, server.Config{Journal: server.Journal{File: file}})
+	c, err := admin.New(r.endpoint, admin.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const execution = "arn:aws:states:us-east-1:000000000000:execution:"
+	call := func(action, body string) {
+		t.Helper()
+		if w := sfnCall(t, dummy, r.endpoint, action, body); w.status != http.StatusOK {
+			t.Fatalf("%s = %d %s", action, w.status, w.body)
+		}
+	}
+	for name, state := range map[string]string{"quick": `{"Type":"Pass","End":true}`, "wait": `{"Type":"Wait","Seconds":3600,"End":true}`} {
+		if w := createMachine(t, dummy, r.endpoint, name, `{"StartAt":"S","States":{"S":`+state+`}}`, ""); w.status != http.StatusOK {
+			t.Fatalf("CreateStateMachine %s = %d %s", name, w.status, w.body)
+		}
+		call("StartExecution", `{"stateMachineArn":"arn:aws:states:us-east-1:000000000000:stateMachine:`+name+`","name":"x","input":"{\"token\":\"CANARY-input\"}"}`)
+	}
+	call("StopExecution", `{"executionArn":"`+execution+`wait:x","error":"CANARY-error","cause":"CANARY-cause"}`)
+	mustSSM(t, r.endpoint, "PutParameter", `{"Name":"/plain","Type":"String","Value":"v"}`)
+	if _, err := c.Settle(t.Context(), waitTimeout); err != nil {
+		t.Fatal(err)
+	}
+	events := r.srv.Journal().Query(journal.Filter{}).Events
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	puts := map[string]int{}
+	for i := range events {
+		var line bytes.Buffer
+		if err := journal.EncodeNDJSON(&line, events[i]); err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(line.Bytes(), []byte("CANARY")) {
+			t.Errorf("the journal holds the execution's data: %s", line.Bytes())
+		}
+		put, ok := events[i].Detail.(journal.APICall)
+		if !ok || put.Op != eventbridgeapi.OpPutServiceEventInternal.Descriptor().ID {
+			continue
+		}
+		var in struct {
+			Source, DetailType, Detail string
+			Resources                  []string
+		}
+		if err := json.Unmarshal(put.Input.JSON(), &in); err != nil {
+			t.Fatal(err)
+		}
+		puts[in.Source+" "+in.DetailType+" "+strings.Join(in.Resources, ",")]++
+		if in.Source == "aws.ssm" && !strings.Contains(in.Detail, `"operation":"Create"`) {
+			t.Errorf("the Parameter Store event is journaled as %s, want its Detail in clear", put.Input.JSON())
+		}
+	}
+	const statusChange = "aws.states Step Functions Execution Status Change " + execution
+	want := map[string]int{
+		statusChange + "quick:x": 2, statusChange + "wait:x": 2,
+		"aws.ssm Parameter Store Change arn:aws:ssm:us-east-1:000000000000:parameter/plain": 1,
+	}
+	if diff := cmp.Diff(want, puts); diff != "" {
+		t.Errorf("journaled service events (-want +got):\n%s", diff)
+	}
+
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := bytes.Count(data, []byte("\n")); lines < len(events) {
+		t.Errorf("the journal file holds %d events, want the %d in memory", lines, len(events))
+	}
+	if n := bytes.Count(data, []byte("CANARY")); n != 0 {
+		t.Errorf("the journal file holds the executions' data %d times", n)
 	}
 }

@@ -1497,15 +1497,17 @@ var schemaPutRuleOutput = smithy.Schema{ID: "com.amazonaws.eventbridge#PutRuleRe
 
 var memberPutRuleOutput_RuleArn = smithy.Member{Name: "RuleArn", Index: 0, Target: &schemaRuleArn}
 
-var schemaPutServiceEventInternalInput = smithy.Schema{ID: "com.amazonaws.eventbridge#PutServiceEventInternalRequest", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberPutServiceEventInternalInput_Source, &memberPutServiceEventInternalInput_DetailType, &memberPutServiceEventInternalInput_Detail, &memberPutServiceEventInternalInput_Resources}}
+var schemaPutServiceEventInternalInput = smithy.Schema{ID: "com.amazonaws.eventbridge#PutServiceEventInternalRequest", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberPutServiceEventInternalInput_Source, &memberPutServiceEventInternalInput_DetailType, &memberPutServiceEventInternalInput_Detail, &memberPutServiceEventInternalInput_SensitiveDetail, &memberPutServiceEventInternalInput_Resources}}
 
 var memberPutServiceEventInternalInput_Source = smithy.Member{Name: "Source", Index: 0, Target: &schemaString, Required: true}
 
 var memberPutServiceEventInternalInput_DetailType = smithy.Member{Name: "DetailType", Index: 1, Target: &schemaString, Required: true}
 
-var memberPutServiceEventInternalInput_Detail = smithy.Member{Name: "Detail", Index: 2, Target: &schemaString, Required: true}
+var memberPutServiceEventInternalInput_Detail = smithy.Member{Name: "Detail", Index: 2, Target: &schemaString}
 
-var memberPutServiceEventInternalInput_Resources = smithy.Member{Name: "Resources", Index: 3, Target: &schemaEventResourceList}
+var memberPutServiceEventInternalInput_SensitiveDetail = smithy.Member{Name: "SensitiveDetail", Index: 3, Target: &schemaString, Sensitive: true}
+
+var memberPutServiceEventInternalInput_Resources = smithy.Member{Name: "Resources", Index: 4, Target: &schemaEventResourceList}
 
 var schemaPutTargetsInput = smithy.Schema{ID: "com.amazonaws.eventbridge#PutTargetsRequest", Type: smithy.TypeStructure, Members: []*smithy.Member{&memberPutTargetsInput_Rule, &memberPutTargetsInput_EventBusName, &memberPutTargetsInput_Targets}}
 
