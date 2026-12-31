@@ -30,7 +30,7 @@ understudy derives the account from the access key and supports multi-account an
 
 - The region source is a sum type: `CredentialScope{Region}` from SigV4, `HostRegion{Region}` from a `<svc>.<region>.<base>` host, `None` for SigV2, presigned-SigV2, unsigned and anonymous requests. Under `None` S3 serves the bucket's home region and sets `x-amz-bucket-region`; non-S3 calls use `us-east-1`. The cross-region rules of ADR 0013 apply only when a region is asserted.
 - IAM and STS cells are keyed by `aws.AccountID`, not by a scope with a zeroed region.
-- Internal calls run under an explicit `PrincipalMode` (ADR 0004), so the access recorder attributes forward-access KMS calls to the caller and Lambda log writes to the execution role. (Refined by ADR 0021: a forward-access KMS call made for a delivery is recorded as the delivery's.)
+- Internal calls run under an explicit `PrincipalMode` (ADR 0004), so the access recorder attributes forward-access KMS calls to the caller and Lambda log writes to the execution role. (Refined by ADR 0022: a forward-access KMS call made for a delivery is recorded as the delivery's.)
 
 ## Amendment 2026-10-13: signature verification under `sigv4: verify`
 

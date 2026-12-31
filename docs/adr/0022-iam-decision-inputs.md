@@ -1,4 +1,4 @@
-# ADR 0021: What an IAM decision is asked with: a delivery's source keys, passed roles and a key that does not exist yet
+# ADR 0022: What an IAM decision is asked with: a delivery's source keys, passed roles and a key that does not exist yet
 
 Status: accepted, 2026-12-29.
 
