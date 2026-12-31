@@ -5,10 +5,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/service/lambda"
+	"github.com/sustinbebustin/understudy/internal/service/lambda/launcher"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/pool/pooltest"
 )
 
@@ -127,5 +129,34 @@ func TestAChangeOfMintedNamesStartsAFreshEnvironment(t *testing.T) {
 		expect("after DeleteFunctionUrlConfig", 4, api)
 		apis.set(h.Scope)
 		expect("after the API was deleted", 5)
+	}, mintedBy(apis))
+}
+
+// An invocation moved off an environment whose runtime exited before it
+// took the event runs in one that knows the names minted while it waited:
+// it leases again with the names of that moment, not with those it first
+// asked for (lambda-api.md 9.6; ADR 0011, amendment 2026-12-29).
+func TestAnInvocationMovedOffAnExitedRuntimeKnowsTheNamesMintedMeanwhile(t *testing.T) {
+	apis := &fakeNames{}
+	s := newScript()
+	runExec(t, s.handle, func(h *execHarness) {
+		h.createFunction("fn")
+		h.invoke(invokeInput("fn", `{"action":"fail"}`))
+		h.runtime.Endpoints()[0].StopPolling()
+
+		done := h.invokeInBackground(invokeInput("fn", `{"n":1}`))
+		synctest.Wait()
+		api := "aaa111.execute-api.us-east-1.localhost"
+		apis.set(h.Scope, api)
+		h.launcher.Crash(h.launcher.Started()[0].Container.ID, launcher.Exited{Code: 1})
+		h.wait(done)
+
+		specs := h.started()
+		if len(specs) != 2 || !slices.Equal(specs[1].HostNames, []string{api}) {
+			t.Fatalf("environments started = %+v, want a second one with the host name %s", specs, api)
+		}
+		if _, started := h.hostNames("fn"); started != 2 {
+			t.Errorf("environments started after another invocation = %d, want the second one kept warm", started)
+		}
 	}, mintedBy(apis))
 }
