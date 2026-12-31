@@ -33,7 +33,7 @@ understudy proxies DynamoDB to an understudy-managed DynamoDB Local container, p
 
 ## Amendment 2026-10-08: verbatim table names, translated messages, shim timestamps and persistence
 
-- Table names are forwarded verbatim; the escaped-name mapping is withdrawn. The shim rejects a `CreateTable` whose name collides case-insensitively with an existing table in the same scope with `ResourceInUseException`, listed in coverage as `aws-differs: dynamodb-local`. Passthrough stays byte-exact for every operation, PartiQL included.
+- Table names are forwarded verbatim; the escaped-name mapping is withdrawn. The shim rejects a `CreateTable` whose name collides case-insensitively with an existing table in the same scope with `ResourceInUseException`, listed in coverage as `aws-differs: dynamodb-local`. Passthrough stays byte-exact for every operation, PartiQL included. (With one exception since the amendment of 2026-12-31: an `UpdateTable` that takes an on-demand table back to `PROVISIONED`.)
 - Local's message texts that clients match are translated through a small table before `x-amz-crc32` is recomputed, starting with `ResourceNotFoundException` ("Cannot do operations on a non-existent table" becomes AWS's "Requested resource not found: Table: <name> not found"), which Terraform keys on for `DeleteTable`.
 - Local's wall-clock timestamps (`CreationDateTime`, `LastUpdateToPayPerRequestDateTime`, stream `ApproximateCreationDateTime`) are replaced from instants the shim stores on the emulator clock. Stream labels are Local's and change across a snapshot load; listed as a deviation. (Superseded by the amendment of 2026-10-26: understudy mints the labels and they survive a load.)
 - Persistence: under `--persist` Local runs with `-dbPath` and owns item data; explicit `snapshot save` scans items; `snapshot load` and `reset` delete and recreate tables in the running container (ADR 0009). Export, import and reset run outside the pipeline against Local, never match fault rules and write no journal events of their own. The admin action that triggered them is journaled once by the admin handler (`AdminAction`; ADR 0007, amendment 2026-10-13), which replaced the per-service summary event first planned here.
@@ -44,7 +44,7 @@ understudy proxies DynamoDB to an understudy-managed DynamoDB Local container, p
 ## Amendment 2026-10-11: Local at its bridge address until ports can be published; buffered raw bodies
 
 - Until `internal/docker` carries port bindings (`Config.ExposedPorts`, `HostConfig.PortBindings`, `NetworkSettings.Ports`), the Manager reaches DynamoDB Local at its default-bridge address instead of a port published on `127.0.0.1:0`. That address is routable from a Linux host only, so DynamoDB is unsupported under Docker Desktop until then; `ddblocal.NotReadyError` says so. The second amendment of 2026-10-14 closes this.
-- The edge buffers a client's body for every operation bound with `kernel.BindRaw` and passes it as the `FromClient` wire, so the passthrough is byte-exact through the front door, as the amendment of 2026-10-08 requires.
+- The edge buffers a client's body for every operation bound with `kernel.BindRaw` and passes it as the `FromClient` wire, so the passthrough is byte-exact through the front door, as the amendment of 2026-10-08 requires. (The amendment of 2026-12-31 names the one request changed after that.)
 
 ## Amendment 2026-10-14: the licence gate is removed
 
@@ -132,3 +132,33 @@ Consequences:
 - A loss across a restart is silent. A pending failed drain is not saved state, so a server stopped before it copied a record, whose `--persist` state is opened more than a day later, logs nothing. Saving the mark would change the snapshot section and is not built.
 - A drain that finds nothing new on a table quiet for a day makes five calls to Local instead of two, and seven with a failed drain pending, until the table gets a new record. A PartiQL call drains every streamed table of the scope, so it pays this for each quiet one.
 - No test waits a real day. The package tests use a fake Local that answers as the image was observed to or as its jar reads, and the Docker test moves the stream times back in the database Local wrote under `-dbPath`, with the image's own `sqlite3`. That edits Local's data in a container of the unchanged image; the image's files, which the first amendment of 2026-10-14 says never to touch, stay as pulled. What only true elapsed time does inside Local is not exercised.
+
+## Amendment 2026-12-31: one client request is not forwarded byte for byte
+
+Local keeps a global secondary index's capacity while its table is on-demand. It describes that old capacity, where AWS describes 0 on both units, and it refuses an `UpdateTable` back to `PROVISIONED` that gives any index the capacity it stores: 400 "The requested throughput value equals the current value", with nothing changed (`dynamodb-local.md` 6.2). Terraform therefore planned the indexes again after every switch to on-demand. Describing 0 ends that plan but breaks the way back: the provider sends an update for every index whose described capacity differs from the configuration, so it then names them all, and Local refuses each one that returns to its old capacity.
+
+This narrows the 2026-10-08 amendment's "Passthrough stays byte-exact for every operation".
+
+- Every index of an on-demand table is described with a `ProvisionedThroughput` of 0 on both units, in all four operations that answer a table description. Local's own `BillingModeSummary` says which tables those are, so a table the shim does not record is described alike (`patchIndexes`, `internal/service/dynamodb/describe.go`; switch `dynamodb.on-demand-index.provisioned-throughput`, inferred).
+- One request is changed: an `UpdateTable` with `BillingMode` `PROVISIONED` on a table the shim records as on-demand. understudy reads the capacities Local stores with a `DescribeTable` and leaves out each index `Update` that repeats one. The index then comes back at the stored capacity, which is the one asked for. What is left is the typed input encoded through the awsJson codec, as an internal caller's is (`forwardUpdate`, `internal/service/dynamodb/shims.go`).
+- The exception is as narrow as Local's refusal. With nothing to leave out, the client's bytes are sent. An index the request names twice stays in, so Local still refuses the request, and a repeat on a table that is already `PROVISIONED` goes to Local and is refused.
+- The shim records the client's request, not the forwarded one.
+
+"Byte-exact" is said of a body Local can read. One in a `Content-Encoding` it does not read is encoded anew from the typed input too, and an empty body is sent as `{}` (`requestBody`, `internal/service/dynamodb/forward.go`). Neither is new here.
+
+Alternatives considered:
+
+- Describe 0 and leave the way back alone. Terraform's round trip at an unchanged capacity would always fail, where it failed only when some index kept its capacity.
+- Rewrite the raw body through a `jsontext` tree instead of the typed input. It keeps the member order and any member the model lacks, but adds a second request rewriter for one case.
+- Send Local the update with another capacity first, then the one asked for. That is two control-plane calls, and a table left at a capacity nobody asked for if the second fails.
+- Clear the stored capacity when the table goes on-demand. Local has no call for it: an index capacity on an on-demand table answers 500.
+- Read the stored capacity from the shim's record instead of Local. The shim holds only what it saw, so an index whose capacity it never saw would still be refused.
+- Leave out every index update that comes with the switch and send them in a second `UpdateTable`. Local refuses a repeat there too, and the two calls are not atomic.
+
+Consequences:
+
+- Terraform and SDK clients can switch a table with indexes to on-demand and back, at the same capacity or another.
+- A switch back that names an index costs one more `DescribeTable` to Local.
+- A changed request loses any member the pinned model lacks, silently, so a client newer than the model can lose one on this request.
+- No recording shows that a switched table's answers read 0 at once, or that AWS takes the old capacity back. DDB-GSI-01 would settle both.
+- Local's other answers here stay and are a coverage note: an index left out of the switch keeps its old capacity, one that never had a capacity makes the switch answer 500, and so does an index capacity on a table that stays on-demand.
