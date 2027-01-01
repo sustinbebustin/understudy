@@ -1115,14 +1115,7 @@ func TestESMSnapshotDoesNotKeepPins(t *testing.T) {
 // faultESM fails or delays the next call the pollers make to op.
 func (h *execHarness) faultESM(op ref.OperationID, action fault.Action) {
 	h.Helper()
-	if _, err := h.Faults.Add(fault.Rule{
-		Match:   fault.Match{Operations: []ref.OperationID{op}, Origin: fault.InternalOnly},
-		Phase:   fault.Request,
-		Action:  action,
-		Trigger: fault.NextN{N: 1},
-	}); err != nil {
-		h.Fatal(err)
-	}
+	h.faultInternal(op, action, fault.NextN{N: 1})
 }
 
 // firstInvocation is the journal's first Invocation event.

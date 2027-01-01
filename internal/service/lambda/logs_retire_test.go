@@ -13,6 +13,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/api/iamapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
+	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/fault"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
@@ -143,14 +144,7 @@ func (h *logsHarness) reset() {
 // hold holds every call of op Lambda makes itself for d.
 func (h *logsHarness) hold(op ref.OperationID, d time.Duration) {
 	h.Helper()
-	if _, err := h.Faults.Add(fault.Rule{
-		Match:   fault.Match{Operations: []ref.OperationID{op}, Origin: fault.InternalOnly},
-		Phase:   fault.Request,
-		Action:  fault.Latency{Wall: d},
-		Trigger: fault.Always{},
-	}); err != nil {
-		h.Fatal(err)
-	}
+	h.faultInternal(op, fault.Latency{Wall: d}, fault.Always{})
 }
 
 // resetDuring resets while an invocation of fn that has printed a line
@@ -244,6 +238,35 @@ func TestADrainWritesTheLogsOfItsInvocations(t *testing.T) {
 			h.Errorf("messages once the drain returned = %q, want the invocation's log from INIT_START to REPORT", got)
 		}
 		h.wait(running)
+	})
+}
+
+// A drain of one account ends the log delivery of that account alone: an
+// environment of another stays warm, and its next invocation is logged.
+func TestADrainOfAnotherAccountKeepsLogDelivery(t *testing.T) {
+	runWithLogs(t, newScript().handle, func(h *logsHarness) {
+		h.createFunction("fn")
+		h.invoke(invokeInput("fn", `{}`))
+		h.settle()
+		other, err := aws.ParseAccountID("111111111111")
+		if err != nil {
+			h.Fatal(err)
+		}
+		if err := h.x.Drain(h.Context(), kernel.ResetScope{Accounts: []aws.AccountID{other}}); err != nil {
+			h.Fatal(err)
+		}
+		h.x.RearmPollers()
+		h.invoke(invokeInput("fn", `{}`))
+		h.settle()
+		reports := 0
+		for _, m := range h.messages("/aws/lambda/fn") {
+			if strings.HasPrefix(m, "REPORT ") {
+				reports++
+			}
+		}
+		if n := len(h.started()); reports != 2 || n != 1 {
+			h.Errorf("%d REPORT lines from %d environments, want 2 from 1", reports, n)
+		}
 	})
 }
 
