@@ -18,7 +18,7 @@ func TestKMSAccessDenialIsAccessDeniedException(t *testing.T) {
 	const text = "User: arn:aws:sts::123456789012:assumed-role/us1103-ssm-k7/ssm is not authorized to perform: kms:Decrypt on resource: " +
 		"arn:aws:kms:us-east-2:123456789012:key/15db6cb0-3df0-4f41-957d-55fad776664b because no identity-based policy allows the kms:Decrypt action"
 	const want = text + " (Service: AWSKMS; Status Code: 400; Error Code: AccessDeniedException; Request ID: " + kmsRequestID + "; Proxy: null)"
-	got := kmsFailure("Decrypt", forRead, kmsapi.ErrAccessDeniedException(text), kmsRequestID)
+	got := kmsFailure(opening, kmsapi.ErrAccessDeniedException(text), kmsRequestID)
 	if got.ID != ssmapi.IdentityAccessDeniedException() || got.Message != want {
 		t.Errorf("kmsFailure(AccessDeniedException) = %s %q, want %s %q", got.ID.Shape, got.Message, ssmapi.IdentityAccessDeniedException().Shape, want)
 	}
@@ -29,7 +29,7 @@ func TestKMSAccessDenialIsAccessDeniedException(t *testing.T) {
 func TestKMSClientErrorIsInvalidKeyIDWithSuffix(t *testing.T) {
 	const text = "arn:aws:kms:us-east-2:123456789012:key/15db6cb0-3df0-4f41-957d-55fad776664b is disabled."
 	const want = text + " (Service: AWSKMS; Status Code: 400; Error Code: DisabledException; Request ID: " + kmsRequestID + "; Proxy: null)"
-	got := kmsFailure("Encrypt", forWrite, kmsapi.ErrDisabledException(text), kmsRequestID)
+	got := kmsFailure(sealing, kmsapi.ErrDisabledException(text), kmsRequestID)
 	if got.ID != ssmapi.IdentityInvalidKeyId() || got.Message != want {
 		t.Errorf("kmsFailure(DisabledException) = %s %q, want InvalidKeyId %q", got.ID.Shape, got.Message, want)
 	}
@@ -42,15 +42,15 @@ func TestKMSClientErrorIsInvalidKeyIDWithSuffix(t *testing.T) {
 func TestKMSServerErrorSaysWhatWasLeftUnchanged(t *testing.T) {
 	cases := []struct {
 		op      string
-		purpose kmsPurpose
+		call    kmsCall
 		want    string
 		notWant string
 	}{
-		{"Encrypt", forWrite, "Nothing was written", "not returned"},
-		{"Decrypt", forRead, "The value was not returned and the parameter is unchanged", "Nothing was written"},
+		{"Encrypt", sealing, "Nothing was written", "not returned"},
+		{"Decrypt", opening, "The value was not returned and the parameter is unchanged", "Nothing was written"},
 	}
 	for _, c := range cases {
-		got := kmsFailure(c.op, c.purpose, kmsapi.ErrKMSInternalException("boom"), kmsRequestID)
+		got := kmsFailure(c.call, kmsapi.ErrKMSInternalException("boom"), kmsRequestID)
 		if got.ID != ssmapi.IdentityInternalServerError() {
 			t.Errorf("%s: identity %v, want InternalServerError", c.op, got.ID)
 		}
