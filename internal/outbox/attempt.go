@@ -335,7 +335,7 @@ func (a *attempt) release() {
 // Rearm, or a reset or snapshot load retired the cell the entry was read
 // from, which dropped the delivery or handed it to the loaded state for
 // Rearm to attempt afresh. Either way the attempt makes no further call:
-// its outcome would be discarded (finish), so a call would commit for a
+// its outcome would be discarded (finish), so a call would act for a
 // delivery that is gone or will be made again.
 //
 // The answer does not hold across the call that follows: the call takes
@@ -363,11 +363,11 @@ func (a *attempt) retired() bool {
 // was overtaken first.
 //
 // An attempt overtaken while still queued neither advises nor calls its
-// target: kernel.Invoke refuses neither a done context nor a delivery a
-// reset dropped, so the call would commit while its outcome is discarded,
-// in a queue created after the reset or a second time after the Rearm. It
-// journals only the fault hits onAttempt decided for it, whose budgets are
-// spent.
+// target: kernel.Invoke does not refuse a done context, so after a stop the
+// call would commit while its outcome is discarded, and Rearm would deliver
+// it again; after a reset or snapshot load the kernel would refuse a write
+// (kernel.Target.Withdrawn), but not work done outside one. It journals only
+// the fault hits onAttempt decided for it, whose budgets are spent.
 func (a *attempt) run(ctx context.Context) (journal.DeliveryOutcome, bool) {
 	if a.overtaken(ctx) {
 		a.journalSpent(ctx, a.decision)
@@ -680,16 +680,16 @@ func (a *attempt) as(scope aws.Scope) kernel.Target {
 }
 
 // deadLetterAs is how the delivery's dead letter is sent: as every call of
-// the attempt (as), except that an EventBridge target's dead letter is sent
-// as events.amazonaws.com even when the delivery runs as its RoleArn: the
-// queue's policy grants EventBridge, not the role (eb-rule-dlq.html;
-// iam-enforcement-surfaces.md 8.1). It then carries the rule's account as
-// aws:SourceAccount, which the delivery to the target does not, so one queue
-// policy admits the dead letters of all of a rule's targets. That an
-// EventBridge dead letter carries the key is inferred from its deliveries to
-// queues (events.delivery.source-account-sqs): the page names only
-// aws:SourceArn. A Scheduler dead letter is sent as the execution role
-// (scheduler.md 14.4.4).
+// the attempt (as), except that an event bus or state machine target's dead
+// letter is sent as events.amazonaws.com even when the delivery runs as its
+// RoleArn: the queue's policy grants EventBridge, not the role
+// (eb-rule-dlq.html; iam-enforcement-surfaces.md 8.1). It then carries the
+// rule's account as aws:SourceAccount, which the delivery to the target does
+// not, so one queue policy admits the dead letters of all of a rule's
+// targets. That an EventBridge dead letter carries the key is inferred from
+// its deliveries to queues (events.delivery.source-account-sqs): the page
+// names only aws:SourceArn. A Scheduler dead letter is sent as the execution
+// role (scheduler.md 14.4.4).
 func (a *attempt) deadLetterAs(scope aws.Scope) kernel.Target {
 	t := a.as(scope)
 	if req := a.entry.Request; asTargetRole(req.Mechanism) {

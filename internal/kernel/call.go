@@ -127,7 +127,7 @@ type roleAsk struct {
 // emulator-minted URLs carry it (ADR 0013).
 type Endpoint struct {
 	Scheme string // "http" or "https"
-	Host   string // the Host header as received, port included
+	Host   string // the request's Host header as received, or understudy's own listener address; with its port, if any
 }
 
 // String returns scheme://host.
