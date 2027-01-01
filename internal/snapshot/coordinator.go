@@ -463,8 +463,9 @@ func (c *Coordinator) give() { <-c.turn }
 // Release of the last reference to a blob the current state also holds (an
 // S3 overwrite or DeleteObject) would delete it before the retain pass.
 //
-// Embedded blobs are imported, which stores many bytes and under --persist
-// syncs a file per blob, so the import takes the hold on each blob as it
+// Embedded blobs are imported, which writes many bytes and under --persist
+// may wait for the disk (for a large blob, or one past the number that may
+// await a background flush), so the import takes the hold on each blob as it
 // stores or finds it: a release during the import, however long it runs,
 // removes no blob the import has passed, and one before the import reaches a
 // blob is harmless because the import stores it again. The blobs it presents
