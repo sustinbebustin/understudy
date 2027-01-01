@@ -59,7 +59,7 @@ func (s *Service) seal(ctx context.Context, c *kernel.Call, scope aws.Scope, can
 		EncryptionContext: encryptionContext(parameterARN(scope, canonical)),
 	})
 	if err != nil {
-		return sealedValue{}, kmsFailure("Encrypt", forWrite, err, s.kmsRequestID())
+		return sealedValue{}, kmsFailure(sealing, err, s.kmsRequestID())
 	}
 	return sealedValue{Ciphertext: out.CiphertextBlob, KeyRef: keyRef}, nil
 }
@@ -72,7 +72,7 @@ func (s *Service) open(ctx context.Context, c *kernel.Call, scope aws.Scope, can
 		EncryptionContext: encryptionContext(parameterARN(scope, canonical)),
 	})
 	if err != nil {
-		return "", kmsFailure("Decrypt", forRead, err, s.kmsRequestID())
+		return "", kmsFailure(opening, err, s.kmsRequestID())
 	}
 	return string(out.Plaintext), nil
 }
@@ -111,14 +111,22 @@ func keyIDOf(v value) *string {
 	return nil
 }
 
-// kmsPurpose is what a KMS call was for, which decides what a failure
-// tells the caller stayed unchanged.
-type kmsPurpose int
+// kmsCall is a call Parameter Store makes to KMS for a SecureString.
+type kmsCall int
 
 const (
-	forWrite kmsPurpose = iota + 1 // sealing a value PutParameter would store
-	forRead                        // opening a value a read would return
+	sealing kmsCall = iota + 1 // KMS Encrypt, for a value PutParameter would store
+	opening                    // KMS Decrypt, for a value a read would return
 )
+
+// failed is the KMS operation c calls, and what a caller is told was left as
+// it was when that fails.
+func (c kmsCall) failed() (op, outcome string) {
+	if c == opening {
+		return "Decrypt", "The value was not returned and the parameter is unchanged; try the request again."
+	}
+	return "Encrypt", "Nothing was written; try the request again."
+}
 
 // kmsClient is the client Parameter Store calls KMS through, whose suffix
 // ends the KMS message of a KMS failure (SSM-22 steps 04-07).
@@ -129,8 +137,8 @@ var kmsClient = awserr.SDKv1("AWSKMS") //nolint:gochecknoglobals // a constant v
 // expose the id of the internal call that failed.
 func (s *Service) kmsRequestID() string { return string(s.k.IDs().RequestID()) }
 
-// kmsFailure is Parameter Store's answer for a failed KMS call op made for
-// p, whose request id is requestID: a KMS access denial is SSM's
+// kmsFailure is Parameter Store's answer for call failing with err, whose
+// request id is requestID: a KMS access denial is SSM's
 // AccessDeniedException carrying KMS's message (SSM-22 step 07); any other
 // KMS client error is InvalidKeyId carrying KMS's message
 // (ssm-parameters.md 5.5, 12.3; SSM-22 steps 04-06 for a missing alias and
@@ -138,7 +146,7 @@ func (s *Service) kmsRequestID() string { return string(s.k.IDs().RequestID()) }
 // status, error code and requestID. A KMS server error is
 // InternalServerError in understudy's own words, naming the call and what
 // was left as it was; an understudy bug passes through.
-func kmsFailure(op string, p kmsPurpose, err *awserr.Error, requestID string) *awserr.Error {
+func kmsFailure(call kmsCall, err *awserr.Error, requestID string) *awserr.Error {
 	if _, internal := err.Origin.(awserr.Internal); internal {
 		return err
 	}
@@ -146,10 +154,7 @@ func kmsFailure(op string, p kmsPurpose, err *awserr.Error, requestID string) *a
 		return ssmapi.ErrAccessDeniedException(kmsClient.Message(err, requestID))
 	}
 	if err.ID.Status >= 500 {
-		outcome := "Nothing was written; try the request again."
-		if p == forRead {
-			outcome = "The value was not returned and the parameter is unchanged; try the request again."
-		}
+		op, outcome := call.failed()
 		return ssmapi.ErrInternalServerError(fmt.Sprintf(
 			"The KMS %s call for this SecureString parameter failed with %s (%d): %s %s",
 			op, err.ID.Shape, err.ID.Status, err.Message, outcome))

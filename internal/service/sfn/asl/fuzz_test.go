@@ -398,10 +398,9 @@ var engineFaults = []string{
 // execution input as text: a definition or input that spells an engine
 // fault's cause itself may fail with it.
 //
-// Known defect, reported and not fixed here: a Map or Parallel whose last
-// iteration or branch ends at the history limit writes its succeeded and
-// exited events past event 25,000, so checkRun does not bound the length of
-// the history. Add that bound with the fix.
+// checkRun does not bound the length of the history: a Map or Parallel whose
+// last iteration or branch ends at the history limit writes its succeeded
+// and exited events past event 25,000.
 func checkRun(f fataler, def, in string, r run) {
 	d := r.d
 	h := d.history
@@ -473,7 +472,7 @@ func FuzzRun(f *testing.F) {
 		if len(def) > 1<<14 || len(in) > 1<<12 {
 			return
 		}
-		if d, _ := asl.Parse(def, allFeatures); d == nil || asltest.HugeSliceStepIn(def) {
+		if d, _ := asl.Parse(def, allFeatures); d == nil {
 			return
 		}
 		input, ok := read(in)
@@ -484,29 +483,6 @@ func FuzzRun(f *testing.F) {
 		checkRun(t, def, in, whole)
 		checkReload(t, def, in, input, script, whole)
 	})
-}
-
-// FuzzRun leaves out a definition with a huge slice step however its JSON
-// spells the step, in a value or a key, and no other definition.
-func TestHugeSliceStepInReadsTheDecodedStrings(t *testing.T) {
-	pass := func(member string) string {
-		return `{"StartAt":"A","States":{"A":{"Type":"Pass",` + member + `,"End":true}}}`
-	}
-	tests := []struct {
-		def  string
-		want bool
-	}{
-		{pass(`"InputPath":"$.a[1::9223372036854775807]"`), true},
-		{pass(`"InputPath":"$.a[1::\u0039223372036854775807]"`), true},
-		{pass(`"Parameters":{"$.a[::922337203685477580\u0037]":1}`), true},
-		{pass(`"InputPath":"$.a[1::2]"`), false},
-		{pass(`"Comment":"[1::\\u0039223372036854775807]"`), false},
-	}
-	for _, tt := range tests {
-		if got := asltest.HugeSliceStepIn(tt.def); got != tt.want {
-			t.Errorf("HugeSliceStepIn(%s) = %t, want %t", tt.def, got, tt.want)
-		}
-	}
 }
 
 // FuzzMachines runs the generated machines of

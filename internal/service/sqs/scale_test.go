@@ -1,34 +1,13 @@
 package sqs_test
 
 import (
-	"runtime"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sustinbebustin/understudy/internal/api/sqsapi"
+	"github.com/sustinbebustin/understudy/internal/fuzzseed"
 )
-
-// allocatedPerCall is the heap bytes each of n calls to fn allocates, on
-// average.
-func allocatedPerCall(n uint64, fn func()) uint64 {
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	for range n {
-		fn()
-	}
-	runtime.ReadMemStats(&after)
-	return (after.TotalAlloc - before.TotalAlloc) / n
-}
-
-// allocated is the heap bytes one call to fn allocates.
-func allocated(fn func()) uint64 {
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	fn()
-	runtime.ReadMemStats(&after)
-	return after.TotalAlloc - before.TotalAlloc
-}
 
 // A send copies none of the messages already queued, so a send to a queue
 // holding a backlog costs what a send to an empty queue costs and filling
@@ -37,7 +16,8 @@ func allocated(fn func()) uint64 {
 // receive lists no message groups but those it offers from, so they too
 // allocate the same whatever the backlog. A copy of the backlog, or an entry
 // per group of it, would cost about 2 MB here, far past the 4x margin.
-// TestPollingBlockedGroupsCostsTheSameHoweverMany covers the time.
+// Reading the backlog allocates nothing:
+// TestAnotherPollDoesNotReadTheHiddenBacklog covers that.
 func TestSendCostDoesNotGrowWithTheBacklog(t *testing.T) {
 	const backlog, sample = 10_000, 200
 	fifo := map[sqsapi.QueueAttributeName]string{"FifoQueue": "true", "ContentBasedDeduplication": "true"}
@@ -77,22 +57,30 @@ func TestSendCostDoesNotGrowWithTheBacklog(t *testing.T) {
 				redeliver := func() (receive, change uint64) {
 					for range sample {
 						var got []sqsapi.Message
-						receive += allocated(func() {
+						receive += fuzzseed.Allocated(func() {
 							got = h.mustReceive(&sqsapi.ReceiveMessageInput{QueueUrl: url, MaxNumberOfMessages: &one})
 						})
 						if len(got) != 1 {
 							h.Fatalf("ReceiveMessage returned %d messages, want 1", len(got))
 						}
-						change += allocated(func() { h.changeVisibility(url, &got[0], 0) })
+						change += fuzzseed.Allocated(func() { h.changeVisibility(url, &got[0], 0) })
 					}
 					return receive / sample, change / sample
 				}
-				empty := allocatedPerCall(sample, send)
+				// sendCost is what a send allocates on average.
+				sendCost := func() uint64 {
+					return fuzzseed.Allocated(func() {
+						for range sample {
+							send()
+						}
+					}) / sample
+				}
+				empty := sendCost()
 				fewReceive, fewChange := redeliver()
 				for range backlog {
 					send()
 				}
-				full := allocatedPerCall(sample, send)
+				full := sendCost()
 				if full > 4*empty {
 					h.Errorf("a send to a queue of %d messages allocates %d bytes, one to an empty queue %d: sends copy the backlog", backlog, full, empty)
 				}

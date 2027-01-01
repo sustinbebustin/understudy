@@ -93,11 +93,10 @@ func (e ending) reason(f failure) string {
 // A dead letter its producer built (Request.DLQMessage, SNS to Lambda's
 // SQS envelope, sns.md 7.4) is sent as it is, its group and deduplication
 // ids to a FIFO dead-letter queue only. Otherwise the body is the payload
-// the target would have received. For SNS to SQS
-// that is what the subscription would have received: the envelope, or the
-// raw message with its attributes as SQS attributes (sns.md 7.4). A
-// function's event, a topic's message and a state machine's input become
-// the body. An HTTP
+// the target would have received. For SNS to SQS that is what the
+// subscription would have received: the envelope, or the raw message with
+// its attributes as SQS attributes (sns.md 7.4). A function's event, a
+// topic's message and a state machine's input become the body. An HTTP
 // endpoint's dead letter takes SQS's form too (sns.http.dlq-body as-sqs):
 // its body, with a raw notification's message attributes, which the POST
 // never carried, as SQS attributes; that form is UNVERIFIED, and

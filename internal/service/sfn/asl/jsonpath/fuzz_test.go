@@ -25,7 +25,8 @@ func pathSeeds(f *testing.F) []string {
 	paths, _ := asltest.Expressions(f)
 	return append(paths,
 		"$", "$$", "$.a", "$.a.b[0]", "$['a b']", `$["a"]`, `$.a\.b`, "$.a.['b c']", "$[0]", "$[-1]", "$[0,1]", "$[0, -1]",
-		"$[1:3]", "$[:2]", "$[-2:]", "$[::2]", "$[::-1]", "$[3:0:-2]", "$.*", "$[*]", "$..a", "$..*", "$..[0]",
+		"$[1:3]", "$[:2]", "$[-2:]", "$[::2]", "$[::-1]", "$[3:0:-2]", "$[1::9223372036854775807]",
+		"$.*", "$[*]", "$..a", "$..*", "$..[0]",
 		"$.a[?(@.b == 1)]", "$[?(@.b != 'x')]", "$[?(@ >= 2)]", "$[?(@.a[0] < 1.5e3)]", "$[?(@.b == null)]",
 		"$.a.length()", "$..length()", "$$.Execution.Input", "$$.Map.Item.Value", `$['Test\\\"\"Name\"']`,
 	)
@@ -123,7 +124,7 @@ func FuzzEval(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, s, doc string) {
 		p, err := jsonpath.Parse(s, jsonpath.Plain)
-		if err != nil || asltest.HugeSliceStep(p.String()) {
+		if err != nil {
 			return
 		}
 		root, ok := read(doc)
@@ -405,9 +406,6 @@ func TestSliceSelectsWhatPythonSlices(t *testing.T) {
 			s += ":" + boundText(step)
 		}
 		s += "]"
-		if asltest.HugeSliceStep(s) {
-			return
-		}
 		p, err := jsonpath.Parse(s, jsonpath.Plain)
 		if err != nil {
 			t.Fatalf("Parse(%q) = %v", s, err)

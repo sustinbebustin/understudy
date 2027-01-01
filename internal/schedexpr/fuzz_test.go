@@ -1,11 +1,12 @@
 package schedexpr
 
 import (
-	"math/rand/v2"
 	"testing"
 	"time"
 
 	"pgregory.net/rapid"
+
+	"github.com/sustinbebustin/understudy/internal/fuzzseed"
 )
 
 // FuzzParse checks that no expression text panics either service's parser,
@@ -210,12 +211,8 @@ func TestNextInSkipsApiasMissingDay(t *testing.T) {
 // FuzzNextIn lets the fuzzer drive the draws of checkNextInAwkwardZone. Its
 // seeds are random draws, long enough for the check to finish.
 func FuzzNextIn(f *testing.F) {
-	for seed := range byte(32) {
-		draws := make([]byte, 4096)
-		if _, err := rand.NewChaCha8([32]byte{seed}).Read(draws); err != nil {
-			f.Fatal(err)
-		}
-		f.Add(draws)
+	for seed := range uint64(32) {
+		f.Add(fuzzseed.Draws(f, seed))
 	}
 	f.Fuzz(rapid.MakeFuzz(checkNextInAwkwardZone))
 }
