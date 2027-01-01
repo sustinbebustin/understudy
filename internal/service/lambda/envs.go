@@ -69,7 +69,7 @@ type slot struct {
 	// role is the execution role creds are a session of.
 	role  sessionRole
 	creds launcher.Credentials
-	// trees are the code store trees the slot's environments mount, held
+	// trees are the code store trees the slot's environment mounts, held
 	// from mint to revocation: the extracted package (none for an overlay
 	// or an image) and the merged tree of the version's layers (none
 	// without layers).
@@ -88,14 +88,6 @@ type slot struct {
 	// addr is the address byAddr holds the slot under, guarded by the
 	// environments' lock; the zero Addr when it holds none.
 	addr netip.Addr
-}
-
-// located is the slot whose environment runs in the container at an
-// address, and that environment, whose state tells whether the container
-// still holds the address.
-type located struct {
-	slot *slot
-	env  *pool.Env
 }
 
 // versionSlots are the slots of one function version's current generation.
@@ -144,15 +136,16 @@ type environments struct {
 	versions map[fnVersion]*versionSlots
 	byID     map[identity.EnvID]*slot
 	// byAddr finds a slot by its container's address, on the topologies
-	// where that is the peer address of the container's calls.
-	byAddr map[netip.Addr]located
+	// where that is the peer address of the container's calls. The state of
+	// the slot's environment tells whether the container still holds it.
+	byAddr map[netip.Addr]*slot
 	serial uint64
 }
 
 func newEnvironments(store *identity.Store, clk *clock.Clock, trees *codeTrees) *environments {
 	return &environments{
 		identity: store, clock: clk, trees: trees,
-		versions: map[fnVersion]*versionSlots{}, byID: map[identity.EnvID]*slot{}, byAddr: map[netip.Addr]located{},
+		versions: map[fnVersion]*versionSlots{}, byID: map[identity.EnvID]*slot{}, byAddr: map[netip.Addr]*slot{},
 	}
 }
 
@@ -277,17 +270,17 @@ func (e *environments) link(p identity.Principal, remote netip.AddrPort) kernel.
 		return kernel.Unlinked{}
 	}
 	e.mu.Lock()
-	at, ok := e.byAddr[remote.Addr().Unmap()]
+	s, ok := e.byAddr[remote.Addr().Unmap()]
 	e.mu.Unlock()
 	if !ok {
 		return kernel.Unlinked{}
 	}
 	// A removed container gave its address back to the daemon, which may
 	// have handed it to a container that is no function's.
-	if _, gone := at.env.State().(pool.Gone); gone {
+	if _, gone := s.env.State().(pool.Gone); gone {
 		return kernel.Unlinked{}
 	}
-	return kernel.Unminted{Scope: at.slot.fn.scope, Function: at.slot.fn.arn()}
+	return kernel.Unminted{Scope: s.fn.scope, Function: s.fn.arn()}
 }
 
 // mintedFor reports the environment whose minted credentials p resolved
@@ -301,25 +294,24 @@ func mintedFor(p identity.Principal) (identity.FromExecutionEnvironment, bool) {
 	return src, ok
 }
 
-// locate records that s's environment runs in env's container, so a call
-// from the container's address finds s; a container without an address
-// is found by nothing.
-func (e *environments) locate(s *slot, env *pool.Env) {
-	addr := env.Container().Addr
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.unlocateLocked(s)
+// locate records the address of the container s's environment, just
+// started, runs in, so a call from the address finds s; a container
+// without an address is found by nothing.
+func (e *environments) locate(s *slot) {
+	addr := s.env.Container().Addr
 	if !addr.IsValid() {
 		return
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	s.addr = addr
-	e.byAddr[addr] = located{slot: s, env: env}
+	e.byAddr[addr] = s
 }
 
 // unlocateLocked forgets s's container address, unless a newer container
 // of another slot holds it now. Callers hold e.mu.
 func (e *environments) unlocateLocked(s *slot) {
-	if at, ok := e.byAddr[s.addr]; ok && at.slot == s {
+	if e.byAddr[s.addr] == s {
 		delete(e.byAddr, s.addr)
 	}
 	s.addr = netip.Addr{}
