@@ -49,6 +49,30 @@ func TestPlainPathCanonicalForm(t *testing.T) {
 	}
 }
 
+// End finds the whole of a path that is followed by another argument or the
+// end of the list, whether or not understudy supports the path.
+func TestEndOfAPathArgument(t *testing.T) {
+	for _, path := range []string{
+		"$", "$$.Execution.Id", "$.a[0,1]", "$['c,)]']", `$["c',)"]`, `$['it\'s,)']`,
+		"$.a.f(1,(2))", "$.a.f(x')')",
+		"$.a[?(@.b == 'x,)]')].c", "$.a[(@.length-1)]", "$.a[?(@.b == O'Brien)]",
+		"$.a[?(@.b =~ /it's/)]", `$.a[?(@.b =~ /x\)\)/)]`, `$.a[?(@.b =~ /a\]\]x/)]`, `$.a[(@.b =~ /^\(x/)]`,
+	} {
+		for _, rest := range []string{"", ", 'x')", ")"} {
+			const before = "f('(', "
+			s := before + path + rest
+			if got, want := jsonpath.End(s, len(before)), len(before)+len(path); got != want {
+				t.Errorf("End(%q, %d) = %d, want %d", s, len(before), got, want)
+			}
+		}
+	}
+	for _, s := range []string{"$['a, 1)", "$.a[0, 1)", "$.a[?(@.b == 1], 2"} {
+		if got := jsonpath.End(s, 0); got != len(s) {
+			t.Errorf("End(%q, 0) = %d, want %d: nothing ends an unterminated path", s, got, len(s))
+		}
+	}
+}
+
 // A "$$" path reads the context object (stepfunctions-asl.md 4.7).
 func TestIsContext(t *testing.T) {
 	for s, want := range map[string]bool{"$$.Map.Item.Value": true, "$$": true, "$.a": false, "$": false} {
