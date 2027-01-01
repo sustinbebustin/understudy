@@ -76,6 +76,15 @@ func Parse(s string, k Kind) (Path, error) {
 	return parse(s, k)
 }
 
+// End returns the index of the "," or ")" that ends the path at s[start]
+// where the path is one of a list of arguments, or len(s) when none does. A
+// "," or ")" in the path's brackets, quoted text, function arguments or
+// filters does not end it, by the rules Parse reads those with; one escaped
+// in a shorthand name does. The path itself may still not parse.
+func End(s string, start int) int {
+	return pathEnd(s, start)
+}
+
 // IsContext reports whether p is a "$$" path, which reads the context
 // object (stepfunctions-asl.md 4.7).
 func (p Path) IsContext() bool { return p.context }
