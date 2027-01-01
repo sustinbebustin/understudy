@@ -234,11 +234,11 @@ func TestWatchedPeriodIsTheTriggerPeriod(t *testing.T) {
 // after EvaluationPeriods as in the single-metric form (CWA-11);
 // TreatMissingData is the plain value, "" when unset, as CWA-11 recorded
 // it, where every sample holds a line of text; the queries keep the order
-// they were sent in; dimensions are sorted by name
-// as the single-metric Trigger sorts them (CWA-11); ReturnData is always
-// written, true when unset; Label and Unit only when set; and a query's
-// AccountId and Period, and a MetricStat's Unit, stand where the
-// alphabetical order of the samples' members puts them.
+// they were sent in; dimensions are sorted by name as the single-metric
+// Trigger sorts them (CWA-11); ReturnData is always written, true when
+// unset; Label and Unit only when set; and a query's AccountId and Period,
+// and a MetricStat's Unit, stand where the alphabetical order of the
+// samples' members puts them.
 func TestSNSMessageOfAMetricsAlarmInferredMembers(t *testing.T) {
 	followsSwitch(t, metricsTriggerSwitch, metricsTriggerValue)
 	stat := func(id string, period int32, returned *bool) cloudwatchapi.MetricDataQuery {
