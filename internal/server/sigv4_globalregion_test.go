@@ -213,7 +213,7 @@ func TestGlobalRegionScopeFollowsTheSigningName(t *testing.T) {
 
 // TestConfiguredGlobalRegionNameIsStillARegion: a configuration that lists
 // aws-global among its regions keeps it a region of its own for every
-// service, as before the leniency: the journal shows the name as signed.
+// service: the journal shows the name as signed.
 func TestConfiguredGlobalRegionNameIsStillARegion(t *testing.T) {
 	c, endpoint, _ := sigv4Server(t, server.Config{SigV4: server.SigV4Verify, Regions: []string{"aws-global"}})
 	if got := queryAs(t, globalScoped(t, dummy, "iam"), endpoint, url.Values{"Action": {"CreateUser"}, "Version": {"2010-05-08"}, "UserName": {"configured"}}); got.status != http.StatusOK {
