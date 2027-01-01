@@ -227,35 +227,94 @@ func TestSnapshotsReplayOnlySetOnDemandMaximums(t *testing.T) {
 	})
 }
 
+// loadVersion4Jobs leaves h with the on-demand table Jobs, its maximums 5
+// and 6, loaded from version 4 sections: Local was given the maximums, and
+// the shim's record, whose TableId is x, holds none.
+func loadVersion4Jobs(h *harness) {
+	h.Helper()
+	h.mustCall("CreateTable", onDemandTable("Jobs", `,"OnDemandThroughput":{"MaxReadRequestUnits":5,"MaxWriteRequestUnits":6}`))
+	items, err := h.svc.ExportLate(h.Context())
+	if err != nil {
+		h.Fatal(err)
+	}
+	if err := h.svc.ResetLate(h.Context(), kernel.ResetScope{}); err != nil {
+		h.Fatal(err)
+	}
+	h.svc.Reset(kernel.ResetScope{})
+	for i := range items {
+		items[i].Version = 4
+	}
+	if err := h.svc.ImportLate(h.Context(), items); err != nil {
+		h.Fatal(err)
+	}
+	if err := h.svc.Import([]store.Section{{Path: "111111111111/us-east-1.json", Version: 4, Data: []byte(
+		`{"tables":{"Jobs":{"id":"x","created":"2000-01-01T00:00:00Z","billing":{"kind":"on-demand","since":"2000-01-01T00:00:00Z"}}}}`)}}); err != nil {
+		h.Fatal(err)
+	}
+}
+
 // TestSnapshotReadsAVersion4Section: a version 4 section, which recorded no
 // on-demand maximums, still loads, and its table is described with the ones
-// Local was given (ADR 0009 amendment of 2026-12-28).
+// Local was given (ADR 0009 amendment of 2026-12-28). The table keeps them
+// through an UpdateTable that does not name them, which erases them in
+// Local, until one removes them.
 func TestSnapshotReadsAVersion4Section(t *testing.T) {
 	runStore(t, func(h *harness, _ *tableStore) {
-		h.mustCall("CreateTable", onDemandTable("Jobs", `,"OnDemandThroughput":{"MaxReadRequestUnits":5,"MaxWriteRequestUnits":6}`))
-		items, err := h.svc.ExportLate(h.Context())
-		if err != nil {
-			h.Fatal(err)
-		}
-		if err := h.svc.ResetLate(h.Context(), kernel.ResetScope{}); err != nil {
-			h.Fatal(err)
-		}
-		h.svc.Reset(kernel.ResetScope{})
-		for i := range items {
-			items[i].Version = 4
-		}
-		if err := h.svc.ImportLate(h.Context(), items); err != nil {
-			h.Fatal(err)
-		}
-		if err := h.svc.Import([]store.Section{{Path: "111111111111/us-east-1.json", Version: 4, Data: []byte(
-			`{"tables":{"Jobs":{"id":"x","created":"2000-01-01T00:00:00Z","billing":{"kind":"on-demand","since":"2000-01-01T00:00:00Z"}}}}`)}}); err != nil {
-			h.Fatal(err)
-		}
+		loadVersion4Jobs(h)
+		both := map[string]any{"MaxReadRequestUnits": 5.0, "MaxWriteRequestUnits": 6.0}
 		desc := path(h.mustCall("DescribeTable", `{"TableName":"Jobs"}`), "Table")
-		if got, want := path(desc, "OnDemandThroughput"), map[string]any{"MaxReadRequestUnits": 5.0, "MaxWriteRequestUnits": 6.0}; !equalJSON(got, want) || path(desc, "TableId") != "x" {
-			h.Errorf("DescribeTable after loading version 4 = %v, want TableId x and OnDemandThroughput %v", desc, want)
+		if got := path(desc, "OnDemandThroughput"); !equalJSON(got, both) || path(desc, "TableId") != "x" {
+			h.Errorf("DescribeTable after loading version 4 = %v, want TableId x and OnDemandThroughput %v", desc, both)
+		}
+		for _, step := range []struct {
+			what, members string
+			want          any
+		}{
+			{"an index", indexByOwner, both},
+			{"deletion protection", `"DeletionProtectionEnabled":true`, both},
+			{"both removed", `"OnDemandThroughput":{"MaxReadRequestUnits":-1,"MaxWriteRequestUnits":-1}`, nil},
+			{"deletion protection after the removal", `"DeletionProtectionEnabled":false`, nil},
+		} {
+			updated := h.mustCall("UpdateTable", `{"TableName":"Jobs",`+step.members+`}`)
+			if got := path(updated, "TableDescription", "OnDemandThroughput"); !equalJSON(got, step.want) {
+				h.Errorf("UpdateTable of %s: OnDemandThroughput = %v, want %v", step.what, got, step.want)
+			}
+			if got := path(h.mustCall("DescribeTable", `{"TableName":"Jobs"}`), "Table", "OnDemandThroughput"); !equalJSON(got, step.want) {
+				h.Errorf("DescribeTable after UpdateTable of %s: OnDemandThroughput = %v, want %v", step.what, got, step.want)
+			}
 		}
 	})
+}
+
+// TestUpdateTableOutlivesAFailedReadOfTheMaximums: an UpdateTable of a
+// table whose record holds no maximums is forwarded also when Local does
+// not describe the table first; the maximums Local then drops are lost.
+func TestUpdateTableOutlivesAFailedReadOfTheMaximums(t *testing.T) {
+	for name, described := range map[string]reply{
+		"refused":    {Status: http.StatusInternalServerError, Body: `{"__type":"com.amazonaws.dynamodb.v20120810#InternalFailure"}`},
+		"unreadable": {Status: http.StatusOK, Body: `{"Table":3}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runStore(t, func(h *harness, fake *tableStore) {
+				loadVersion4Jobs(h)
+				describes := 0
+				h.local.answer = func(op, body string) reply {
+					if op == "DescribeTable" {
+						describes++
+						return described
+					}
+					return fake.serve(op, body)
+				}
+				updated := h.mustCall("UpdateTable", `{"TableName":"Jobs","DeletionProtectionEnabled":true}`)
+				if describes != 1 || h.localSaw("UpdateTable") != 1 {
+					h.Errorf("Local received %d DescribeTable and %d UpdateTable requests, want one each", describes, h.localSaw("UpdateTable"))
+				}
+				if got := path(updated, "TableDescription", "OnDemandThroughput"); got != nil {
+					h.Errorf("OnDemandThroughput = %v, want none: Local dropped the maximums", got)
+				}
+			})
+		})
+	}
 }
 
 // TestSnapshotKeepsTheTTLChangeInterval: a snapshot taken within the hour

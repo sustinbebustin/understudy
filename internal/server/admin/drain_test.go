@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -29,8 +30,14 @@ type bracket struct {
 	clock     *clock.Clock
 	scheduler *clock.Scheduler
 	steps     []string
+	// sections is what Export answers.
+	sections []store.Section
 	// importErr is what Import answers.
 	importErr error
+	// blobsErr is what importing an archive's embedded blobs answers.
+	blobsErr error
+	// blobs is the store bracketHandler builds.
+	blobs *blob.Store
 	// liftedAt is emulator time when the hold was last lifted.
 	liftedAt clock.Instant
 }
@@ -50,6 +57,10 @@ func (b *bracket) RearmPollers() {
 
 func (b *bracket) Reset(kernel.ResetScope) { b.steps = append(b.steps, "reset") }
 func (b *bracket) ResetAll()               { b.Reset(kernel.ResetScope{}) }
+func (b *bracket) Export() ([]store.Section, error) {
+	return b.sections, nil
+}
+
 func (b *bracket) Import([]store.Section) error {
 	b.steps = append(b.steps, "import")
 	return b.importErr
@@ -122,7 +133,7 @@ func TestTheDrainsHoldEndsBeforeServicesRearm(t *testing.T) {
 	}
 }
 
-// A load that fails part way has no loaded state whose work must run: the
+// A load that fails part way has no whole state whose work must run: the
 // handler rearms what the load left, then lifts the hold, once, before it
 // answers, so a caller's next invocation starts.
 func TestAFailedLoadLiftsTheDrainsHold(t *testing.T) {
@@ -143,6 +154,45 @@ func TestAFailedLoadLiftsTheDrainsHold(t *testing.T) {
 	})
 }
 
+// A load that fails before it replaces anything, here while it copies the
+// archive's blobs in, leaves the state whole and says so. Its work must
+// run, so the hold ends before the services rearm, as after a load that
+// succeeded: a Step Functions task a Rearm starts is not refused.
+func TestALoadThatReplacesNothingLiftsTheHoldBeforeTheRearm(t *testing.T) {
+	kerneltest.Run(t, func(k *kerneltest.K) {
+		b := &bracket{clock: k.Clock, scheduler: k.Kernel.Timers().Scheduler()}
+		h := bracketHandler(k, b, k.Clock.Now())
+		pinned, _, err := b.blobs.Put(k.Context(), strings.NewReader("code"), 4)
+		if err != nil {
+			k.Fatal(err)
+		}
+		b.sections = []store.Section{{Path: "us-east-1.json", Version: 1, Data: []byte("{}"), Blobs: []string{pinned.String()}}}
+		archive := save(k, h, false)
+		b.blobsErr = errors.New("no space left on device")
+		rec := load(k, h, bytes.NewReader(archive))
+		if rec.Code != http.StatusInternalServerError || !strings.Contains(rec.Body.String(), "before it replaced any state, which is unchanged") {
+			k.Fatalf("load = %d %s, want 500 saying the state is unchanged", rec.Code, rec.Body)
+		}
+		if want := []string{"drain", "lift", "rearm"}; !slices.Equal(b.steps, want) {
+			k.Errorf("steps = %q, want %q", b.steps, want)
+		}
+	})
+}
+
+// bracketBlobs is the blob store of a bracket's Coordinator, whose Import
+// fails once the bracket says so.
+type bracketBlobs struct {
+	*blob.Store
+	b *bracket
+}
+
+func (s bracketBlobs) Import(ctx context.Context, src fs.FS) (func() error, error) {
+	if s.b.blobsErr != nil {
+		return nil, s.b.blobsErr
+	}
+	return s.Store.Import(ctx, src)
+}
+
 // bracketHandler is the admin handler over b, whose clock a reset returns
 // to start.
 func bracketHandler(k *kerneltest.K, b *bracket, start clock.Instant) *serveradmin.Handler {
@@ -157,12 +207,13 @@ func bracketHandler(k *kerneltest.K, b *bracket, start clock.Instant) *serveradm
 		}
 	})
 	coord, err := snapshot.NewCoordinator(snapshot.Config{
-		Gate: k.Kernel.Gate(), Blobs: blobs, Runtime: fixedRuntime{now: k.Clock.Now()}, Effects: k.Kernel, Writer: "test",
+		Gate: k.Kernel.Gate(), Blobs: bracketBlobs{blobs, b}, Runtime: fixedRuntime{now: k.Clock.Now()}, Effects: k.Kernel, Writer: "test",
 		Services: []snapshot.Stateful{b},
 	})
 	if err != nil {
 		k.Fatal(err)
 	}
+	b.blobs = blobs
 	return handlerWith(k, func(o *serveradmin.Options) {
 		o.Snapshots, o.Services, o.Drainer, o.Pollers = coord, []serveradmin.Service{b}, b, b
 		o.ClockStart = func() (clock.Instant, clock.Mode) { return start, clock.Frozen{} }

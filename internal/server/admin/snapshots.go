@@ -309,10 +309,13 @@ func (h *Handler) snapshotLoad(w http.ResponseWriter, r *http.Request, _ []strin
 // The drain is lifted from the load's BeforeRearm, so what the services'
 // Rearm starts runs: a poller SQS wakes for a message the archive holds
 // would otherwise have its invocation refused, which spends one of the
-// message's receives. A load that fails before that rearms the state it
-// left, then lifts the drain. Either way loadState returns only once the
-// drain is lifted, so the answer never reaches a caller whose next
-// invocation the drain would still refuse.
+// message's receives. A load that fails before it replaced anything leaves
+// the state whole, so loadState lifts the drain and rearms that state in the
+// same order. One that fails part way leaves no whole state whose work must
+// run, and its answer says to reset: loadState rearms what is there, then
+// lifts the drain. In every case loadState returns only once the drain is
+// lifted, so the answer never reaches a caller whose next invocation the
+// drain would still refuse.
 func (h *Handler) loadState(ctx context.Context, a *snapshot.Archive) (replaced bool, aerr *admin.Error) {
 	h.stateOps.Lock()
 	defer h.stateOps.Unlock()
@@ -322,7 +325,10 @@ func (h *Handler) loadState(ctx context.Context, a *snapshot.Archive) (replaced 
 	}
 	defer undrain()
 	h.o.Kernel.Timers().Scheduler().Clear()
-	err := h.o.Snapshots.LoadWith(ctx, a, snapshot.LoadOptions{BeforeRearm: undrain})
+	err := h.o.Snapshots.LoadWith(ctx, a, snapshot.LoadOptions{
+		BeforeRearm: undrain,
+		EffectsLeft: func(pending int) { h.warnEffectsLeft(ctx, "snapshot load", pending) },
+	})
 	if released, ok := errors.AsType[*snapshot.BlobReleaseError](err); ok {
 		// The state is loaded and Load rearmed it; only blobs of the
 		// replaced state stay stored, which the caller cannot act on.
@@ -330,9 +336,12 @@ func (h *Handler) loadState(ctx context.Context, a *snapshot.Archive) (replaced 
 		return true, nil
 	}
 	if err != nil {
+		_, partial := errors.AsType[*snapshot.LoadError](err)
+		if !partial {
+			undrain()
+		}
 		// Load rearms only the state it finished loading.
 		h.rearm()
-		_, partial := errors.AsType[*snapshot.LoadError](err)
 		return partial, loadError(err)
 	}
 	return true, nil

@@ -8,16 +8,8 @@ import (
 	"time"
 
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
+	"github.com/sustinbebustin/understudy/internal/fuzzseed"
 )
-
-// allocated is the heap bytes one call to fn allocates.
-func allocated(fn func()) uint64 {
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	fn()
-	runtime.ReadMemStats(&after)
-	return after.TotalAlloc - before.TotalAlloc
-}
 
 // inUse is the heap bytes still reachable after a collection.
 func inUse() uint64 {
@@ -44,7 +36,7 @@ func putToEmptyStreams(h *harness, sample uint64, put func(stream string)) uint6
 	for i := range sample {
 		name := "empty-" + strconv.FormatUint(i, 10)
 		h.stream("g", name)
-		total += allocated(func() { put(name) })
+		total += fuzzseed.Allocated(func() { put(name) })
 	}
 	return total / sample
 }
@@ -92,7 +84,7 @@ func TestPutCostDoesNotGrowWithTheStream(t *testing.T) {
 				}
 				var long uint64
 				for range sample {
-					long += allocated(func() { tt.put(h, "long", ten) })
+					long += fuzzseed.Allocated(func() { tt.put(h, "long", ten) })
 				}
 				long /= sample
 				if long > 4*empty {
@@ -126,7 +118,7 @@ func TestPutAfterALateBatchCopiesNothing(t *testing.T) {
 		var inOrder uint64
 		for range sample {
 			h.put("g", "long", late...)
-			inOrder += allocated(func() { h.put("g", "long", ten...) })
+			inOrder += fuzzseed.Allocated(func() { h.put("g", "long", ten...) })
 		}
 		inOrder /= sample
 		if inOrder > 4*empty {

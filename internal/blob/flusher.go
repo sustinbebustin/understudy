@@ -66,9 +66,9 @@ func newFlusher(limit int, log *slog.Logger, flush func(Ref) error) *flusher {
 	return &flusher{flush: flush, limit: limit, log: log, batch: new(sync.WaitGroup), failed: map[Ref]struct{}{}}
 }
 
-// admit reserves a place for one more blob, which add takes or cancel gives
-// back. It refuses when as many blobs as the limit wait for the disk, or when
-// one waits for a Sync to repair it: the caller then flushes its blob itself.
+// admit reserves a place for one more blob, held until release. It refuses
+// when as many blobs as the limit wait for the disk, or when one waits for a
+// Sync to repair it: the caller then flushes its blob itself.
 func (f *flusher) admit() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -79,7 +79,9 @@ func (f *flusher) admit() bool {
 	return true
 }
 
-func (f *flusher) cancel() {
+// release gives back a place admit reserved: once its blob was flushed, or
+// when the blob was not published after all.
+func (f *flusher) release() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.places--
@@ -112,7 +114,7 @@ func (f *flusher) run() {
 			f.fail(next.ref)
 		}
 		next.batch.Done()
-		f.cancel()
+		f.release()
 	}
 }
 

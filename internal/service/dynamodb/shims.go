@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/sustinbebustin/understudy/internal/api/dynamodbapi"
@@ -150,6 +151,9 @@ func (s *Service) updateTable(ctx context.Context, c *kernel.Call, in *dynamodba
 			return kernel.RawResponse{}, err
 		}
 	}
+	if current, err = s.maximumsKept(ctx, c, in, current); err != nil {
+		return kernel.RawResponse{}, err
+	}
 	// The answer and the record carry the same instant, c's admission, so
 	// the UpdateTable answer and the next DescribeTable agree, apart from
 	// the increase AWS stamps on a billing switch's answer alone.
@@ -289,6 +293,53 @@ func withoutRepeats(updates []dynamodbapi.GlobalSecondaryIndexUpdate, stored map
 		kept = append(kept, u)
 	}
 	return kept
+}
+
+// maximumsKept is current, the record of the table in updates, with the
+// table's on-demand maximums, which Local erases when in is forwarded and
+// does not name them (dynamodb-local.md 6.1). A record that holds none, as
+// one saved before state version 5 does, is given those Local describes
+// now, which stays true when Local refuses the update. An update of only
+// the shim's members erases nothing and needs none. When Local does not
+// describe the table, the update goes on with the record as it is, and the
+// maximums Local held are lost.
+func (s *Service) maximumsKept(ctx context.Context, c *kernel.Call, in *dynamodbapi.UpdateTableInput, current Table) (Table, *awserr.Error) {
+	if _, onDemand := current.Billing.(OnDemand); !onDemand || current.Maximums != nil || shimOnly(in) {
+		return current, nil
+	}
+	name := tableName(in.TableName)
+	held, err := s.localMaximums(ctx, c, name)
+	if err != nil {
+		s.kernel.Log().LogAttrs(ctx, slog.LevelWarn, "reading a table's on-demand maximums from DynamoDB Local before an UpdateTable failed; if the table has any, the update drops them",
+			slog.String("table", tableKey{scope: c.Scope(), table: name}.path()), slog.String("error", err.Error()))
+		return current, nil
+	}
+	if held == nil {
+		return current, nil
+	}
+	return s.alter(c, name, dynamodbapi.ErrResourceNotFoundException(awsNotFound(name)), func(t *Table, _ clock.Instant) *awserr.Error {
+		if _, onDemand := t.Billing.(OnDemand); onDemand && t.Maximums == nil {
+			t.Maximums = held
+		}
+		return nil
+	})
+}
+
+// localMaximums are the on-demand maximums Local describes the table name
+// with; nil when it describes none.
+func (s *Service) localMaximums(ctx context.Context, c *kernel.Call, name string) (*Maximums, error) {
+	resp, aerr := s.describeRaw(ctx, c, name)
+	if aerr != nil {
+		return nil, aerr.AsError()
+	}
+	var out dynamodbapi.DescribeTableOutput
+	if err := decodeAnswer(dynamodbapi.OpDescribeTableRaw.Descriptor(), resp, &out); err != nil {
+		return nil, err
+	}
+	if out.Table == nil {
+		return nil, &AnswerError{Op: dynamodbapi.OpDescribeTableRaw.Descriptor().ID, Reason: "it has no Table member"}
+	}
+	return capped(nil, out.Table.OnDemandThroughput), nil
 }
 
 // describeLocally answers c with Local's description of table, completed

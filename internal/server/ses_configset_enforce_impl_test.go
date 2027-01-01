@@ -265,10 +265,9 @@ func TestSESIAMPolicyNamesTheConfigurationSet(t *testing.T) {
 // empty names no configuration set (iam-enforcement-surfaces.md 10.6): it
 // is asked about on its sender's identity alone, never on the nameless
 // ARN configuration-set/. So under enforce a user holding the guide's
-// policy gets the answer a set that does not exist gets (ses.md 8), as it
-// did before sends were authorized on sets, and GET /iam/policy grants
-// nothing on that ARN. What AWS answers to an empty name is unrecorded
-// (SES-34).
+// policy gets the answer a set that does not exist gets (ses.md 8), and GET
+// /iam/policy grants nothing on that ARN. What AWS answers to an empty name
+// is unrecorded (SES-34).
 func TestSESSendNamingAnEmptyConfigurationSetIsAskedOnTheIdentityAlone(t *testing.T) {
 	c, endpoint := sesSetServer(t, server.IAMEnforceEnforce)
 	u := sesUser(t, endpoint, "u", sesSendsOn("Allow", sesIdentity+"*", sesSetARN))

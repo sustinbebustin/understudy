@@ -35,8 +35,9 @@ type AsExecutionRole struct{}
 
 // AsService is a delivery a service principal makes from Source, gated by
 // the target's resource policy, or a call the target forwards to store it,
-// such as SQS's to the key of an encrypted queue. SourceAccount is the aws:SourceAccount the
-// delivery sends, zero when it sends none (iam-enforcement-surfaces.md 8.1).
+// such as SQS's to the key of an encrypted queue. SourceAccount is the
+// aws:SourceAccount the delivery sends, zero when it sends none
+// (iam-enforcement-surfaces.md 8.1).
 type AsService struct {
 	Source        aws.ARN
 	SourceAccount aws.AccountID
@@ -298,9 +299,9 @@ type Requirement struct {
 
 // Recorder records which IAM actions each principal used. The zero value is
 // ready to use, and a Recorder is safe for concurrent use. It keeps one Use
-// per distinct (principal, mode, action, resource), S3 objects counted per
-// bucket (BucketObjects), so memory grows with the variety of calls, not
-// their number.
+// per distinct (principal, mode, action, resource, PassedToService,
+// GrantedByResource), S3 objects counted per bucket (BucketObjects), so
+// memory grows with the variety of calls, not their number.
 type Recorder struct {
 	mu   sync.Mutex
 	uses map[useKey]*Use
@@ -479,12 +480,12 @@ func compareBools(a, b bool) int {
 // pattern is left out of a statement on an exact ARN the pattern matches,
 // and a statement left with no action is dropped: the document allows the
 // same pairs and is smaller, while the record itself is unchanged.
-// sts:GetCallerIdentity is left out: it needs no permission
-// and no policy can deny it (iam-enforcement-surfaces.md 5.1, 12.6). So is a
-// use the resource's own policy grants (Use.GrantedByResource). A
-// Role's policy covers every session of the role. ok is false when
-// principal is nil or has no recorded use but those: there is no policy to
-// write, and IAM rejects one without statements.
+// sts:GetCallerIdentity is left out: it needs no permission and no policy
+// can deny it (iam-enforcement-surfaces.md 5.1, 12.6). So is a use the
+// resource's own policy grants (Use.GrantedByResource). A Role's policy
+// covers every session of the role. ok is false when principal is nil or
+// has no recorded use but those: there is no policy to write, and IAM
+// rejects one without statements.
 func (r *Recorder) Policy(principal Identity) (doc policydoc.Document, ok bool) {
 	if principal == nil {
 		return policydoc.Document{}, false

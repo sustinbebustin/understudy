@@ -326,8 +326,19 @@ func TestSchedulerDeleteGroupNeedsEachMember(t *testing.T) {
 // policy delegates to IAM (iam-evaluation.md 4.1).
 func createKey(t *testing.T, endpoint string) string {
 	t.Helper()
+	return createKeyWith(t, endpoint, map[string]any{})
+}
+
+// createKeyWith creates a KMS key as root from in, the members of the
+// CreateKey request, and returns its ARN.
+func createKeyWith(t *testing.T, endpoint string, in map[string]any) string {
+	t.Helper()
+	body, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var created struct{ KeyMetadata struct{ Arn string } }
-	if w := jsonCall(t, dummy, endpoint, "kms", "1.1", "TrentService.CreateKey", "{}"); w.status != http.StatusOK || json.Unmarshal([]byte(w.body), &created) != nil {
+	if w := jsonCall(t, dummy, endpoint, "kms", "1.1", "TrentService.CreateKey", string(body)); w.status != http.StatusOK || json.Unmarshal([]byte(w.body), &created) != nil {
 		t.Fatalf("CreateKey = %d %s", w.status, w.body)
 	}
 	return created.KeyMetadata.Arn

@@ -284,6 +284,14 @@ func TestPlainPathRefusesUnsupportedConstructs(t *testing.T) {
 		{"$.a[?(@.b subsetof ['x','y'])]", "?(@.b subsetof ['x','y'])"},
 		{"$.a[?( @.b in ['x'] )].c", "?( @.b in ['x'] )"},
 		{"$.a[?(@.b =~ /r(e|d).*/i)]", "?(@.b =~ /r(e|d).*/i)"},
+		// Quotes and parentheses in a regular expression are its own, and an
+		// apostrophe inside a word opens no quoted text.
+		{"$.a[?(@.b =~ /it's/)]", "?(@.b =~ /it's/)"},
+		{`$.a[?(@.b =~ /^\(x/)]`, `?(@.b =~ /^\(x/)`},
+		{`$.a[?(@.b =~ /^\)x/)]`, `?(@.b =~ /^\)x/)`},
+		{`$.a[?(@.b =~/a\/(b/)]`, `?(@.b =~/a\/(b/)`},
+		{"$.a[(@.b =~ /it's/)]", "(@.b =~ /it's/)"},
+		{"$.a[?(@.name == O'Brien)]", "== O'Brien"},
 		{"$.a[?(@.b)]", "?(@.b)"},
 		{"$.a[?(!@.b)]", "?(!@.b)"},
 		{"$.a[?(1 == @.b)]", "?(1 == @.b)"},
@@ -309,10 +317,22 @@ func TestPlainPathRefusesUnsupportedConstructs(t *testing.T) {
 }
 
 func TestParseRefusesMalformedPaths(t *testing.T) {
-	for _, s := range []string{"", "a.b", "$.", "$[", "$['a'", "$.a[x]", "$$$"} {
+	for _, s := range []string{
+		"", "a.b", "$.", "$[", "$['a'", "$.a[x]", "$$$",
+		// Unterminated filters, strings and regular expressions, and an
+		// unbalanced parenthesis.
+		"$.a[?(@.b]", "$.a[?(@.b == 'x)]", "$.a[?((@.b == 1)]", "$.a[?(@.b =~ /it's)]",
+		// An apostrophe in a function's arguments opens quoted text.
+		"$.a.f(it's)",
+	} {
 		for _, k := range []jsonpath.Kind{jsonpath.Reference, jsonpath.Plain} {
-			if p, err := jsonpath.Parse(s, k); err == nil {
+			p, err := jsonpath.Parse(s, k)
+			if err == nil {
 				t.Errorf("Parse(%q, %v) = %q, want an error", s, k, p.String())
+				continue
+			}
+			if _, ok := errors.AsType[*jsonpath.SyntaxError](err); !ok {
+				t.Errorf("Parse(%q, %v) = %v, want a *SyntaxError", s, k, err)
 			}
 		}
 	}

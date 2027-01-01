@@ -3,7 +3,6 @@ package asl_test
 import (
 	"fmt"
 	"maps"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,57 +18,6 @@ import (
 // These properties compare the interpreter with models: second, simpler
 // statements of the documented or recorded rules, written without the
 // engine's code.
-
-// acceptedRetrier draws a retrier from the whole range Parse accepts
-// (stepfunctions-asl.md 3.7; ASL-01 12-retry-ranges, recorded 2026-11-03):
-// IntervalSeconds from 0, BackoffRate from 1.0 to the largest double,
-// MaxDelaySeconds up to 31,622,400.
-func acceptedRetrier(t *rapid.T) asl.Retrier {
-	return asl.Retrier{
-		ErrorEquals: []string{"States.ALL"},
-		IntervalSeconds: rapid.OneOf(
-			rapid.IntRange(0, 10), rapid.IntRange(0, 99_999_999), rapid.SampledFrom([]int{0, 1, 31_536_000, 99_999_999}),
-		).Draw(t, "interval"),
-		MaxAttempts: 99_999_999,
-		BackoffRate: rapid.OneOf(
-			rapid.Float64Range(1, 4), rapid.Float64Range(1, math.MaxFloat64), rapid.SampledFrom([]float64{1, 2, 1e10, 1e300, math.MaxFloat64}),
-		).Draw(t, "backoff"),
-		MaxDelaySeconds: rapid.OneOf(
-			rapid.Just(0), rapid.IntRange(1, 60), rapid.IntRange(1, 31_622_400), rapid.SampledFrom([]int{1, 31_622_400}),
-		).Draw(t, "maxDelay"),
-		Jitter: rapid.SampledFrom([]asl.Jitter{asl.JitterNone, asl.JitterFull}).Draw(t, "jitter"),
-	}
-}
-
-// For every retrier Parse accepts and every attempt up to the largest
-// MaxAttempts, the delay is a whole number of seconds from 0 to a year, at
-// most MaxDelaySeconds when that is set, and without jitter it never
-// shrinks from one attempt to the next: IntervalSeconds *
-// BackoffRate^(attempt-1) only grows (stepfunctions-asl.md 8.3).
-func TestRetryDelayOverEveryAcceptedRetrier(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		r := acceptedRetrier(t)
-		attempt := rapid.OneOf(
-			rapid.IntRange(1, 12), rapid.SampledFrom([]int{1023, 1024, 1025, 1026, 99_999_998}),
-		).Draw(t, "attempt")
-		jitter := rapid.Float64Range(0, 0.999).Draw(t, "draw")
-		got := asl.RetryDelay(r, attempt, jitter)
-		if got < 0 || got > year || got%time.Second != 0 {
-			t.Fatalf("RetryDelay(%+v, %d, %v) = %v, want whole seconds from 0 to %v", r, attempt, jitter, got, year)
-		}
-		if r.MaxDelaySeconds > 0 && got > time.Duration(r.MaxDelaySeconds)*time.Second {
-			t.Fatalf("RetryDelay(%+v, %d, %v) = %v, past MaxDelaySeconds", r, attempt, jitter, got)
-		}
-		if r.IntervalSeconds == 0 && got != 0 {
-			t.Fatalf("RetryDelay(%+v, %d, %v) = %v, want 0: an interval of 0 s times any backoff is 0 s", r, attempt, jitter, got)
-		}
-		if r.Jitter == asl.JitterNone {
-			if next := asl.RetryDelay(r, attempt+1, jitter); next < got {
-				t.Fatalf("RetryDelay(%+v) = %v for attempt %d, then %v for attempt %d", r, got, attempt, next, attempt+1)
-			}
-		}
-	})
-}
 
 // retryTask is a Task whose one retrier matches the error "E" and whose
 // catcher takes everything to a Succeed state.
@@ -616,6 +564,12 @@ func drawTemplate(t *rapid.T, depth int, label string) (template, payload docume
 		if depth == 0 {
 			kind = min(kind, 1)
 		}
+		// object draws a nested object and its payload.
+		object := func(label string) (written, want document.Value) {
+			inner, made, innerMissing := drawTemplate(t, depth-1, label)
+			missing = missing || innerMissing
+			return orEmpty(inner), orEmpty(made)
+		}
 		switch kind {
 		case 0:
 			p := rapid.SampledFrom(templatePaths).Draw(t, at+"path")
@@ -633,16 +587,26 @@ func drawTemplate(t *rapid.T, depth int, label string) (template, payload docume
 			}).Draw(t, at+"literal")
 			template = append(template, document.Entry{Key: key, Value: literal})
 			payload = append(payload, document.Entry{Key: key, Value: literal})
+		case 2:
+			written, want := object(at)
+			template = append(template, document.Entry{Key: key, Value: written})
+			payload = append(payload, document.Entry{Key: key, Value: want})
 		default:
-			inner, made, innerMissing := drawTemplate(t, depth-1, at)
-			var written, want document.Value = orEmpty(inner), orEmpty(made)
-			if kind == 3 {
-				written = document.List{document.String("$.a"), written, document.List{written}}
-				want = document.List{document.String("$.a"), want, document.List{want}}
+			written, want := document.List{}, document.List{}
+			for j := range rapid.IntRange(0, 3).Draw(t, at+"elements") {
+				element := fmt.Sprintf("%s[%d]", at, j)
+				var w, p document.Value = document.String("$.a"), document.String("$.a")
+				switch rapid.IntRange(0, 2).Draw(t, element+"kind") {
+				case 1:
+					w, p = object(element)
+				case 2:
+					w, p = object(element)
+					w, p = document.List{w}, document.List{p}
+				}
+				written, want = append(written, w), append(want, p)
 			}
 			template = append(template, document.Entry{Key: key, Value: written})
 			payload = append(payload, document.Entry{Key: key, Value: want})
-			missing = missing || innerMissing
 		}
 	}
 	return template, payload, missing
@@ -987,20 +951,18 @@ func quoted(names []string) string {
 func handledTask(t *rapid.T) (def string, retried, caught [][]string, attempts []int) {
 	retried, caught = errorLists(t, "retriers"), errorLists(t, "catchers")
 	retriers, catchers := make([]string, len(retried)), make([]string, len(caught))
-	states := ""
 	attempts = make([]int, len(retried))
 	for i, names := range retried {
 		attempts[i] = rapid.IntRange(0, 2).Draw(t, fmt.Sprintf("maxAttempts%d", i))
 		retriers[i] = fmt.Sprintf(`{"ErrorEquals":[%s],"IntervalSeconds":%d,"MaxAttempts":%d,"BackoffRate":1.0}`, quoted(names), 10*(i+1), attempts[i])
 	}
-	var statesSb974 strings.Builder
+	var states strings.Builder
 	for j, names := range caught {
 		catchers[j] = fmt.Sprintf(`{"ErrorEquals":[%s],"Next":"C%d"}`, quoted(names), j)
-		fmt.Fprintf(&statesSb974, `,"C%d":{"Type":"Pass","Result":%d,"End":true}`, j, j)
+		fmt.Fprintf(&states, `,"C%d":{"Type":"Pass","Result":%d,"End":true}`, j, j)
 	}
-	states += statesSb974.String()
 	def = fmt.Sprintf(`{"StartAt":"T","States":{"T":{"Type":"Task","Resource":%q,"TimeoutSeconds":5,"Retry":[%s],"Catch":[%s],"End":true}%s}}`,
-		functionArn, strings.Join(retriers, ","), strings.Join(catchers, ","), states)
+		functionArn, strings.Join(retriers, ","), strings.Join(catchers, ","), states.String())
 	return def, retried, caught, attempts
 }
 

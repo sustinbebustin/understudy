@@ -17,12 +17,10 @@ import (
 	"github.com/sustinbebustin/understudy/internal/clock"
 )
 
-// The reference: the listings as they were before they read an
-// orderedKeys. Each page collected the keys it lists from the bucket's map,
-// sorted them and scanned from the first key, which is plainly the byte
-// order and grouping of s3.md 9.1 to 9.3 and costs the whole bucket. The
-// functions below are that code unchanged, kept for the tests here: a
-// listing must report exactly what they report.
+// The reference model of the listings: each page collects the keys it lists
+// from the bucket's map, sorts them and scans from the first key, which is
+// plainly the byte order and grouping of s3.md 9.1 to 9.3 and costs the
+// whole bucket. A listing must report exactly what these functions report.
 
 // refPage is page over a sorted slice of the keys to list.
 func refPage(keys []string, q listQuery) (entries []listed, truncated bool) {

@@ -115,7 +115,7 @@ func TestParseRefusesAGlobalRegionScopeOfOtherServices(t *testing.T) {
 }
 
 // A table that lists aws-global among its extras keeps it a region of its
-// own for every service, as before the leniency: the configured name wins.
+// own for every service: the configured name wins.
 func TestParseKeepsAConfiguredGlobalRegionName(t *testing.T) {
 	table, err := aws.KnownRegions().WithExtra("aws-global")
 	if err != nil {

@@ -159,7 +159,8 @@ type TLS interface{ isTLS() }
 // TLSOff serves plain HTTP only.
 type TLSOff struct{}
 
-// SelfSigned also serves HTTPS on Listen with a generated certificate.
+// SelfSigned also serves HTTPS on Listen with certificates from a generated
+// local authority.
 type SelfSigned struct{ Listen netip.AddrPort }
 
 func (TLSOff) isTLS()     {}

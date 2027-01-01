@@ -54,10 +54,10 @@ const sesV2SimpleBody = `{"FromEmailAddress":"` + sesSender + `","Destination":{
 	`"Content":{"Simple":{"Subject":{"Data":"s"},"Body":{"Text":{"Data":"b"}}}}}`
 
 // GET /iam/policy after a send workload lists each send's action on the
-// sender's identity ARN, the resource every send declares:
-// ses:SendEmail for v1 and v2 SendEmail and
-// ses:SendRawEmail for v1 SendRawEmail, beside ses:VerifyEmailIdentity on
-// the identity it verified.
+// sender's identity ARN, the one resource of a send that names no
+// configuration set (TestSESIAMPolicyNamesTheConfigurationSet covers one that
+// does): ses:SendEmail for v1 and v2 SendEmail and ses:SendRawEmail for v1
+// SendRawEmail, beside ses:VerifyEmailIdentity on the identity it verified.
 func TestSESSendWorkloadIAMPolicy(t *testing.T) {
 	c, endpoint := adminServer(t, sesConfig(server.IAMEnforceOff))
 	if w := queryCall(t, dummy, endpoint, "ses", url.Values{"Action": {"VerifyEmailIdentity"}, "Version": {sesV1Version}, "EmailAddress": {sesSender}}); w.status != http.StatusOK {

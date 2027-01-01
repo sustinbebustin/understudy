@@ -59,9 +59,10 @@ type Service interface {
 // invocations. The handler calls it once per reset or load, when the state
 // and the clock are the new ones and the scheduler is cleared, before it
 // or the Coordinator rearms any service: a service's Rearm starts work that
-// invokes functions. A load that fails before its services rearm calls it
-// after the handler has rearmed them. The Lambda execution layer implements
-// it.
+// invokes functions. A load that fails before it replaces anything keeps
+// that order over the unchanged state; for one that fails part way the
+// handler calls it after it has rearmed the services. The Lambda execution
+// layer implements it.
 type PollerRearmer interface {
 	RearmPollers()
 }

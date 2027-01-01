@@ -22,9 +22,9 @@ const stateVersion = 6
 
 // oldestStateVersion is the oldest version Import reads. Versions 4 and 5
 // read as version 6 (ADR 0009, amendments 2026-12-26 and 2026-12-28): a
-// domain saved without key lengths answers the defaults, as it did, and
-// templates and configuration sets saved without a creation sequence are
-// numbered in the order they were saved in (numberSection).
+// domain saved without key lengths answers the defaults, and templates and
+// configuration sets saved without a creation sequence are numbered in the
+// order they were saved in (numberSection).
 const oldestStateVersion = 4
 
 // state is the SES state of one account and Region, the "ses" snapshot

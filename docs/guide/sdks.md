@@ -201,7 +201,7 @@ The AWS SDK for Rust reads neither variable. Its default HTTPS client trusts the
 SSL_CERT_FILE="$AWS_CA_BUNDLE" cargo run
 ```
 
-The certificate covers `localhost`, `127.0.0.1`, `::1` and, for S3 addressed virtual-hosted, `<bucket>.localhost`. Go, Java, Ruby, boto3 and the AWS CLI accept that last form. The TLS clients of the JavaScript, Rust, .NET and PHP SDKs accept no wildcard directly under `localhost`, so at `https://localhost:4567` they need path style; at the `https://127.0.0.1:4567` that `env --tls` prints, every SDK uses it by itself.
+The listener has two certificates from that CA: one covers `localhost`, `127.0.0.1` and `::1`, the other, for S3 addressed virtual-hosted, `<bucket>.localhost`. Go, Java, Ruby, boto3 and the AWS CLI accept that last form. The TLS clients of the JavaScript, Rust, .NET and PHP SDKs accept no wildcard directly under `localhost`, so at `https://localhost:4567` they need path style; at the `https://127.0.0.1:4567` that `env --tls` prints, every SDK uses it by itself.
 
 The CA certificate can vouch for no DNS name outside `localhost`. It is not limited in the IP addresses it can vouch for, since bun refuses a CA that is. understudy discards the CA's key once it has signed, so nobody can use that. `env --tls` refuses a listener whose CA has other constraints, and connects to nothing but this machine's loopback. It cannot tell understudy from another program on this machine that listens there with a CA of the same shape and keeps its key, so point it only at an understudy you started, and set the variables only for the programs that use understudy.
 

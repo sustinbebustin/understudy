@@ -2,6 +2,7 @@ package ses
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -53,16 +54,22 @@ const (
 	descending
 )
 
-// page is the part of items a call of l answers: at most limit of them,
-// from the one token names (the first when token is nil), and the NextToken
-// of the page after when more remain. items are sorted by key in dir, and
-// keys are unique and never empty. An empty page is an empty slice, never
-// nil: AWS answers an empty list ([], ses.md 7).
+// page sorts items in place by key in dir and returns the part of them a
+// call of l answers: at most limit of them, from the one token names (the
+// first when token is nil), and the NextToken of the page after when more
+// remain. Keys are unique and never empty. An empty page is an empty slice,
+// never nil: AWS answers an empty list ([], ses.md 7).
 func page[T any](l listing, items []T, key func(T) string, dir order, limit int, token *string) (part []T, next *string, err *awserr.Error) {
 	cut := paging.Keyset[T]
 	if dir == descending {
 		cut = paging.KeysetDescending[T]
 	}
+	slices.SortFunc(items, func(a, b T) int {
+		if dir == descending {
+			a, b = b, a
+		}
+		return strings.Compare(key(a), key(b))
+	})
 	p, markerErr := cut(paging.Listing(l), items, key, limit, token)
 	if markerErr != nil {
 		return nil, nil, l.refuse(markerErr.Marker)

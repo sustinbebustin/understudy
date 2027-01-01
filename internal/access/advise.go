@@ -51,11 +51,11 @@ type SourceKeys struct {
 }
 
 // AdviseWith is Advise with the account keys the delivery sends instead of
-// the source ARN's account as aws:SourceAccount: EventBridge sends none to
-// Lambda, S3 sends the bucket owner's account, which a bucket ARN does not
-// name (iam-enforcement-surfaces.md 8.1, 12.4), and a CloudWatch alarm
-// sends SNS aws:SourceOwner too, which a topic's default policy is
-// conditioned on (7.2).
+// the source ARN's account as aws:SourceAccount: a delivery may send none,
+// S3 sends the bucket owner's account, which a bucket ARN does not name
+// (iam-enforcement-surfaces.md 8.1, 12.4), and a CloudWatch alarm sends SNS
+// aws:SourceOwner too, which a topic's default policy is conditioned on
+// (7.2).
 func AdviseWith(stored *policydoc.Document, servicePrincipal ServicePrincipal, action registry.IAMAction, source aws.ARN, sent SourceKeys, target aws.ARN) Advice {
 	return advise(stored, servicePrincipal, action, source, sent.Account.String(), sent.Owner.String(), target)
 }

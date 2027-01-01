@@ -173,11 +173,19 @@
 // the call ends, and at the write the call's handler makes, under the
 // gate's shared side, where no reset can come between the answer and the
 // write. A call withdrawn at either point changes nothing. Nothing of a
-// dropped delivery is therefore committed to a resource created after the
-// reset, and a loaded delivery is sent by the attempt Rearm arms, not by
-// the stale one as well. What is not recalled is work already under way
-// outside a write when the reset lands: a function a synchronous invoke
+// delivery in a retired cell is therefore committed to a resource created
+// after the reset, and a loaded delivery is sent by the attempt Rearm arms,
+// not by the stale one as well. What is not recalled is work already under
+// way outside a write when the reset lands: a function a synchronous invoke
 // waits for, a POST to an HTTP endpoint. Its outcome is discarded.
+//
+// A delivery whose write has committed but which the kernel has not handed
+// over yet is in no cell a reset could retire. The reset and the load
+// therefore wait for the kernel's pending effects before they take the gate
+// (snapshot.Quiesce), so such a delivery reaches the cell they retire. The
+// wait ends after snapshot.EffectsWait of wall time; a delivery handed over
+// later than that lands in the new state and is attempted there, and the
+// server logs how many effects were left.
 //
 // What the outbox tells its reporters of an attempt (Options.Alarms,
 // Options.Notifications) follows the write that recorded it, so a reset can
@@ -188,12 +196,12 @@
 // An SNS-to-Lambda dead letter is the SQS notification envelope, which only
 // SNS can write: SNS builds it and hands it over as
 // delivery.Request.DLQMessage, and the outbox sends it as it is (sns.md
-// 7.4). Any other dead letter is the payload the target would have received: for SQS the
-// body (the SNS envelope, or the raw message with its attributes as SQS
-// message attributes, sns.md 7.4) with group and deduplication ids kept for
-// a FIFO dead-letter queue; a function's event, a topic's message, a state
-// machine execution's input or an HTTP endpoint's body otherwise, with a
-// raw HTTP notification's message
+// 7.4). Any other dead letter is the payload the target would have
+// received: for SQS the body (the SNS envelope, or the raw message with its
+// attributes as SQS message attributes, sns.md 7.4) with group and
+// deduplication ids kept for a FIFO dead-letter queue; a function's event,
+// a topic's message, a state machine execution's input or an HTTP
+// endpoint's body otherwise, with a raw HTTP notification's message
 // attributes as SQS message attributes, the HTTP form UNVERIFIED
 // (sns.http.dlq-body, sns-http-delivery.md 6.5). An HTTP control message
 // takes no dead-letter queue (sns.http.control-dlq). An events-to-events
@@ -201,13 +209,12 @@
 // would have received it (delivery.EventEntry.Envelope), which is
 // inferred, a cross-region id included (EBB-08). An S3Object delivery, or
 // an EventBus one under any other mechanism, takes no dead-letter queue:
-// its dead letter's form is not researched. An
-// EventBridge dead letter adds the String attributes RULE_ARN, TARGET_ARN,
-// ERROR_CODE, ERROR_MESSAGE and, unless the target refused the delivery on
-// its policy, RETRY_ATTEMPTS and, when retries ran out,
-// EXHAUSTED_RETRY_CONDITION (eb-rule-dlq; iam-enforcement-surfaces.md 8.4).
-// A dead letter the queue refuses
-// is dropped, both reasons journaled.
+// its dead letter's form is not researched. An EventBridge dead letter adds
+// the String attributes RULE_ARN, TARGET_ARN, ERROR_CODE, ERROR_MESSAGE
+// and, unless the target refused the delivery on its policy, RETRY_ATTEMPTS
+// and, when retries ran out, EXHAUSTED_RETRY_CONDITION (eb-rule-dlq;
+// iam-enforcement-surfaces.md 8.4). A dead letter the queue refuses is
+// dropped, both reasons journaled.
 //
 // The attempt's journal events (Delivery, Advisory, FaultInjected) and its
 // target call carry the source call's cause: the call resumes the entry's

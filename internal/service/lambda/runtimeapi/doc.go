@@ -13,7 +13,8 @@
 // 202. Bodies may be chunked; trailers are read from r.Trailer once the body
 // is consumed. Every outcome but Success is an Unhandled function error with
 // the AWS payload texts of containers.md 4.6 and lambda-api.md 8.3. A reply
-// for any invocation but the running one gets 400 InvalidInvocationId.
+// for any invocation but the running one gets 400 InvalidInvocationId, except
+// in a spoiled environment, which leaves it unanswered (below).
 //
 // Time: Lambda-Runtime-Deadline-Ms is wall time at dispatch plus what is
 // left of the timeout (all of it unless the init retry used some), and the

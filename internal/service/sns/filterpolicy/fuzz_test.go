@@ -2,7 +2,6 @@ package filterpolicy_test
 
 import (
 	"encoding/json"
-	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +10,7 @@ import (
 	"pgregory.net/rapid"
 
 	"github.com/sustinbebustin/understudy/internal/delivery"
+	"github.com/sustinbebustin/understudy/internal/fuzzseed"
 	"github.com/sustinbebustin/understudy/internal/service/sns/filterpolicy"
 )
 
@@ -133,12 +133,8 @@ func isJSONObject(body string) bool {
 // FuzzReference lets the fuzzer drive the draws of checkReference. Its seeds
 // are random draws, long enough for the check to finish.
 func FuzzReference(f *testing.F) {
-	for seed := range byte(32) {
-		draws := make([]byte, 4096)
-		if _, err := rand.NewChaCha8([32]byte{seed}).Read(draws); err != nil {
-			f.Fatal(err)
-		}
-		f.Add(draws)
+	for seed := range uint64(32) {
+		f.Add(fuzzseed.Draws(f, seed))
 	}
 	f.Fuzz(rapid.MakeFuzz(checkReference))
 }

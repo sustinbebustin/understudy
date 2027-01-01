@@ -45,7 +45,7 @@ func TestOrders(t *testing.T) {
 | `WithDockerSocketGroup(gid)` | the same, with the group given, for a daemon that is not a local unix socket |
 | `WithClock(Running{})`, `WithClock(Frozen{At: t})` | the emulator clock |
 | `WithClockScale(f)` | clock speed |
-| `WithSeed(n)` | repeatable generated identifiers |
+| `WithSeed(n)` | generated identifiers that repeat from run to run, as long as no call overlaps the work an earlier one started: settle before the call |
 | `WithSigV4Verify()` | verify request signatures |
 | `WithSnapshot(path)` | load a snapshot archive at start |
 | `WithAdminToken()` | a random admin token, sent by the wait and the helpers |

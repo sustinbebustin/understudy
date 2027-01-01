@@ -549,7 +549,7 @@ func (s *Store) publishFlushed(f *flusher, ref Ref, size int64, tmp string) erro
 	}
 	created, err := s.publishFile(ref, size, tmp, f.add)
 	if !created {
-		f.cancel()
+		f.release()
 	}
 	return err
 }

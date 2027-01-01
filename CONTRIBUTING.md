@@ -149,7 +149,7 @@ Under `-fuzz` an ASL run goes on to the 25,000-event history limit; in `just tes
 
 ## Benchmarks
 
-`internal/server/bench_*_test.go` sends signed requests through the main listener's handler of a serving emulator, in process. `internal/auth`, `internal/policydoc`, `internal/ruler` and `internal/journal` hold micro benchmarks of the parts on that path. Compare a change to a hot path before and after it, on an otherwise idle machine:
+`internal/server/bench_*_test.go` sends signed requests through the main listener's handler of a serving emulator, in process. `internal/auth`, `internal/policydoc`, `internal/ruler` and `internal/journal` hold micro benchmarks of the parts on that path. `internal/outbox` measures deliveries: a FIFO backlog (`BenchmarkFIFODelivery`) and a burst (`BenchmarkBurst`). Compare a change to a hot path before and after it, on an otherwise idle machine:
 
 ```sh
 go test -run '^$' -bench '^BenchmarkSQSCycle$/^standard$/^depth=1000$' -count 10 ./internal/server > old.txt   # then new.txt, with the change

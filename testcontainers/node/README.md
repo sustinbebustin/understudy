@@ -41,7 +41,7 @@ test("orders", async () => {
 | `withDockerSocket()` | mounts the Docker socket and adds its group (0 on Docker Desktop, whose VM owns the socket), for Lambda and DynamoDB Local; `start()` rejects with `UnderstudyDockerError` unless understudy then reports Docker enabled |
 | `withDockerSocket(gid)` | the same, with the group given, for a daemon that is not a local unix socket |
 | `withClock({ frozenAt, scale })` | the emulator clock |
-| `withSeed(n)` | repeatable generated identifiers, as a `bigint` |
+| `withSeed(n)` | generated identifiers that repeat from run to run, as long as no call overlaps the work an earlier one started: settle before the call; `n` is a `bigint` |
 | `withSigV4Verify()` | verify request signatures |
 | `withSnapshot(path)` | load a snapshot archive at start |
 | `withAdminToken()` | a random admin token, sent by the wait and the helpers |

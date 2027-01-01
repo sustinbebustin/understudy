@@ -72,8 +72,8 @@ func jsonCall(k *kerneltest.K, h http.Handler, method, path, body string) (statu
 	return rec.Code, rec.Body.String()
 }
 
-// Freeze, resume and scale each journal one clock change naming its op, as
-// they did before without one (ADR 0007: ClockChanged).
+// Freeze, resume and scale each journal one clock change naming its op
+// (ADR 0007: ClockChanged).
 func TestClockModeChangesJournalTheirOp(t *testing.T) {
 	kerneltest.Run(t, func(k *kerneltest.K) {
 		h := handler(k, "")

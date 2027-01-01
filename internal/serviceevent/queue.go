@@ -117,8 +117,12 @@ func (q *Queue) Push(parent *kernel.Call, at clock.Instant, e Event) *Queued {
 // nothing.
 //
 // The caller holds no cell lock and makes no further write before Flush
-// returns. A caller whose ctx ends stops waiting, and its events are still
-// sent; one of them sent during a later write of the same call is lost.
+// returns. A caller whose ctx ends while another drainer holds the queue
+// stops waiting, and its events are still sent. A caller that is the
+// drainer sends on its own ctx: when that ends during a latency hold, the
+// event being sent and the events up to last behind it are lost, other
+// calls' included. An event sent during a later write of its call is lost
+// too.
 func (q *Queue) Flush(ctx context.Context, last *Queued) {
 	if last == nil {
 		return

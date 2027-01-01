@@ -81,7 +81,7 @@ func FuzzEval(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, s, in string) {
 		c, err := intrinsic.Parse(s)
-		if err != nil || asltest.HugeSliceStep(s) {
+		if err != nil {
 			return
 		}
 		d := jsonx.NewDecoder([]byte(in))

@@ -397,12 +397,6 @@ func (v *V2) listEmailIdentities(_ context.Context, c *kernel.Call, in *sesv2api
 	if len(in.Filter) > 0 {
 		dir = ascending
 	}
-	slices.SortFunc(infos, func(a, b sesv2api.IdentityInfo) int {
-		if dir == ascending {
-			return strings.Compare(*a.IdentityName, *b.IdentityName)
-		}
-		return strings.Compare(*b.IdentityName, *a.IdentityName)
-	})
 	key := func(info sesv2api.IdentityInfo) string { return identityKey(*info.IdentityName) }
 	items, next, err := page(listingEmailIdentities, infos, key, dir, limit, in.NextToken)
 	if err != nil {

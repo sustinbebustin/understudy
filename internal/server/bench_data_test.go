@@ -86,7 +86,7 @@ func BenchmarkKMS(b *testing.B) {
 }
 
 // benchStored are how many parameters and secrets the read benchmarks
-// store beside the one they read.
+// store, the one they read among them.
 var benchStored = []int{1, 10_000}
 
 // BenchmarkSecretsManagerGet is one GetSecretValue.

@@ -233,67 +233,6 @@ func TestASL21MissingPathInTemplateArray(t *testing.T) {
 	d.wantShape("ASL-21", "ExecutionStarted 1<-0", "PassStateEntered 2<-0", "ExecutionFailed 3<-2")
 }
 
-// Over generated templates that nest objects and arrays, the output is the
-// template with every ".$" field, at any depth and through any array,
-// renamed and holding the value its path selects, and everything else as
-// written (stepfunctions-asl.md 4.3).
-func TestTemplateArraysProperty(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		tmpl, want := drawTemplateObject(t, 3)
-		def := passMachine(`"Parameters":` + encode(tmpl) + `,`)
-		d := newDriver(t, def, rules())
-		d.start(`{"v":42}`)
-		o := d.runToEnd(10)
-		if s, ok := o.(asl.Succeeded); !ok || !equal(s.Output, want) {
-			t.Fatalf("Parameters %s gave %#v, want output %s", encode(tmpl), o, encode(want))
-		}
-	})
-}
-
-// drawTemplateObject draws a template object at most depth containers deep
-// and the value it renders to on the input {"v":42}.
-func drawTemplateObject(t *rapid.T, depth int) (tmpl, want document.Map) {
-	tmpl, want = document.Map{}, document.Map{}
-	// A field name is used once, so no two are equal after renaming.
-	for _, key := range rapid.SliceOfDistinct(rapid.SampledFrom([]string{"a", "b", "c"}), rapid.ID).Draw(t, "keys") {
-		if rapid.Bool().Draw(t, "path") {
-			tmpl = append(tmpl, document.Entry{Key: key + ".$", Value: document.String("$.v")})
-			want = append(want, document.Entry{Key: key, Value: document.Number("42")})
-			continue
-		}
-		v, w := drawTemplateValue(t, depth-1)
-		tmpl = append(tmpl, document.Entry{Key: key, Value: v})
-		want = append(want, document.Entry{Key: key, Value: w})
-	}
-	return tmpl, want
-}
-
-// drawTemplateValue draws the value of a member without the suffix, or an
-// array element: a scalar, an object or an array.
-func drawTemplateValue(t *rapid.T, depth int) (tmpl, want document.Value) {
-	kinds := []string{"path-like string", "number", "null"}
-	if depth > 0 {
-		kinds = append(kinds, "object", "array", "array")
-	}
-	switch rapid.SampledFrom(kinds).Draw(t, "kind") {
-	case "object":
-		return drawTemplateObject(t, depth)
-	case "array":
-		n := rapid.IntRange(0, 3).Draw(t, "elements")
-		list, rendered := make(document.List, 0, n), make(document.List, 0, n)
-		for range n {
-			v, w := drawTemplateValue(t, depth-1)
-			list, rendered = append(list, v), append(rendered, w)
-		}
-		return list, rendered
-	case "number":
-		return document.Number("7"), document.Number("7")
-	case "null":
-		return document.Null{}, document.Null{}
-	}
-	return document.String("$.v"), document.String("$.v")
-}
-
 // An OutputPath through a missing member fails with the recorded "Missing
 // property" text (stepfunctions-asl.md 4.6; aws-recorded localstack@8b9a79f
 // v2/scenarios/test_base_scenarios.snapshot.json:L11164).

@@ -199,24 +199,20 @@ type claimedTask struct {
 // have dropped it: the execution started again under the same names would
 // find its task taken, not invoke it, and take this invocation's answer.
 func (s *Service) claimTask(cell *store.Cell[State], exec executionRef, task asl.TaskID) (claimedTask, bool) {
-	type found struct {
-		task claimedTask
-		ok   bool
-	}
-	got := store.Read(cell, func(st *State) found {
+	got := store.Read(cell, func(st *State) found[claimedTask] {
 		rec, ok := st.Executions[exec.key()]
 		if !ok || cell.Retired() {
-			return found{}
+			return found[claimedTask]{}
 		}
 		for _, inv := range rec.Engine.InFlight() {
 			if inv.Task == task {
 				claim, free := s.running.claim(taskKey(exec, task), exec.machine.scope)
-				return found{task: claimedTask{invoke: inv, role: rec.Run.RoleArn, claim: claim}, ok: free}
+				return found[claimedTask]{value: claimedTask{invoke: inv, role: rec.Run.RoleArn, claim: claim}, ok: free}
 			}
 		}
-		return found{}
+		return found[claimedTask]{}
 	})
-	return got.task, got.ok
+	return got.value, got.ok
 }
 
 // invokeTask invokes inv's function as the execution role, synchronously

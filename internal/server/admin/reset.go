@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -15,16 +16,17 @@ import (
 	"github.com/sustinbebustin/understudy/internal/journal"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/ref"
+	"github.com/sustinbebustin/understudy/internal/snapshot"
 )
 
 // reset drops the state a ResetRequest selects. The drain runs first,
 // outside the gate; late data, which lives outside the cells, is dropped
-// next; the cells reset together under the gate's exclusive side, and the
-// blob references the dropped cells held are released once it is free;
-// then the scheduler is cleared, the drain is lifted and every service
-// rearms from the state it kept, so no timer of the dropped state survives
-// it. The whole reset holds the state lock, so no snapshot save or load
-// interleaves with it.
+// next; once the effects of committed writes have run, the cells reset
+// together under the gate's exclusive side, and the blob references the
+// dropped cells held are released once it is free; then the scheduler is
+// cleared, the drain is lifted and every service rearms from the state it
+// kept, so no timer of the dropped state survives it. The whole reset holds
+// the state lock, so no snapshot save or load interleaves with it.
 func (h *Handler) reset(w http.ResponseWriter, r *http.Request, _ []string) {
 	var in admin.ResetRequest
 	if err := readJSON(w, r, &in, true); err != nil {
@@ -65,10 +67,12 @@ func (h *Handler) reset(w http.ResponseWriter, r *http.Request, _ []string) {
 // fault rules it removed. record reports whether the caller journals the
 // reset: always when it succeeded, and when a step failed after state was
 // dropped, since the state changed although the call answers aerr; res then
-// holds what was reset. The drain is lifted before the services rearm, as
-// in loadState, and in any case before resetState returns, so the answer
-// never reaches a caller whose next invocation the drain would still
-// refuse.
+// holds what was reset. A delivery whose write committed before the cells
+// reset is dropped with them, even one not yet handed to the outbox when
+// the reset arrived: resetCells waits for it, up to snapshot.EffectsWait.
+// The drain is lifted before the services rearm, as in loadState, and in
+// any case before resetState returns, so the answer never reaches a caller
+// whose next invocation the drain would still refuse.
 func (h *Handler) resetState(ctx context.Context, in admin.ResetRequest, selected []ref.ServiceID, scope kernel.ResetScope) (res admin.ResetResult, record bool, aerr *admin.Error) {
 	h.stateOps.Lock()
 	defer h.stateOps.Unlock()
@@ -81,23 +85,29 @@ func (h *Handler) resetState(ctx context.Context, in admin.ResetRequest, selecte
 	if lateErr != nil {
 		return admin.ResetResult{Services: late}, len(late) > 0, lateErr
 	}
-	names, dropped, cellErr := h.resetCells(selected, scope)
+	names, dropped, cellErr := h.resetCells(ctx, selected, scope)
 	releaseErr := h.releaseBlobs(dropped)
+	// The one closing sequence of every reset past its late data, whether or
+	// not the cells or the clock failed. The timers of the dropped state go
+	// first; the clock is the new state's before the pollers and the
+	// services read it; and the drain's hold ends before the services rearm,
+	// since a Rearm starts invocations at once (PollerRearmer).
+	h.o.Kernel.Timers().Scheduler().Clear()
+	var clockMode admin.ClockMode
+	var clockErr *admin.Error
+	if cellErr == nil && in.Clock {
+		clockMode, clockErr = h.restoreClock(ctx)
+	}
+	undrain()
+	h.rearm()
 	if cellErr != nil {
-		h.rebuildTimers(undrain)
 		if releaseErr != nil {
 			cellErr.Message += "; also, " + releaseErr.Message
 		}
 		reset := withMissing(names, late)
 		return admin.ResetResult{Services: reset}, len(reset) > 0, cellErr
 	}
-	res = admin.ResetResult{Services: names}
-	var clockErr *admin.Error
-	if in.Clock {
-		res.Clock, clockErr = h.restartClock(ctx, undrain)
-	} else {
-		h.rebuildTimers(undrain)
-	}
+	res = admin.ResetResult{Services: names, Clock: clockMode}
 	// The fault rules, the access record and the Hosts seen do not depend
 	// on the clock, so they are reset as asked even when restoring the
 	// clock failed.
@@ -137,13 +147,21 @@ func afterReset(names []string, clockErr, releaseErr *admin.Error) *admin.Error 
 }
 
 // resetCells resets the cells of the selected services under the gate's
-// exclusive side. It returns the services reset and the blob references
-// the dropped state held: each service's references before its reset less
-// those it still holds after, as a multiset, since a scoped reset keeps the
-// references of the scopes it leaves. On failure it returns what it reset
-// and collected so far, for the caller to release.
-func (h *Handler) resetCells(selected []ref.ServiceID, scope kernel.ResetScope) (names, dropped []string, aerr *admin.Error) {
-	release := h.o.Kernel.Gate().Exclusive()
+// exclusive side, which it takes once the effects of committed writes have
+// run (snapshot.Quiesce): a delivery not yet handed to the outbox would
+// otherwise land in the new state. The late data is gone by then, so a
+// client that disconnects does not end the wait. It returns the services
+// reset and the blob references the dropped state held: each service's
+// references before its reset less those it still holds after, as a
+// multiset, since a scoped reset keeps the references of the scopes it
+// leaves. On failure it returns what it reset and collected so far, for the
+// caller to release.
+func (h *Handler) resetCells(ctx context.Context, selected []ref.ServiceID, scope kernel.ResetScope) (names, dropped []string, aerr *admin.Error) {
+	release, pending := snapshot.Quiesce(context.WithoutCancel(ctx), h.o.Kernel.Gate(), h.o.Kernel)
+	if pending > 0 {
+		// Deferred before release, so it runs with the gate free.
+		defer h.warnEffectsLeft(ctx, "reset", pending)
+	}
 	defer release()
 	names = []string{}
 	for _, s := range h.o.Services {
@@ -163,6 +181,13 @@ func (h *Handler) resetCells(selected []ref.ServiceID, scope kernel.ResetScope) 
 		dropped = append(dropped, lost(before, after)...)
 	}
 	return names, dropped, nil
+}
+
+// warnEffectsLeft logs that a reset or snapshot load, named by action, went
+// on at snapshot.EffectsWait with pending effects of committed writes.
+func (h *Handler) warnEffectsLeft(ctx context.Context, action string, pending int) {
+	h.log.LogAttrs(ctx, slog.LevelWarn, "the state was replaced before the effects of earlier writes, such as deliveries, had run; they can reach the new state",
+		slog.String("action", action), slog.Int("pending_effects", pending), slog.Duration("waited", snapshot.EffectsWait))
 }
 
 // blobRefs lists the blob references s's state holds, one entry per
@@ -401,31 +426,17 @@ func (h *Handler) resetLate(ctx context.Context, selected []ref.ServiceID, scope
 	return reset, nil
 }
 
-// restartClock returns the clock to how serve started it, and returns the
-// mode it now runs in: the scheduler is cleared, the clock restored, the
-// drain lifted, and every service rearms its timers from the state it kept.
-func (h *Handler) restartClock(ctx context.Context, undrain func()) (admin.ClockMode, *admin.Error) {
-	k := h.o.Kernel
+// restoreClock returns the clock to how serve started it, journals the
+// change and returns the mode the clock now runs in. It leaves the timers
+// alone: resetState clears them before it and rearms them after.
+func (h *Handler) restoreClock(ctx context.Context) (admin.ClockMode, *admin.Error) {
 	at, mode := h.o.ClockStart()
-	k.Timers().Scheduler().Clear()
-	change, err := k.Clock().Restore(at, mode)
+	change, err := h.o.Kernel.Clock().Restore(at, mode)
 	if err != nil {
-		undrain()
-		h.rearm()
 		return "", internal("restoring the clock", err)
 	}
 	h.journalClock(ctx, journal.ClockRestore, change.From, change.To)
-	undrain()
-	h.rearm()
 	return modeName(change.To), nil
-}
-
-// rebuildTimers clears the scheduler, lifts the drain and rearms every
-// service from its state, dropping the timers of state that is gone.
-func (h *Handler) rebuildTimers(undrain func()) {
-	h.o.Kernel.Timers().Scheduler().Clear()
-	undrain()
-	h.rearm()
 }
 
 // rearm rebuilds every service's timers from its state.

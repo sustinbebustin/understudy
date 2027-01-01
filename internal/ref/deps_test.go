@@ -238,6 +238,9 @@ func importRules() []importRule {
 		// Never the kernel, clock, ids or store the service row allows; the
 		// service hands it times, draws and events.
 		{"internal/service/sfn/asl/...", []string{"internal/service/sfn/asl/...", "internal/protocol/smithy/document", "internal/protocol/jsonx"}},
+		// The seed corpus of the engine's fuzz targets finds its fixtures
+		// from the repository root; only tests import it.
+		{"internal/service/sfn/asl/asltest", []string{"internal/fuzzseed"}},
 		// The Lambda proxy plumbing of API Gateway's REST and HTTP APIs:
 		// the service vocabulary it shares with them, the httpevent leaf
 		// it builds the event request of, the ids leaf it derives the
@@ -355,8 +358,8 @@ func importRules() []importRule {
 		// internal/server, and coverage reads its baseline.json without
 		// importing it (ARCHITECTURE.md 2, 19).
 		{"internal/parity", []string{"internal/normalize"}},
-		// Seeds for the parser fuzz tests: the recorded requests are read as
-		// parity fixtures.
+		// What fuzz, property and cost tests share: the recorded requests are
+		// read as parity fixtures.
 		{"internal/fuzzseed", []string{"internal/parity"}},
 		// Docker-tagged checks of the release image; no runtime code.
 		{"internal/distribution", nil},

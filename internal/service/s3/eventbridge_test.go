@@ -327,8 +327,8 @@ func TestEventBridgeEventIsTimedAtTheCommit(t *testing.T) {
 
 // Writes to one bucket at once lose no event: each call's event waits for
 // its own call to leave its write, whichever call's drainer sends it
-// (serviceevent). 1024 puts from 32 goroutines lost some in most runs
-// before it did.
+// (serviceevent). Without that wait, 1024 puts from 32 goroutines lose an
+// event in some runs.
 func TestEventBridgeConcurrentWritesLoseNoEvent(t *testing.T) {
 	runBus(t, func(h *harness, b *bus, _ *recordingSink) {
 		h.createBucket("uploads")
@@ -489,7 +489,7 @@ func TestEventBridgeLostEventIsLoggedAndTheChangeStands(t *testing.T) {
 	})
 }
 
-// The service lists, last, a switch for each choice in the EventBridge
+// The service lists together a switch for each choice in the EventBridge
 // event that no recording of the project's covers, each pointing at
 // s3.md 13.3 and the recording-queue item S3-05 that would settle it: the
 // documented examples are aws-doc, the rest inferred.
@@ -508,11 +508,7 @@ func TestEventBridgeSwitches(t *testing.T) {
 		{"s3.eventbridge.null-version", "no-version-id", evidence.Inferred},
 	}
 	run(t, s3.Options{}, func(h *harness) {
-		entries := h.svc.Switches()
-		if len(entries) < len(want) {
-			h.Fatalf("Switches lists %d switches, want at least EventBridge's %d", len(entries), len(want))
-		}
-		for i, e := range entries[len(entries)-len(want):] {
+		for i, e := range h.switchesFrom(want[0].name, len(want)) {
 			w := want[i]
 			if e.Name != w.name || e.Value != w.value || e.Label != w.label {
 				h.Errorf("switch %d = %s %q %s, want %s %q %s", i, e.Name, e.Value, e.Label, w.name, w.value, w.label)

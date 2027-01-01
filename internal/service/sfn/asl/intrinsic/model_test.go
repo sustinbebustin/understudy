@@ -68,10 +68,10 @@ func rangeModel(start, end, step int64) ([]int64, bool) {
 // element, as in States.ArrayRange(5, 1, 2). AWS's answer to that is
 // unrecorded (ASL-05), so the model has none.
 //
-// Known defect, reported and not fixed here: understudy means to answer []
-// (arrayRange's comment), and does for (5, 1, 2), but answers [5] for
-// (5, 1, 10), whenever the increment is larger than the distance. The
-// properties leave these ranges out; check them against [] with the fix.
+// Known defect: understudy means to answer [] (arrayRange's comment), and
+// does for (5, 1, 2), but answers [5] for (5, 1, 10), whenever the increment
+// is larger than the distance. The properties leave these ranges out until
+// the two cases answer alike.
 func awayFromEnd(start, end, step int64) bool {
 	return (step > 0 && start > end) || (step < 0 && start < end)
 }

@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sustinbebustin/understudy/internal/fuzzseed"
 )
 
 func mustCompile(t *testing.T, pattern string, p Profile) *Pattern {
@@ -258,7 +260,7 @@ func TestSearchBudgetCoversChosenFields(t *testing.T) {
 		}
 		p := mustCompile(t, pattern, LambdaESM{})
 		var err error
-		bytes := allocated(func() { _, err = Match(p, []byte(event)) })
+		bytes := fuzzseed.Allocated(func() { _, err = Match(p, []byte(event)) })
 		if err != nil {
 			if be, ok := errors.AsType[*SearchBudgetError](err); !ok || be.Steps != maxSearchSteps {
 				t.Fatalf("%d levels, %d keys: Match = %v, want a decision or *SearchBudgetError{Steps: %d}", tc.levels, tc.extra, err, maxSearchSteps)
@@ -301,7 +303,7 @@ func TestSearchBudgetCoversBranchSetup(t *testing.T) {
 	for name, event := range events {
 		var matched bool
 		var err error
-		bytes := allocated(func() { matched, err = Match(p, []byte(event)) })
+		bytes := fuzzseed.Allocated(func() { matched, err = Match(p, []byte(event)) })
 		if matched || err != nil {
 			t.Fatalf(`%s: Match = %t, %v; want no match, since the event has no "k0"`, name, matched, err)
 		}
@@ -561,7 +563,7 @@ func TestDeepEventIsBounded(t *testing.T) {
 	p := mustCompile(t, `{"a":[2],"b":["y"]}`, EventBridge{})
 	var got bool
 	var err error
-	bytes := allocated(func() { got, err = Match(p, event) })
+	bytes := fuzzseed.Allocated(func() { got, err = Match(p, event) })
 	if err != nil || got {
 		t.Fatalf("Match = %t, %v; want false, nil", got, err)
 	}

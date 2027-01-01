@@ -28,9 +28,9 @@
 //   - Mode mirrors kernel.PrincipalMode, which this package cannot import,
 //     plus Direct for a principal's own requests. AsService carries the
 //     delivery source and the aws:SourceAccount it sends, which
-//     ResourceRequirements reports; the principal
-//     itself is the Entry's Principal in every mode, a ServicePrincipal
-//     exactly when the mode is AsService.
+//     ResourceRequirements reports; the principal itself is the Entry's
+//     Principal in every mode, a ServicePrincipal exactly when the mode is
+//     AsService.
 //   - Record refuses an Entry without a Principal, Mode, Outcome, Service or
 //     admission instant (a zero At) rather than defaulting it, and one whose
 //     Principal ParsePrincipal would not read back, so a kernel bug shows as
@@ -41,7 +41,8 @@
 //   - The recorder keeps one Use per (principal, mode, action, resource)
 //     with call and failure counts and the first and last instants, rather
 //     than every Entry, so a long session costs memory in proportion to the
-//     variety of its calls; Usage returns these aggregates.
+//     variety of its calls; Usage returns these aggregates. Uses that
+//     differ in PassedToService or GrantedByResource are kept apart.
 //   - Record keeps an Entry's Pairs when it has them: the kernel pairs each
 //     action with the resources it applies to, so CopyObject's s3:GetObject
 //     covers its source alone (iam-enforcement-surfaces.md 12.6). Without
@@ -52,7 +53,9 @@
 //     iam:PassRole on a CreateFunction that passed no role, is dropped,
 //     since the call did not use it.
 //   - Policy leaves out sts:GetCallerIdentity, which needs no permission
-//     (iam-enforcement-surfaces.md 5.1); Usage still lists its calls.
+//     (iam-enforcement-surfaces.md 5.1), and a use the resource's own
+//     policy grants (Pair.GrantedByResource, iam-evaluation.md 4.3); Usage
+//     still lists both.
 //   - Policy renders a resource whose id understudy minted as MintedPattern,
 //     the narrowest wildcard matching every AWS-form id of its type, so the
 //     document carries over to a run that mints other ids; Usage keeps the

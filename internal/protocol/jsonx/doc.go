@@ -39,9 +39,8 @@
 // of the value or already canonical. Text that is not UTF-8 is saved with
 // U+FFFD in place of each invalid byte, so state a request put there can
 // always be saved. Unmarshal is strict (unknown members, duplicate names
-// and invalid UTF-8 fail) because a persisted document
-// that does not match the running binary's types is corrupt or from
-// another schema version.
+// and invalid UTF-8 fail) because a persisted document that does not match
+// the running binary's types is corrupt or from another schema version.
 //
 // Union implements the tagged-union convention for persisted sealed sums
 // (ARCHITECTURE.md 13): a variant is written as {"kind": "<variant>",

@@ -348,8 +348,8 @@ func tokenListings() []tokenListing {
 // on v1 and BadRequestException on v2, naming the token and the operation
 // (understudy's text; AWS's answer is unrecorded, ses.md 11.4). That holds
 // for text that is no token, for a token of another listing, v1's of the
-// same resources included, and for a position, the form all six listings
-// issued and read alike before they paged by key.
+// same resources included, and for a position, the form of the tokens release
+// 0.3.0 issued for all six listings.
 func TestListingsRefuseTokensTheyDidNotIssue(t *testing.T) {
 	run(t, func(h *harness) {
 		for _, name := range []string{"one", "two"} {
@@ -370,7 +370,7 @@ func TestListingsRefuseTokensTheyDidNotIssue(t *testing.T) {
 			issued[i] = *next
 		}
 		for i, l := range listings {
-			// "MQ" is base64url of "1", the old position form.
+			// "MQ" is base64url of "1", a position token of release 0.3.0.
 			tokens := []string{"forged", "!!", "MQ"}
 			tokens = append(tokens, issued[:i]...)
 			tokens = append(tokens, issued[i+1:]...)
@@ -382,7 +382,7 @@ func TestListingsRefuseTokensTheyDidNotIssue(t *testing.T) {
 	})
 }
 
-// version5Section is a state saved before version 6: two templates and
+// version5Section is a state saved before version 6: three templates and
 // three configuration sets, in creation order, without the creation
 // sequence version 6 added.
 const version5Section = `{"identities":[],` +

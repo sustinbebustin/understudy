@@ -21,33 +21,16 @@ import (
 	"github.com/sustinbebustin/understudy/internal/store"
 )
 
-// heldInvoke makes the stub Lambda hold its first invocation until release
-// is called, and counts every invocation.
-func heldInvoke(h *harness) (calls *atomic.Int32, started <-chan struct{}, release func()) {
-	calls = new(atomic.Int32)
-	start, held := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	release = func() { once.Do(func() { close(held) }) }
-	h.answer(func(_ *kernel.Call, in *lambdaapi.InvokeInput) (*lambdaapi.InvokeOutput, *awserr.Error) {
-		if calls.Add(1) == 1 {
-			close(start)
-			<-held
-		}
-		return &lambdaapi.InvokeOutput{StatusCode: 200, Payload: in.Payload}, nil
-	})
-	return calls, start, release
-}
-
 // A Rearm that follows a reset of another account, as every admin reset
 // does, does not invoke a Lambda task again while its function runs: only
 // a snapshot load re-invokes (the StartExecution coverage note).
 func TestRearmDoesNotInvokeARunningTaskAgain(t *testing.T) {
 	run(t, func(h *harness) {
-		calls, started, release := heldInvoke(h)
-		defer release()
+		held := heldInvokes(h, answered(`{}`))
+		defer held.releaseAll()
 		machine := h.legacyTaskMachine("m", h.functionArn("f"))
 		out := must(h, sfnapi.OpStartExecution, &sfnapi.StartExecutionInput{StateMachineArn: machine, Name: new("x")})
-		<-started
+		<-held.started[0]
 		other, err := aws.ParseAccountID("999999999999")
 		if err != nil {
 			h.Fatal(err)
@@ -56,15 +39,15 @@ func TestRearmDoesNotInvokeARunningTaskAgain(t *testing.T) {
 		h.Kernel.Timers().Scheduler().Clear()
 		h.svc.Rearm(h.Clock.Now())
 		synctest.Wait()
-		if n := calls.Load(); n != 1 {
+		if n := held.calls.Load(); n != 1 {
 			h.Errorf("Invoke calls while the first runs = %d, want 1", n)
 		}
-		release()
+		held.release(0)
 		h.settled()
 		if d := h.describeExecution(out.ExecutionArn); d.Status != sfnapi.ExecutionStatusSucceeded {
 			h.Errorf("execution = %s, want SUCCEEDED", d.Status)
 		}
-		if n := calls.Load(); n != 1 {
+		if n := held.calls.Load(); n != 1 {
 			h.Errorf("Invoke calls = %d, want 1", n)
 		}
 	})

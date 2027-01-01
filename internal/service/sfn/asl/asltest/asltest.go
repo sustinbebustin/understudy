@@ -13,16 +13,14 @@ package asltest
 
 import (
 	"encoding/json"
-	"errors"
-	"io"
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sustinbebustin/understudy/internal/fuzzseed"
 )
 
 // Seed is one definition and an execution input for it, both JSON text.
@@ -45,7 +43,7 @@ func fallbackInputs() []string {
 // order is fixed, so a seed keeps its number from run to run.
 func Seeds(tb testing.TB) []Seed {
 	tb.Helper()
-	root := repoRoot(tb)
+	root := fuzzseed.Root(tb)
 	recordings := sortedGlob(tb, filepath.Join(root, "testdata", "parity", "sfn", "*"))
 	goldens := sortedGlob(tb, filepath.Join(root, "internal", "service", "sfn", "testdata", "localstack", "*.json"))
 	seeds := make([]Seed, 0, len(recordings)+len(goldens))
@@ -99,26 +97,6 @@ func walk(v any, visit func(string)) {
 		for _, key := range slices.Sorted(maps.Keys(v)) {
 			walk(v[key], visit)
 		}
-	}
-}
-
-// repoRoot is the directory holding go.mod, found upwards from the test's
-// working directory.
-func repoRoot(tb testing.TB) string {
-	tb.Helper()
-	dir, err := os.Getwd()
-	if err != nil {
-		tb.Fatalf("finding the repository root: %v", err)
-	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			tb.Fatalf("no go.mod above the test's working directory; the seed fixtures are read relative to it")
-		}
-		dir = parent
 	}
 }
 
@@ -214,49 +192,4 @@ func pair(definitions, inputs []string) []Seed {
 		}
 	}
 	return seeds
-}
-
-// sliceStep matches a slice with a step: [start:end:step].
-var sliceStep = regexp.MustCompile(`\[-?\d*:-?\d*:(\d+)\]`)
-
-// HugeSliceStep reports whether text, a path or an intrinsic call as the
-// path parser reads it, holds a slice whose positive step is within reach
-// of the largest int.
-//
-// Known defect, reported and not fixed here: such a step overflows the
-// index the slice walks an array by, which then reads the array below zero
-// and panics (jsonpath, slice.positions), so $[1::9223372036854775807] on a
-// two-element array panics. The fuzz targets stay clear of these steps so
-// that they search for anything else; delete this function,
-// HugeSliceStepIn and their callers with the fix.
-func HugeSliceStep(text string) bool {
-	for _, m := range sliceStep.FindAllStringSubmatch(text, -1) {
-		step, err := strconv.ParseUint(m[1], 10, 64)
-		if err != nil || step >= 1<<62 {
-			return true
-		}
-	}
-	return false
-}
-
-// HugeSliceStepIn reports whether a string anywhere in definition, the
-// JSON text of a state machine, is a HugeSliceStep. It reads the strings as
-// JSON decodes them, keys and repeated members included, so a step written
-// with an escape (\u0039 for 9) counts; text it cannot read as JSON counts
-// too.
-func HugeSliceStepIn(definition string) bool {
-	d := json.NewDecoder(strings.NewReader(definition))
-	d.UseNumber()
-	for {
-		token, err := d.Token()
-		if errors.Is(err, io.EOF) {
-			return false
-		}
-		if err != nil {
-			return true
-		}
-		if s, ok := token.(string); ok && HugeSliceStep(s) {
-			return true
-		}
-	}
 }

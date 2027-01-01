@@ -24,6 +24,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/blob"
 	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/docker"
+	"github.com/sustinbebustin/understudy/internal/fault"
 	"github.com/sustinbebustin/understudy/internal/identity"
 	"github.com/sustinbebustin/understudy/internal/ids"
 	"github.com/sustinbebustin/understudy/internal/journal"
@@ -261,6 +262,20 @@ func (h *execHarness) drainAll() {
 		h.Fatal(err)
 	}
 	h.x.RearmPollers()
+}
+
+// faultInternal applies action to the calls of op Lambda makes itself, as
+// often as trigger says.
+func (h *execHarness) faultInternal(op ref.OperationID, action fault.Action, trigger fault.Trigger) {
+	h.Helper()
+	if _, err := h.Faults.Add(fault.Rule{
+		Match:   fault.Match{Operations: []ref.OperationID{op}, Origin: fault.InternalOnly},
+		Phase:   fault.Request,
+		Action:  action,
+		Trigger: trigger,
+	}); err != nil {
+		h.Fatal(err)
+	}
 }
 
 // invocations returns the journal's Invocation events, oldest first.

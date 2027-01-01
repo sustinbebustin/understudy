@@ -26,8 +26,8 @@ var kmsClient = awserr.SDKv1("AWSKMS") //nolint:gochecknoglobals // a constant v
 // ARN under aws:sqs:arn, as the SQS Developer Guide documents for key
 // policies. For a delivery the caller is the delivering service principal,
 // and the call carries the delivery's source keys (kmsDeliverySourceKeys).
-// It runs before the send takes its cell, since an internal
-// call under a cell lock is a bug (ARCHITECTURE.md 8 rule 1).
+// It runs before the send takes its cell, since an internal call under a
+// cell lock is a bug (ARCHITECTURE.md 8 rule 1).
 //
 // Inferred: AWS reuses a data key for KmsDataKeyReusePeriodSeconds and
 // calls KMS only once that ends; understudy asks on every send, so a

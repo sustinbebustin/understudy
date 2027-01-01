@@ -98,14 +98,13 @@ func TestLifecycleRuleWithoutID(t *testing.T) {
 	})
 }
 
-// What stays refused next to the optional ID. A rule with neither Filter
-// nor Prefix is MalformedXML with an ID (LocalStack
+// What is refused next to the optional ID. A rule with neither Filter nor
+// Prefix is MalformedXML with an ID (LocalStack
 // test_put_bucket_lifecycle_conf_exc, step missing-filter) and so without
-// one (step missing-id, which lacks both). An empty <ID></ID> is refused as
-// it was before the absent ID was accepted: what AWS answers to it is
-// unrecorded, so this is inferred (s3.md 4.2.8, switch
-// s3.lifecycle.rule-without-id). Rules sharing an ID stay refused, and a
-// rule without an ID never collides with one.
+// one (step missing-id, which lacks both). An empty <ID></ID> is refused:
+// what AWS answers to it is unrecorded, so this is inferred (s3.md 4.2.8,
+// switch s3.lifecycle.rule-without-id). Rules sharing an ID are refused,
+// and a rule without an ID never collides with one.
 func TestLifecycleRuleIDRefusals(t *testing.T) {
 	run(t, s3.Options{}, func(h *harness) {
 		h.createBucket("rules")

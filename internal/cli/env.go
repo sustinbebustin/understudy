@@ -238,7 +238,7 @@ func peerAuthority(ctx context.Context, host, port string) (*x509.Certificate, e
 	}
 	conn, err := d.DialContext(quick, "tcp", addr)
 	if remote, ok := errors.AsType[*notLoopbackError](err); ok {
-		return nil, fmt.Errorf("the TLS listener's host %s is at %s, not on this machine's loopback, and understudy's certificate covers only localhost, names under it, 127.0.0.1 and ::1; "+
+		return nil, fmt.Errorf("the TLS listener's host %s is at %s, not on this machine's loopback, and understudy's certificates cover only localhost, names under it, 127.0.0.1 and ::1; "+
 			"env did not connect and wrote no CA file. Name one of those in --tls-endpoint", host, remote.addr)
 	}
 	if err != nil {
