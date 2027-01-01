@@ -59,9 +59,9 @@ func InferStream(contentType string, stream []byte) (Response, error) {
 // that it streams, by its response mode, nor that it wrote a prelude, by
 // preludeType. Eight NUL bytes say it instead, since no JSON holds them:
 // what precedes them is read as a prelude. Any other payload is a buffered
-// response, inferred as Infer does. AWS's runtimes always post one of the
-// marks, and what AWS makes of a custom runtime's payload with neither is
-// unrecorded (lambda-events.md 7.5).
+// response, inferred as Infer does. AWS's runtimes mark every prelude in one
+// of those ways, so an unmarked one comes from a custom runtime, and what
+// AWS makes of it is unrecorded (lambda-events.md 7.5).
 func InferUnmarked(payload []byte) (Response, error) {
 	prelude, body, ok := bytes.Cut(payload, []byte(preludeEnd))
 	if !ok {

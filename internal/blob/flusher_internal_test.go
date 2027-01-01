@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"runtime"
 	"strings"
@@ -109,13 +110,28 @@ func diskOver(t *testing.T, d *fakeDisk, limit int) *Store {
 // places is how many blobs wait for the disk.
 func places(t *testing.T, s *Store) int {
 	t.Helper()
+	f := flusherOf(t, s)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.places
+}
+
+// failures are the blobs whose flush failed and that no Sync has repaired.
+func failures(t *testing.T, s *Store) map[Ref]struct{} {
+	t.Helper()
+	f := flusherOf(t, s)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.failed)
+}
+
+func flusherOf(t *testing.T, s *Store) *flusher {
+	t.Helper()
 	m, ok := s.mode.(diskMode)
 	if !ok {
 		t.Fatalf("mode = %T, want a disk store's", s.mode)
 	}
-	m.flusher.mu.Lock()
-	defer m.flusher.mu.Unlock()
-	return m.flusher.places
+	return m.flusher
 }
 
 func mustPut(t *testing.T, s *Store, body string) Ref {
@@ -165,6 +181,46 @@ func TestSyncWaitsForEveryBlobStoredBefore(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The owner of a disk store's root closes the root once Close returns, so no
+// flush may still be using a file under it. A blob whose flush failed stays
+// recorded: Close repairs nothing.
+func TestCloseWaitsForBackgroundFlushes(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		refuse func(os.FileInfo) error
+		// failed is how many blobs Close leaves recorded as failed.
+		failed int
+	}{
+		{name: "flushed"},
+		{name: "refused", refuse: func(os.FileInfo) error { return syscall.EIO }, failed: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := &fakeDisk{gate: make(chan struct{}), refuse: tt.refuse}
+				s := diskOver(t, d, 8)
+				ref := mustPut(t, s, "body")
+				closed := make(chan error, 1)
+				go func() { closed <- s.Close() }()
+				synctest.Wait()
+				if len(closed) != 0 {
+					t.Error("Close returned while a flush was running")
+				}
+				close(d.gate)
+				if err := <-closed; err != nil {
+					t.Errorf("Close = %v", err)
+				}
+				if n := d.flushes(); n != 1 {
+					t.Errorf("the disk was asked for %d flushes before Close returned, want 1", n)
+				}
+				failed := failures(t, s)
+				if _, ok := failed[ref]; len(failed) != tt.failed || ok != (tt.failed == 1) {
+					t.Errorf("blobs recorded as failed after Close = %v, want %d", failed, tt.failed)
+				}
+			})
+		})
+	}
 }
 
 // Whoever holds a Ref can name it in an archive, also when another Put of the

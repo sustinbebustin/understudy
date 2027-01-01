@@ -113,6 +113,9 @@
 //     maximums, and a TableId derived from its path; DescribeTable alone
 //     adopts nothing. Snapshot save exports it by Local's own table list,
 //     so the load, which deletes every table of the scope, brings it back.
+//   - An on-demand table whose record holds no maximums, as one saved before
+//     state version 5 does, takes those Local describes before an
+//     UpdateTable is forwarded, which erases them in Local.
 //   - Tags follow AWS's limits: at most 50 per table, and no key starting
 //     with aws: in any letter case.
 //   - Enabling point-in-time recovery without RecoveryPeriodInDays sets 35

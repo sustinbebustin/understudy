@@ -327,8 +327,8 @@ func TestEventBridgeEventIsTimedAtTheCommit(t *testing.T) {
 
 // Writes to one bucket at once lose no event: each call's event waits for
 // its own call to leave its write, whichever call's drainer sends it
-// (serviceevent). 1024 puts from 32 goroutines lost some in most runs
-// before it did.
+// (serviceevent). Without that wait, 1024 puts from 32 goroutines lose an
+// event in some runs.
 func TestEventBridgeConcurrentWritesLoseNoEvent(t *testing.T) {
 	runBus(t, func(h *harness, b *bus, _ *recordingSink) {
 		h.createBucket("uploads")

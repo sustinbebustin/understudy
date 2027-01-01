@@ -279,15 +279,7 @@ func TestEnforceCustomerKeyStarStatement(t *testing.T) {
 		`{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::000000000000:role/key-admin"},"Action":"kms:*","Resource":"*"},` +
 		`{"Effect":"Allow","Principal":{"AWS":"*"},"Action":["kms:GenerateDataKey*","kms:Decrypt"],"Resource":"*",` +
 		`"Condition":{"StringEquals":{"kms:CallerAccount":"000000000000","kms:ViaService":"sqs.us-east-1.amazonaws.com"}}}]}`
-	body, err := json.Marshal(map[string]any{"Policy": policy, "BypassPolicyLockoutSafetyCheck": true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var created struct{ KeyMetadata struct{ Arn string } }
-	if w := jsonCall(t, dummy, endpoint, "kms", "1.1", "TrentService.CreateKey", string(body)); w.status != http.StatusOK || json.Unmarshal([]byte(w.body), &created) != nil {
-		t.Fatalf("CreateKey = %d %s", w.status, w.body)
-	}
-	key := created.KeyMetadata.Arn
+	key := createKeyWith(t, endpoint, map[string]any{"Policy": policy, "BypassPolicyLockoutSafetyCheck": true})
 	mustSQS(t, endpoint, "CreateQueue", `{"QueueName":"star-q","Attributes":{"KmsMasterKeyId":"`+key+`"}}`)
 
 	putUserPolicy(t, endpoint, allowOnly("sqs:*", ""))

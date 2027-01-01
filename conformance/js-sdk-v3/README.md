@@ -28,7 +28,7 @@ Type-check with `bun run typecheck`.
 | Variable | Effect |
 |---|---|
 | `CONFORMANCE_DYNAMODB=0` | Skips `dynamodb.test.ts`, `dynamodbstreams.test.ts` and the stream mapping case of `lambda.test.ts`, each test with the reason `DynamoDB opted out (CONFORMANCE_DYNAMODB=0)`. Unset, the file runs on DynamoDB Local, pulled on first use, and `run.sh` exits 1 unless the health document reports DynamoDB as `enabled`. |
-| `CONFORMANCE_LAMBDA_EXECUTION=0` | Skips `lambda.test.ts`, the function tests of `lambda-layers.test.ts` and the invocation tests of `apigatewayv2.test.ts` and `apigateway.test.ts`, which run functions in AWS's Python base image, and `lambda.test.ts` two in its Node.js base image, the crash and the streaming case, and need Docker and a first-use pull of each. |
+| `CONFORMANCE_LAMBDA_EXECUTION=0` | Skips `lambda.test.ts`, the function tests of `lambda-layers.test.ts`, the invocation tests of `apigatewayv2.test.ts` and `apigateway.test.ts` and the Lambda target test of `scheduler.test.ts`. They need Docker and run their functions in AWS's Python base image, except two tests of `lambda.test.ts`, the uncaught exception and the `RESPONSE_STREAM` URL, which use its Node.js base image. Each image is pulled on first use. |
 
 The suite refuses any endpoint that is not loopback http.
 
@@ -43,6 +43,7 @@ One file per service, so a fix can own one service.
 | `tests/sqs.test.ts` | SQS |
 | `tests/sns.test.ts` | SNS |
 | `tests/sns-http.test.ts` | SNS https delivery, checked by `sns-validator` and `openssl` |
+| `tests/loopback-link.test.ts` | None: the check that an SNS link is loopback, which the SNS tests run before they follow one |
 | `tests/s3.test.ts` | S3, including `lib-storage` multipart uploads, default checksums, presigned URLs, virtual-hosted and path-style addressing |
 | `tests/s3-lock.test.ts` | S3 Object Lock and SSE-C |
 | `tests/dynamodb.test.ts` | DynamoDB, DynamoDB document client |

@@ -157,10 +157,9 @@ func TestResourceRequirementsCarryTheSourceAccount(t *testing.T) {
 }
 
 // AdviseWith supplies the aws:SourceAccount the delivery sends instead of
-// the source ARN's account: EventBridge sends none to Lambda, so a
-// condition on another account is not read as a denial AWS would give for
-// a key it never sends, while a condition on aws:SourceArn still is
-// (iam-enforcement-surfaces.md 8.1, 12.4).
+// the source ARN's account. Without one, a condition on another account is
+// not read as a denial, since the key is not sent, while a condition on
+// aws:SourceArn still is (iam-enforcement-surfaces.md 8.1, 12.4).
 func TestAdviseWithSuppliesTheSourceAccountTheDeliverySends(t *testing.T) {
 	fn := "arn:aws:lambda:us-east-1:111111111111:function:worker"
 	rule := "arn:aws:events:us-east-1:111111111111:rule/nightly"

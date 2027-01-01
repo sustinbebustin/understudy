@@ -808,7 +808,7 @@ func (x *Execution) lease(ctx context.Context, r *run, fn fnVersion) (leased, *a
 	}
 	l := leased{slot: s, env: env, cold: true, init: started()}
 	s.env, s.stream = env, x.openStream(env, t, spec.LogGroup) //nolint:contextcheck // the stream's follower outlives the invocation and ends at Close
-	x.envs.locate(s, env)
+	x.envs.locate(s)
 	return l, nil
 }
 

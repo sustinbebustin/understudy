@@ -58,8 +58,9 @@ func (w *Waiters) Wait(ctx context.Context, k WaitKey) <-chan struct{} {
 // goroutine, outside the Waiters' lock, and before that Wake returns. Where
 // Wait hands the next wake to a parked operation, a subscriber stands, so
 // it misses no wake between two of its reactions, and it has been told of a
-// wake by the time the waker goes on. woke must not block. A Wake that
-// races ctx's end may still call woke once after it.
+// wake by the time the waker goes on. woke must not block. The subscription
+// is removed asynchronously once ctx ends, so any Wake shortly after may
+// still call woke.
 func (w *Waiters) Subscribe(ctx context.Context, k WaitKey, woke func()) {
 	s := &subscriber{woke: woke}
 	w.mu.Lock()

@@ -1,8 +1,9 @@
-// Package fuzzseed gives the parser fuzz tests their seeds and their memory
-// check: the request bodies of the Smithy protocol compliance corpus
+// Package fuzzseed is what fuzz, property and cost tests share: the request
+// bodies of the Smithy protocol compliance corpus
 // (third_party/smithy-protocol-tests), the requests recorded from AWS
-// (testdata/parity), draws for the rapid properties run as fuzz targets, and
-// the bytes a call allocates. Only tests import it.
+// (testdata/parity), draws for the rapid properties run as fuzz targets, the
+// repository root that fixtures are read from, and the bytes a call
+// allocates. Only tests and their support packages import it.
 package fuzzseed
 
 import (

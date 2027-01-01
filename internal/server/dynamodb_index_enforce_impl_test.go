@@ -1,7 +1,7 @@
 package server_test
 
 import (
-	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -137,31 +137,11 @@ func TestIAMPolicyNamesTheIndexAnIndexReadUsed(t *testing.T) {
 	scoresRead(t, u, endpoint, "index Query")
 	scoresRead(t, u, endpoint, "index Scan")
 	jsonCall(t, u, endpoint, "dynamodb", "1.0", "DynamoDB_20120810.DescribeContributorInsights", `{"TableName":"GameScores","IndexName":"TopScoreDateTimeIndex"}`)
-	p, err := c.IAMPolicy(t.Context(), userU)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc struct {
-		Statement []struct {
-			Action   any
-			Resource any
-		}
-	}
-	if err := json.Unmarshal(p.Document, &doc); err != nil {
-		t.Fatalf("policy %s: %v", p.Document, err)
-	}
-	granted := map[string][]string{}
-	for _, st := range doc.Statement {
-		for _, r := range asStrings(st.Resource) {
-			granted[r] = append(granted[r], asStrings(st.Action)...)
-		}
-	}
-	for resource, want := range map[string][]string{
+	want := map[string][]string{
 		scoresIndex: {"dynamodb:DescribeContributorInsights", "dynamodb:Query", "dynamodb:Scan"},
 		scoresTable: {"dynamodb:DescribeContributorInsights", "dynamodb:Scan"},
-	} {
-		if got := slices.Sorted(slices.Values(granted[resource])); !slices.Equal(got, want) {
-			t.Errorf("policy grants %q on %s, want %q (document %s)", got, resource, want, p.Document)
-		}
+	}
+	if got := granted(t, c, userU); !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+		t.Errorf("generated policy grants %v\nwant %v", got, want)
 	}
 }

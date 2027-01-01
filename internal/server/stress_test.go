@@ -124,8 +124,9 @@ type stressMessage struct {
 	Body          string `json:"Body"`
 }
 
-// drain receives and deletes every message of the queue at queueURL, and
-// returns how many times each body arrived.
+// drain receives every message of the queue at queueURL, hiding each for
+// 600 s so none is received twice by the drain, and returns how many times
+// each body arrived.
 func (c *stressClient) drain(t *testing.T, queueURL string) map[string]int {
 	t.Helper()
 	got := map[string]int{}

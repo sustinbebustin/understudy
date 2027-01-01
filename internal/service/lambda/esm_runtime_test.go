@@ -161,8 +161,8 @@ func (r *recorder) event(i int) sqsEvent {
 	return r.events[i]
 }
 
-// quiesce waits until every goroutine of the bubble is blocked and the
-// kernel has settled: the pollers' idle waits are not tracked work.
+// quiesce lets every woken goroutine of the bubble run until it blocks, then
+// settles the kernel.
 func (h *execHarness) quiesce() {
 	h.Helper()
 	synctest.Wait()
@@ -1115,14 +1115,7 @@ func TestESMSnapshotDoesNotKeepPins(t *testing.T) {
 // faultESM fails or delays the next call the pollers make to op.
 func (h *execHarness) faultESM(op ref.OperationID, action fault.Action) {
 	h.Helper()
-	if _, err := h.Faults.Add(fault.Rule{
-		Match:   fault.Match{Operations: []ref.OperationID{op}, Origin: fault.InternalOnly},
-		Phase:   fault.Request,
-		Action:  action,
-		Trigger: fault.NextN{N: 1},
-	}); err != nil {
-		h.Fatal(err)
-	}
+	h.faultInternal(op, action, fault.NextN{N: 1})
 }
 
 // firstInvocation is the journal's first Invocation event.

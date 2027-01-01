@@ -215,7 +215,9 @@ func (s slice) positions(n int) []int {
 	}
 	var out []int
 	if step > 0 {
-		for i, end := resolve(s.start, 0, 0, n), resolve(s.end, n, 0, n); i < end; i += step {
+		// A step may be as large as an int holds, so i stops at end: i+step
+		// could overflow.
+		for i, end := resolve(s.start, 0, 0, n), resolve(s.end, n, 0, n); i < end; i += min(step, end-i) {
 			out = append(out, i)
 		}
 		return out

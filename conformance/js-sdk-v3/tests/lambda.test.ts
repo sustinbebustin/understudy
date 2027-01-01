@@ -557,8 +557,9 @@ describe.skipIf(!lambdaExecutionEnabled)("Lambda Invoke", () => {
   // The Node.js runtime posts an uncaught exception and then exits. "If this
   // environment is used for a new invocation, Lambda re-initializes the
   // extension and runtime together with the next invocation" (lambda-api.md
-  // 9.6), so the exit fails no other invocation, however soon it follows. No
-  // other test uses this base image, so the first invoke may pull it.
+  // 9.6), so the exit fails no other invocation, however soon it follows. This
+  // test and the RESPONSE_STREAM one use the Node.js base image; whichever runs
+  // first may pull it, so both have the longer timeout.
   test("the invocation after an uncaught exception that ends the Node.js runtime succeeds", async () => {
     const { FunctionName: name } = await makeFunction(ECHO, {
       Runtime: "nodejs22.x",
@@ -1139,7 +1140,7 @@ exports.handler = awslambda.streamifyResponse(async (event, responseStream, _con
     expect(res.headers["content-type"]).toBe("application/json");
     expect(res.headers["customheader"]).toBe("outerspace");
     expect(res.body.toString()).toBe("Streaming with Helper \nHello 0 \nHello 1 \nHello 2 \n");
-  });
+  }, 180_000);
 
   test("a function URL without the public permission statements is forbidden", async () => {
     const { FunctionName: name } = await makeFunction();

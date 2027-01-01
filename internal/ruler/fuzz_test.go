@@ -7,13 +7,14 @@ import (
 	"io"
 	"math"
 	"math/big"
-	"math/rand/v2"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"pgregory.net/rapid"
+
+	"github.com/sustinbebustin/understudy/internal/fuzzseed"
 )
 
 // fuzzProfiles are every profile whose grammar, limits or options differ.
@@ -286,12 +287,8 @@ func TestWildcardOnEveryShortText(t *testing.T) {
 // properties in algebra_test.go. Its seeds are random draws, long enough
 // for the longest property to finish.
 func FuzzMatcherAlgebra(f *testing.F) {
-	for seed := range byte(32) {
-		draws := make([]byte, 4096)
-		if _, err := rand.NewChaCha8([32]byte{seed}).Read(draws); err != nil {
-			f.Fatal(err)
-		}
-		f.Add(draws)
+	for seed := range uint64(32) {
+		f.Add(fuzzseed.Draws(f, seed))
 	}
 	f.Fuzz(rapid.MakeFuzz(func(t *rapid.T) {
 		properties := []func(*rapid.T){checkUnion, checkComplement, checkUnrelatedBranch, checkFromEvent}

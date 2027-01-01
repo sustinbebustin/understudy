@@ -56,7 +56,8 @@ type Table struct {
 	// Maximums are the table's on-demand maximums, which Local drops on the
 	// next UpdateTable (dynamodb-local.md 6.1). Nil when the shim knows of
 	// none, as while the table is PROVISIONED and in a record saved before
-	// version 5; the table then has those Local describes.
+	// version 5; the table then has those Local describes, which the next
+	// UpdateTable records before it is forwarded (maximumsKept).
 	Maximums *Maximums `json:"maximums,omitempty"`
 }
 

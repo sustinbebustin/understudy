@@ -661,9 +661,8 @@ func lifecycleRuleLimits() fidelity.Switch[string] {
 // accepted, since AWS documents the ID as optional and its SDKs say S3
 // generates the missing one (s3.md 4.2.8). No recording puts such a rule
 // with a Filter or Prefix. An empty <ID></ID> is refused with MalformedXML,
-// as it was before the absent ID was accepted, and what AWS answers to it
-// is unrecorded too (checkLifecycleRule). S3-07 in the recording queue
-// would settle both (s3.md 15.6).
+// and what AWS answers to it is unrecorded too (checkLifecycleRule). S3-07
+// in the recording queue would settle both (s3.md 15.6).
 func lifecycleRuleWithoutID() fidelity.Switch[string] {
 	return fidelity.Switch[string]{
 		Name:    "s3.lifecycle.rule-without-id",

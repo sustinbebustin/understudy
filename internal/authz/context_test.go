@@ -216,8 +216,7 @@ func TestBuildContextRequestKeys(t *testing.T) {
 }
 
 // A delivery carries aws:SourceArn always and aws:SourceAccount when the
-// delivering service sends it: EventBridge sends none to Lambda
-// (iam-enforcement-surfaces.md 8.1, aws-doc).
+// delivering service sends it (iam-enforcement-surfaces.md 8.1).
 func TestBuildContextDeliveryKeys(t *testing.T) {
 	q := on("arn:aws:sqs:us-east-1:111122223333:q", "111122223333")
 	s3 := contextInput(identity.ServicePrincipal{Name: "s3.amazonaws.com"}, "sqs:SendMessage", q)
@@ -228,7 +227,7 @@ func TestBuildContextDeliveryKeys(t *testing.T) {
 	})
 	events := contextInput(identity.ServicePrincipal{Name: "events.amazonaws.com"}, "lambda:InvokeFunction", on("arn:aws:lambda:us-east-1:111122223333:function:f", "111122223333"))
 	events.Via = authz.Delivery{Source: arnOf("arn:aws:events:us-east-1:111122223333:rule/r")}
-	checkKeys(t, "EventBridge to Lambda", authz.BuildContext(events), map[string]presence{
+	checkKeys(t, "a delivery that sends no source account", authz.BuildContext(events), map[string]presence{
 		"aws:SourceArn":     present("arn:aws:events:us-east-1:111122223333:rule/r"),
 		"aws:SourceAccount": absent,
 	})

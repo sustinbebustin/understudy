@@ -1,7 +1,6 @@
 package server_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"slices"
@@ -123,15 +122,7 @@ func keyAllowing(principal, condition string) keyMaker {
 		policy := `{"Version":"2012-10-17","Statement":[` +
 			`{"Sid":"Enable IAM User Permissions","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::000000000000:root"},"Action":"kms:*","Resource":"*"},` +
 			`{"Sid":"Deliveries","Effect":"Allow","Principal":{"Service":"` + principal + `"},"Action":["kms:GenerateDataKey","kms:Decrypt"],"Resource":"*","Condition":` + condition + `}]}`
-		body, err := json.Marshal(map[string]string{"Policy": policy})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var created struct{ KeyMetadata struct{ Arn string } }
-		if w := jsonCall(t, dummy, endpoint, "kms", "1.1", "TrentService.CreateKey", string(body)); w.status != http.StatusOK || json.Unmarshal([]byte(w.body), &created) != nil {
-			t.Fatalf("CreateKey = %d %s", w.status, w.body)
-		}
-		return created.KeyMetadata.Arn
+		return createKeyWith(t, endpoint, map[string]any{"Policy": policy})
 	}
 }
 

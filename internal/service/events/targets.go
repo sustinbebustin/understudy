@@ -212,8 +212,8 @@ func checkBusInput(scope aws.Scope, dt busTarget, t *eventbridgeapi.Target) *aws
 // reported before a missing role: every recorded refusal named an existing
 // rule. The fan-out delivers as the role (targetRole).
 func withRole(scope aws.Scope, t Target, replaced *Target) (Target, *awserr.Error) {
-	dt, _ := targetOf(scope, t.ARN)
-	if !needsRole(dt) || t.RoleARN != nil {
+	dt, ok := targetOf(scope, t.ARN)
+	if !ok || !dt.needsRole() || t.RoleARN != nil {
 		return t, nil
 	}
 	bus, isBus := dt.(busTarget)

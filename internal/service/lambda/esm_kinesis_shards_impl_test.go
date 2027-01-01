@@ -14,7 +14,6 @@ import (
 	"github.com/sustinbebustin/understudy/internal/api/kinesisapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/fault"
-	"github.com/sustinbebustin/understudy/internal/journal"
 	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/esm"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/runtimeapi"
@@ -262,9 +261,7 @@ func TestKinesisMappingIdleShardsAreNotReadWhileAnotherRetries(t *testing.T) {
 		h.start()
 		h.put("a", lowHash, "poison")
 		h.quiesce()
-		reads := func() int {
-			return len(h.Journal.Query(journal.Filter{Operation: kinesisapi.OpGetRecords.Descriptor().ID, Limit: 10000}).Events)
-		}
+		reads := func() int { return len(esmCalls(h.execHarness, kinesisapi.OpGetRecords.Descriptor().ID)) }
 		before := reads()
 		for range 5 {
 			h.advancePolled(esm.KinesisRetryDelay)
@@ -298,9 +295,7 @@ func TestKinesisMappingArrivalReadsItsOwnShardOnly(t *testing.T) {
 			// on a stream of shards shards, once its reader has read them all.
 			reads := func(shards int32, hash string) (n int) {
 				runRealKinesis(t, esm.StreamFidelity{}, func(h *realKinesisHarness) {
-					count := func() int {
-						return len(h.Journal.Query(journal.Filter{Operation: kinesisapi.OpGetRecords.Descriptor().ID, Limit: 10000}).Events)
-					}
+					count := func() int { return len(esmCalls(h.execHarness, kinesisapi.OpGetRecords.Descriptor().ID)) }
 					h.createStream(shards)
 					h.mapStream(c.mapping)
 					h.start()

@@ -23,10 +23,10 @@
 // A disk store's Put does not wait for the disk, except that it flushes a large
 // blob, and one past the bounded number that may wait, itself. The other blobs
 // are flushed in the background, and Sync waits for those and makes the names
-// durable. So whoever persists state that names
-// blobs calls Sync before making that state durable, and after a crash drops
-// the blobs no persisted state names before storing anything: those may hold
-// partial bytes (ADR 0009, amendment 2026-12-28).
+// durable. So whoever persists state that names blobs calls Sync before making
+// that state durable, and after a crash drops the blobs no persisted state
+// names before storing anything: those may hold partial bytes (ADR 0009,
+// amendment 2026-12-28).
 //
 // A memory store keeps blobs of at most its spill threshold in memory and
 // streams larger ones to a private temporary directory that Close removes.
