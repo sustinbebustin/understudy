@@ -453,7 +453,7 @@ func TestStartEndedDuringItsCreateLeavesNoContainer(t *testing.T) {
 	}
 }
 
-// createTimeout runs from the end of the Start's context, so a slow daemon
+// CreateTimeout runs from the end of the Start's context, so a slow daemon
 // has as long to answer a create as the Start's caller waits.
 func TestStartWaitsForASlowCreateWhileItsCallerDoes(t *testing.T) {
 	d := newDaemon(t)
@@ -487,7 +487,7 @@ func TestStartWaitsForASlowCreateWhileItsCallerDoes(t *testing.T) {
 	}
 }
 
-// A create still unanswered createTimeout after the Start's context ended
+// A create still unanswered CreateTimeout after the Start's context ended
 // names no container, but the daemon may make it all the same, so Start
 // removes it by name.
 func TestStartRemovesByNameWhatAnUnansweredCreateMade(t *testing.T) {

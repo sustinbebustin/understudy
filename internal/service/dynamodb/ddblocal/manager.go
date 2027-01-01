@@ -116,7 +116,7 @@ type Manager struct {
 	cfg       Config
 	log       *slog.Logger
 	transport *http.Transport
-	// createTimeout is the package's createTimeout; a test shortens it.
+	// createTimeout is CreateTimeout; a test shortens it.
 	createTimeout time.Duration
 
 	mu    sync.Mutex
@@ -200,7 +200,7 @@ func New(cfg Config) (*Manager, error) {
 			IdleConnTimeout:     90 * time.Second,
 			DisableCompression:  true,
 		},
-		createTimeout: createTimeout,
+		createTimeout: CreateTimeout,
 		state:         stopped{},
 		launched:      none,
 	}, nil
@@ -252,7 +252,7 @@ func (m *Manager) Start(ctx context.Context) error {
 
 // Stop removes the container and closes idle connections to it. A start in
 // progress is cancelled and its container removed, once a create in flight
-// has answered or createTimeout has passed. Stopping a stopped Manager does
+// has answered or CreateTimeout has passed. Stopping a stopped Manager does
 // nothing.
 func (m *Manager) Stop(ctx context.Context) error {
 	removed := make(chan struct{})
@@ -528,9 +528,11 @@ func (m *Manager) answers(ctx context.Context, client *http.Client, endpoint *ur
 // removeTimeout bounds a removal that outlives a cancelled start.
 const removeTimeout = 30 * time.Second
 
-// createTimeout is how long a create waits for the daemon's answer once the
-// start is cancelled. Until then the create has no bound of its own.
-const createTimeout = 30 * time.Second
+// CreateTimeout is how long a create waits for the daemon's answer once the
+// start is cancelled. Until then the create has no bound of its own. A
+// shutdown cancels a start in progress, so the server gives Stop longer
+// than this.
+const CreateTimeout = 30 * time.Second
 
 // createContext is the context of the create of a start under ctx: it ends
 // timeout after ctx does, or when cancelled. It does not end with ctx,

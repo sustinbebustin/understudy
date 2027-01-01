@@ -16,6 +16,6 @@ func SetDial(m *Manager, dial func(ctx context.Context) (net.Conn, error)) {
 	m.transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) }
 }
 
-// SetCreateTimeout replaces createTimeout for m, so a test need not wait
+// SetCreateTimeout replaces CreateTimeout for m, so a test need not wait
 // that long. Call it before Start.
 func SetCreateTimeout(m *Manager, d time.Duration) { m.createTimeout = d }

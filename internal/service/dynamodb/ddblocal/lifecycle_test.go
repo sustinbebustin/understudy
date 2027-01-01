@@ -298,7 +298,7 @@ func TestStopDuringACreateRemovesWhatTheCreateMakes(t *testing.T) {
 	}
 }
 
-// TestStartWaitsForASlowCreate: createTimeout runs from the Stop that ends
+// TestStartWaitsForASlowCreate: CreateTimeout runs from the Stop that ends
 // a start, so a slow daemon has as long to answer a create as nobody stops
 // the start.
 func TestStartWaitsForASlowCreate(t *testing.T) {
@@ -326,7 +326,7 @@ func TestStartWaitsForASlowCreate(t *testing.T) {
 }
 
 // TestStopRemovesByNameWhatAnUnansweredCreateMade: a create still
-// unanswered createTimeout after the Stop that met it names no container,
+// unanswered CreateTimeout after the Stop that met it names no container,
 // but the daemon may make it all the same, so the stopped start removes it
 // by name.
 func TestStopRemovesByNameWhatAnUnansweredCreateMade(t *testing.T) {

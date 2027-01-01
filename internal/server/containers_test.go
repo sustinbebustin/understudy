@@ -19,6 +19,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/docker/dockertest"
 	"github.com/sustinbebustin/understudy/internal/service/dynamodb"
 	"github.com/sustinbebustin/understudy/internal/service/dynamodb/ddblocal"
+	"github.com/sustinbebustin/understudy/internal/service/lambda/launcher"
 	"github.com/sustinbebustin/understudy/internal/topology"
 )
 
@@ -129,6 +130,24 @@ func TestDynamoDBLocalRefusesStartsAfterStop(t *testing.T) {
 func TestUnansweredStreamedWriteEndsWithinTheShutdownGrace(t *testing.T) {
 	if spare := shutdownGrace - dynamodb.AnswerWait; spare < time.Second {
 		t.Errorf("a shutdown waits %s and an unanswered streamed write %s, leaving %s, want at least 1s", shutdownGrace, dynamodb.AnswerWait, spare)
+	}
+}
+
+// Shutdown ends the container starts in flight and waits drainTimeout for
+// them. A create that Docker never answers goes on for its package's
+// CreateTimeout after that, and what it may have made is then removed by
+// name, so the drain must leave time for that removal.
+func TestUnansweredCreateIsRemovedWithinTheDrain(t *testing.T) {
+	for _, c := range []struct {
+		container string
+		create    time.Duration
+	}{
+		{"Lambda function", launcher.CreateTimeout},
+		{"DynamoDB Local", ddblocal.CreateTimeout},
+	} {
+		if spare := drainTimeout - c.create; spare < 10*time.Second {
+			t.Errorf("a shutdown waits %s for its containers to go and an unanswered %s create %s, leaving %s, want at least 10s", drainTimeout, c.container, c.create, spare)
+		}
 	}
 }
 

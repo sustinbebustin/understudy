@@ -57,7 +57,7 @@ type Launcher struct {
 	// peerNet is the network whose address of a container Start reports
 	// as Container.Addr; "" where the topology hides it (peerNetwork).
 	peerNet string
-	// createTimeout is the package's createTimeout; a test shortens it.
+	// createTimeout is CreateTimeout; a test shortens it.
 	createTimeout time.Duration
 
 	pulls flights[imageKey, Image]
@@ -117,7 +117,7 @@ func New(client *docker.Client, opts Options) (*Launcher, error) {
 		addrs:         addrs,
 		delivery:      deliveryFor(opts.Topology),
 		peerNet:       peerNetwork(opts.Topology),
-		createTimeout: createTimeout,
+		createTimeout: CreateTimeout,
 		endpointPort:  opts.EndpointPort,
 		log:           log,
 		live:          map[string]tracked{},
@@ -128,7 +128,7 @@ func New(client *docker.Client, opts Options) (*Launcher, error) {
 // must be present (EnsureImage). On any failure after the create, the
 // container is removed again; a ctx that ends during the create is such a
 // failure, so Start returns only once the daemon has answered it, at most
-// createTimeout after ctx ended. When the daemon refuses to bind-mount the
+// CreateTimeout after ctx ended. When the daemon refuses to bind-mount the
 // code because its path is not shared with it (Docker Desktop's "Mounts
 // denied"), Start retries with the code copied in, and so does every later
 // Start.
@@ -244,10 +244,11 @@ func (l *Launcher) launch(ctx context.Context, name string, spec Spec, slot Slot
 }
 
 const (
-	// createTimeout is how long a create waits for the daemon's answer once
+	// CreateTimeout is how long a create waits for the daemon's answer once
 	// the start's context has ended. Until then the create has no bound of
-	// its own.
-	createTimeout = 30 * time.Second
+	// its own. A shutdown ends the starts in flight, so the server gives the
+	// removal of its containers longer than this.
+	CreateTimeout = 30 * time.Second
 	// discardTimeout bounds the removal of a failed start's container.
 	discardTimeout = 30 * time.Second
 )
