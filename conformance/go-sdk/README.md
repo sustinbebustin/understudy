@@ -73,6 +73,7 @@ There is one file per service, named after it, so that a fix can own one service
 | `ssm_test.go` | SSM Parameter Store |
 | `ecr_test.go` | ECR: repositories, tags, settings and policies, the empty image list, and the 501 of a pull and a login |
 | `sfn_test.go` | Step Functions |
+| `sfn_events_test.go` | Step Functions execution status change events on EventBridge |
 | `ses_test.go`, `ses_templated_test.go` | SES v1 |
 | `sesv2_test.go`, `sesv2_templates_test.go` | SES v2 |
 | `apigatewayv2_test.go`, `apigatewayv2_lifecycle_test.go` | API Gateway HTTP APIs: the control plane and Lambda proxy invocations through the execute-api path fallback |
