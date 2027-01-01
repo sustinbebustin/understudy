@@ -35,8 +35,9 @@ type AsExecutionRole struct{}
 
 // AsService is a delivery a service principal makes from Source, gated by
 // the target's resource policy, or a call the target forwards to store it,
-// such as SQS's to the key of an encrypted queue. SourceAccount is the aws:SourceAccount the
-// delivery sends, zero when it sends none (iam-enforcement-surfaces.md 8.1).
+// such as SQS's to the key of an encrypted queue. SourceAccount is the
+// aws:SourceAccount the delivery sends, zero when it sends none
+// (iam-enforcement-surfaces.md 8.1).
 type AsService struct {
 	Source        aws.ARN
 	SourceAccount aws.AccountID

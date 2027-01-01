@@ -455,8 +455,8 @@ func checkLifecycle(in *s3api.PutBucketLifecycleConfigurationInput) *awserr.Erro
 
 // checkLifecycleRule checks one rule. The MalformedXML refusals are
 // recorded (s3.md 4.2.8) except the empty ID's: an absent ID is accepted
-// (lifecycleRuleWithoutID), and an empty <ID></ID> stays refused as it was
-// before, since nothing shows what AWS answers to it.
+// (lifecycleRuleWithoutID), and an empty <ID></ID> is refused, which is
+// inferred: nothing shows what AWS answers to it.
 func checkLifecycleRule(r s3api.LifecycleRule) *awserr.Error {
 	switch {
 	case r.ID != nil && *r.ID == "",
