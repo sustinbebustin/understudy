@@ -111,16 +111,11 @@ type wantSwitch struct {
 }
 
 // TestSSECAndObjectLockSwitches: the service lists the switches of
-// s3-ssec-object-lock.md 11.4 after nine entries of its own, in that table's
-// order, each pointing at its section and its recording-queue item
-// (section 12): recorded (S3SOL-02 on 2026-11-05, the rest on 2026-11-03)
-// and settled by no scenario, since the replayer skips S3's REST requests;
-// s3.encryption.after-delete is backed by the recording of section 2. IAM
-// enforcement's S3 switches (s3.denial.text, s3.passrole.denied,
-// s3.notification.delivery-denied, s3.enforce.missing-resource,
-// s3.root.bucket-policy-lockout) follow them (iam-enforcement-surfaces.md
-// 12.8), and the EventBridge event's eight come last (s3.md 13.3;
-// TestEventBridgeSwitches).
+// s3-ssec-object-lock.md 11.4 together, in that table's order, each
+// pointing at its section and its recording-queue item (section 12):
+// recorded (S3SOL-02 on 2026-11-05, the rest on 2026-11-03) and settled by
+// no scenario, since the replayer skips S3's REST requests;
+// s3.encryption.after-delete is backed by the recording of section 2.
 func TestSSECAndObjectLockSwitches(t *testing.T) {
 	plainHTTPOps := []string{"s3.PutObject", "s3.CopyObject", "s3.CreateMultipartUpload", "s3.UploadPart", "s3.UploadPartCopy", "s3.CompleteMultipartUpload", "s3.GetObject", "s3.HeadObject", "s3.GetObjectAttributes"}
 	recorded := evidence.AWSRecorded
@@ -149,31 +144,10 @@ func TestSSECAndObjectLockSwitches(t *testing.T) {
 	}
 	run(t, s3.Options{}, func(h *harness) {
 		t := h.T
-		entries := h.svc.Switches()
-		// The switches outside 11.4 that come first: encryption after
-		// delete, cross-account access, public ACLs at create, tag limits,
-		// lifecycle rule limits, the lifecycle rule without an ID with the
-		// form of its generated one (s3.md 4.2.8), and the '+' of a copy
-		// source (one entry per label; TestCopySourcePlusSwitch).
-		// IAM enforcement's follow: the denial text, the refused pass of a
-		// replication role, the refused notification, the stored account
-		// principal, the missing resource answered before authorization,
-		// the SSE condition keys from the bucket default (one entry per
-		// label) and the root's bucket-policy lockout. The EventBridge
-		// event's are last.
-		const earlier, enforcement, eventBridge = 9, 8, 8
-		if len(entries) != earlier+len(want)+enforcement+eventBridge {
-			names := make([]string, len(entries))
-			for i, e := range entries {
-				names[i] = e.Name
-			}
-			t.Fatalf("Switches lists %d switches %v, want the earlier %d, these %d, IAM enforcement's %d and EventBridge's %d",
-				len(entries), names, earlier, len(want), enforcement, eventBridge)
-		}
-		for i, w := range want {
-			e := entries[earlier+i]
+		for i, e := range h.switchesFrom(want[0].name, len(want)) {
+			w := want[i]
 			if e.Name != w.name {
-				t.Errorf("switch %d is %s, want %s (s3-ssec-object-lock.md 11.4 order)", earlier+i, e.Name, w.name)
+				t.Errorf("switch %d of the group is %s, want %s (s3-ssec-object-lock.md 11.4 order)", i, e.Name, w.name)
 				continue
 			}
 			if e.Value != w.value || e.Label != w.label || e.Ref != "docs/research/s3-ssec-object-lock.md#"+w.anchor || e.Record != w.record || !slices.Equal(e.Ops, w.ops) {
@@ -185,8 +159,8 @@ func TestSSECAndObjectLockSwitches(t *testing.T) {
 				t.Errorf("switch %s settles %#v, want NoScenario %q", w.name, e.Settles, want)
 			}
 		}
-		after := entries[0]
-		if after.Name != "s3.encryption.after-delete" || after.Value != "default-sse-s3" || after.Label != evidence.AWSRecorded ||
+		after := h.switchesFrom("s3.encryption.after-delete", 1)[0]
+		if after.Value != "default-sse-s3" || after.Label != evidence.AWSRecorded ||
 			after.Ref != "docs/research/s3-ssec-object-lock.md#2-what-the-repos-recordings-already-settled" ||
 			after.Settles != (fidelity.NoScenario{Reason: "s3/R06/02-get-encryption-after-delete.json is recorded; the replayer skips S3's REST requests"}) {
 			t.Errorf("s3.encryption.after-delete = %+v, want value default-sse-s3, aws-recorded, the section 2 ref and its settles unchanged", after)

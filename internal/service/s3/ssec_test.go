@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/awserr"
 	"github.com/sustinbebustin/understudy/internal/blob"
 	"github.com/sustinbebustin/understudy/internal/checksum"
+	"github.com/sustinbebustin/understudy/internal/fidelity"
 	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
 	"github.com/sustinbebustin/understudy/internal/service/s3"
 )
@@ -47,6 +49,22 @@ func (h *harness) switchValue(name string) string {
 	}
 	h.Errorf("the S3 service declares no switch %s (s3-ssec-object-lock.md 11.4)", name)
 	return ""
+}
+
+// switchesFrom returns the n fidelity switches the service lists from the
+// first one named name on, so a test of a group does not depend on what is
+// listed around it. Fewer than n stop the test.
+func (h *harness) switchesFrom(name string, n int) []fidelity.Entry {
+	h.Helper()
+	entries := h.svc.Switches()
+	at := slices.IndexFunc(entries, func(e fidelity.Entry) bool { return e.Name == name })
+	if at < 0 {
+		h.Fatalf("the S3 service declares no switch %s", name)
+	}
+	if left := len(entries) - at; left < n {
+		h.Fatalf("the S3 service lists %d switches from %s on, want at least %d", left, name, n)
+	}
+	return entries[at : at+n]
 }
 
 // switchCode returns the error code a code-valued switch declares, with
