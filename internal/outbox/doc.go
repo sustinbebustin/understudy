@@ -173,11 +173,19 @@
 // the call ends, and at the write the call's handler makes, under the
 // gate's shared side, where no reset can come between the answer and the
 // write. A call withdrawn at either point changes nothing. Nothing of a
-// dropped delivery is therefore committed to a resource created after the
-// reset, and a loaded delivery is sent by the attempt Rearm arms, not by
-// the stale one as well. What is not recalled is work already under way
-// outside a write when the reset lands: a function a synchronous invoke
+// delivery in a retired cell is therefore committed to a resource created
+// after the reset, and a loaded delivery is sent by the attempt Rearm arms,
+// not by the stale one as well. What is not recalled is work already under
+// way outside a write when the reset lands: a function a synchronous invoke
 // waits for, a POST to an HTTP endpoint. Its outcome is discarded.
+//
+// A delivery whose write has committed but which the kernel has not handed
+// over yet is in no cell a reset could retire. The reset and the load
+// therefore wait for the kernel's pending effects before they take the gate
+// (snapshot.Quiesce), so such a delivery reaches the cell they retire. The
+// wait ends after snapshot.EffectsWait of wall time; a delivery handed over
+// later than that lands in the new state and is attempted there, and the
+// server logs how many effects were left.
 //
 // What the outbox tells its reporters of an attempt (Options.Alarms,
 // Options.Notifications) follows the write that recorded it, so a reset can

@@ -136,8 +136,9 @@ type Effects interface {
 	PendingEffects() (n int, changed <-chan struct{})
 }
 
-// EffectsWait is how long, in wall time, a cut waits for pending effects to
-// run before it cuts anyway and reports them (ADR 0009).
+// EffectsWait is how long, in wall time, a cut, a load or a reset waits for
+// pending effects to run before it goes on and reports them (ADR 0009, ADR
+// 0015).
 const EffectsWait = 5 * time.Second
 
 // Head is what Runtime records and restores.
@@ -375,15 +376,19 @@ func (c *Coordinator) WriteAfterCut(ctx context.Context, w io.Writer, cut *Cut, 
 // embedded one from the moment its import stores or finds it and the
 // external ones by one pin, so a concurrent delete cannot remove one the
 // load needs; runs ImportLate for each service in Manifest.LateServices,
-// leaving the other Late services' data alone; and restores the clock.
-// Under the gate it exports every Stateful service to learn the blob
-// references the state it replaces holds, restores the id streams, the
-// journal counter and the fault rules, resets every service, imports its
-// sections and retains each blob reference. With the gate released it rearms
-// every service, then releases the replaced state's references and its own
-// hold and prunes unreferenced blobs. A caller that loads into a running
-// server drains Lambda and clears the scheduler first, and lifts the
-// drain's hold through LoadWith's LoadOptions.BeforeRearm.
+// leaving the other Late services' data alone; and restores the clock. It
+// then waits up to EffectsWait, whether or not ctx ends, for the effects of
+// committed writes to run, so the deliveries of the state it replaces are
+// dropped with it rather than handed to the loaded one
+// (LoadOptions.EffectsLeft has those still pending). Under the gate it
+// exports every Stateful service to learn the blob references the state it
+// replaces holds, restores the id streams, the journal counter and the fault
+// rules, resets every service, imports its sections and retains each blob
+// reference. With the gate released it rearms every service, then releases
+// the replaced state's references and its own hold and prunes unreferenced
+// blobs. A caller that loads into a running server drains Lambda and clears
+// the scheduler first, and lifts the drain's hold through LoadWith's
+// LoadOptions.BeforeRearm.
 //
 // A failure after the blob import still releases what the load holds and
 // prunes. A failure from the first Late import on is a *LoadError: the
@@ -402,14 +407,21 @@ func (c *Coordinator) Load(ctx context.Context, a *Archive) error {
 type LoadOptions struct {
 	// BeforeRearm, when set, runs once every service has imported the
 	// archive and the gate is released, before the first Rearm; it does not
-	// run when the load fails before that, and the caller then rearms the
-	// services and lifts the hold itself. A caller that drained work off the
-	// replaced state lifts the drain's hold here: a service's Rearm can fire
-	// work at once (a due asynchronous invocation, a Step Functions task in
-	// flight, a wake of the queues an event source mapping polls), and that
-	// work must run against the loaded state, not be refused by a hold that
-	// outlives the load. The work it lets start runs beside the Rearms.
+	// run when the load fails before that, and the caller then lifts the hold
+	// and rearms the services itself: in that order when the error is not a
+	// *LoadError, since the unchanged state's work must run too. A caller that
+	// drained work off the replaced state lifts the drain's hold here: a
+	// service's Rearm can fire work at once (a due asynchronous invocation, a
+	// Step Functions task in flight, a wake of the queues an event source
+	// mapping polls), and that work must run against the loaded state, not be
+	// refused by a hold that outlives the load. The work it lets start runs
+	// beside the Rearms.
 	BeforeRearm func()
+	// EffectsLeft, when set, runs with the gate released when the load went
+	// on at EffectsWait with pending effects of committed writes, whose
+	// count it gets. Such an effect, a delivery or a wake, can still reach
+	// the loaded state, so the caller reports it.
+	EffectsLeft func(pending int)
 }
 
 // LoadWith is Load with opts.
@@ -426,7 +438,7 @@ func (c *Coordinator) LoadWith(ctx context.Context, a *Archive, opts LoadOptions
 	if err != nil {
 		return fmt.Errorf("snapshot load failed making the archive's blobs available in the blob store; the state is unchanged: %w", err)
 	}
-	replaced, le := c.replace(ctx, a.Manifest, a.Faults, p)
+	replaced, le := c.replace(ctx, a.Manifest, a.Faults, p, opts)
 	if le == nil {
 		if opts.BeforeRearm != nil {
 			opts.BeforeRearm()
@@ -519,7 +531,7 @@ func (c *Coordinator) settleBlobs(unpin func() error, replaced []string) error {
 // replace runs the late imports, restores the clock and swaps the rest of
 // the runtime head and the cells. It returns the blob references the
 // replaced cells held once they are reset, also when a later step fails.
-func (c *Coordinator) replace(ctx context.Context, m Manifest, faults []byte, p loadPlan) (replaced []string, le *LoadError) {
+func (c *Coordinator) replace(ctx context.Context, m Manifest, faults []byte, p loadPlan, opts LoadOptions) (replaced []string, le *LoadError) {
 	var loaded []ref.ServiceID
 	for _, l := range c.cfg.Late {
 		ss, captured := p.late[l.Name()]
@@ -535,7 +547,7 @@ func (c *Coordinator) replace(ctx context.Context, m Manifest, faults []byte, p 
 		return nil, &LoadError{Step: "restoring the clock", Loaded: loaded, Err: err}
 	}
 	head := Head{Clock: m.Clock, Seed: m.Seed, Positions: m.Positions, JournalNext: m.JournalNext, Faults: faults}
-	return c.importCut(head, p.cut, loaded)
+	return c.importCut(ctx, head, p.cut, loaded, opts)
 }
 
 func (c *Coordinator) cut(ctx context.Context) (a Archive, pending int, unpin func() error, err error) {
@@ -594,27 +606,37 @@ func (c *Coordinator) exportUnderGate(ctx context.Context) (head Head, sections 
 	return head, sections, pending, unpin, nil
 }
 
-// settle takes the gate's exclusive side once no effect of a committed write
-// is pending, or once EffectsWait of wall time has passed, and returns its
-// release with the count still pending. Under the exclusive side the count
-// can only fall, so a zero read there holds for the whole cut. The effects
-// themselves take the gate's shared side (an outbox enqueue is a cell
-// write), so settle waits with the gate released. If ctx ends first it
+// settle is Quiesce for the cut: if ctx ends while effects are pending it
 // returns ctx's error with the gate released.
 func (c *Coordinator) settle(ctx context.Context) (release func(), pending int, err error) {
+	release, pending = Quiesce(ctx, c.cfg.Gate, c.cfg.Effects)
+	if err := ctx.Err(); err != nil && pending > 0 {
+		release()
+		return nil, 0, fmt.Errorf("snapshot cut gave up waiting for %d pending effects of committed writes, such as deliveries, to run; nothing was saved: %w", pending, err)
+	}
+	return release, pending, nil
+}
+
+// Quiesce takes gate's exclusive side once no effect of a committed write is
+// pending, so every delivery a write produced is in the cells the caller
+// cuts or replaces. It waits until EffectsWait of wall time has passed or
+// ctx ends, then takes the gate anyway; it always returns holding the gate,
+// with its release and the count still pending. A caller past the point
+// where it can stop, as a reset or load that has dropped late data is,
+// passes a ctx that does not end (context.WithoutCancel).
+//
+// Under the exclusive side the count can only fall, so a zero read there
+// holds until release. The effects themselves take the gate's shared side
+// (an outbox enqueue is a cell write), so Quiesce waits with the gate
+// released.
+func Quiesce(ctx context.Context, gate *store.Gate, effects Effects) (release func(), pending int) {
 	wait, cancel := context.WithTimeout(ctx, EffectsWait)
 	defer cancel()
 	for {
-		release := c.cfg.Gate.Exclusive()
-		n, changed := c.cfg.Effects.PendingEffects()
-		switch {
-		case n == 0:
-			return release, 0, nil
-		case ctx.Err() != nil:
-			release()
-			return nil, 0, fmt.Errorf("snapshot cut gave up waiting for %d pending effects of committed writes, such as deliveries, to run; nothing was saved: %w", n, ctx.Err())
-		case wait.Err() != nil:
-			return release, n, nil
+		release := gate.Exclusive()
+		n, changed := effects.PendingEffects()
+		if n == 0 || wait.Err() != nil {
+			return release, n
 		}
 		release()
 		select {
@@ -624,13 +646,17 @@ func (c *Coordinator) settle(ctx context.Context) (release func(), pending int, 
 	}
 }
 
-// importCut, under the gate, exports every Stateful service to collect the
-// blob references its current state holds, restores head through
-// RestoreUnderGate, resets every service, imports its sections and retains
-// each blob reference. Once the services are reset it returns the collected
-// references, also with an error, for the caller to release.
-func (c *Coordinator) importCut(head Head, cut map[ref.ServiceID][]store.Section, loaded []ref.ServiceID) (replaced []string, le *LoadError) {
-	release := c.cfg.Gate.Exclusive()
+// importCut, once Quiesce has taken the gate, exports every Stateful service
+// to collect the blob references its current state holds, restores head
+// through RestoreUnderGate, resets every service, imports its sections and
+// retains each blob reference. Once the services are reset it returns the
+// collected references, also with an error, for the caller to release.
+func (c *Coordinator) importCut(ctx context.Context, head Head, cut map[ref.ServiceID][]store.Section, loaded []ref.ServiceID, opts LoadOptions) (replaced []string, le *LoadError) {
+	release, pending := Quiesce(context.WithoutCancel(ctx), c.cfg.Gate, c.cfg.Effects)
+	if pending > 0 && opts.EffectsLeft != nil {
+		// Deferred before release, so it runs with the gate free.
+		defer opts.EffectsLeft(pending)
+	}
 	defer release()
 	for _, s := range c.cfg.Services {
 		ss, err := s.Export()

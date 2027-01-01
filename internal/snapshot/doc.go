@@ -129,7 +129,8 @@
 //     the gate, so Cut first waits, gate released, up to EffectsWait of wall
 //     time for Effects to report none pending (ADR 0009's settle wait). A
 //     cut taken at the timeout carries the count in Cut.PendingEffects for
-//     the save to report.
+//     the save to report. A load and the admin API's reset wait the same way
+//     (Quiesce), so a delivery of the state they replace goes with it.
 //   - Read holds the whole archive in memory and requires a positive
 //     MaxBytes, which caps the decompressed stream and every entry's
 //     contents; an archive over the cap is a *SizeError even when its format
