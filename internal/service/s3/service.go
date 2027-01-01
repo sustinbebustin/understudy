@@ -429,7 +429,7 @@ func (s *Service) Scopes() []aws.Scope {
 	return out
 }
 
-// Switches lists the service's fidelity switches, last those of IAM
+// Switches lists the service's fidelity switches, among them those of IAM
 // enforcement: S3's denial text (iam-enforcement-surfaces.md 12.8), what
 // becomes of a notification its destination refuses (8.3), the SSE
 // condition keys a bucket default supplies (9.2) and the root's
