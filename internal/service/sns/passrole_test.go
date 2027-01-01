@@ -1,50 +1,13 @@
 package sns_test
 
 import (
-	"context"
 	"slices"
-	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sustinbebustin/understudy/internal/api/snsapi"
 	"github.com/sustinbebustin/understudy/internal/awserr"
-	"github.com/sustinbebustin/understudy/internal/kernel"
+	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
 )
-
-// passGate is a step 8 Authorizer that records each iam:PassRole pair it
-// is asked about, as "<role> to <iam:PassedToService>", and denies a
-// question that holds an action in deny.
-type passGate struct {
-	mu     sync.Mutex
-	deny   []string
-	passed []string
-}
-
-func (g *passGate) Authorize(_ context.Context, _ *kernel.Call, q kernel.AuthzQuery) kernel.Verdict {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	var verdict kernel.Verdict = kernel.Allowed{}
-	for _, p := range q.Pairs {
-		action := p.Action.String()
-		if r, ok := p.Resource.(kernel.ResourceARN); ok && action == "iam:PassRole" {
-			g.passed = append(g.passed, r.ARN.String()+" to "+strings.Join(q.KeysFor(p.Action)["iam:PassedToService"], ","))
-		}
-		if slices.Contains(g.deny, action) {
-			verdict = kernel.Denied{Message: "denied " + action}
-		}
-	}
-	return verdict
-}
-
-// take returns the passes asked about since the last take.
-func (g *passGate) take() []string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	out := g.passed
-	g.passed = nil
-	return out
-}
 
 const (
 	feedbackRole = "arn:aws:iam::000000000000:role/feedback"
@@ -58,13 +21,13 @@ const (
 // Authorization Reference fixes for the four (iam-enforcement-surfaces.md
 // 10.2); a call that passes no role asks for none (10.4).
 func TestRolePassingCallsAskPassRoleOnThePassedRole(t *testing.T) {
-	g := &passGate{}
+	g := &kerneltest.PassGate{}
 	runWith(t, harnessOptions{authorizer: g}, func(h *harness) {
 		topic := h.topic("plain", map[string]string{"DisplayName": "x"})
 		sub := h.subscribe(topic, "sqs", queueARN, nil)
 		must(h, snsapi.OpSetTopicAttributes, &snsapi.SetTopicAttributesInput{TopicArn: topic, AttributeName: "DisplayName", AttributeValue: new("y")})
 		must(h, snsapi.OpSetSubscriptionAttributes, &snsapi.SetSubscriptionAttributesInput{SubscriptionArn: sub, AttributeName: "RawMessageDelivery", AttributeValue: new("true")})
-		if got := g.take(); len(got) != 0 {
+		if got := g.Take(); len(got) != 0 {
 			t.Errorf("calls that pass no role asked for %v, want no iam:PassRole", got)
 		}
 
@@ -73,7 +36,7 @@ func TestRolePassingCallsAskPassRoleOnThePassedRole(t *testing.T) {
 			for i := range want {
 				want[i] += " to sns.amazonaws.com"
 			}
-			if got := g.take(); !slices.Equal(got, want) {
+			if got := g.Take(); !slices.Equal(got, want) {
 				t.Errorf("%s asked for %v, want %v", what, got, want)
 			}
 		}
@@ -97,13 +60,11 @@ func TestRolePassingCallsAskPassRoleOnThePassedRole(t *testing.T) {
 // role is not stored. That SNS answers a refused pass with it is inferred
 // (switch sns.passrole.denied, 12.8).
 func TestPassRoleDenialStoresNoRole(t *testing.T) {
-	g := &passGate{}
+	g := &kerneltest.PassGate{}
 	runWith(t, harnessOptions{authorizer: g}, func(h *harness) {
 		topic := h.topic("plain", nil)
 		sub := h.subscribe(topic, "sqs", queueARN, nil)
-		g.mu.Lock()
-		g.deny = []string{"iam:PassRole"}
-		g.mu.Unlock()
+		g.Deny = []string{"iam:PassRole"}
 		wantDenied := func(what string, err *awserr.Error) {
 			t.Helper()
 			if err == nil || err.ID.Status != 403 || err.ID.QueryCode != "AuthorizationError" {
