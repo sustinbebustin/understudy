@@ -249,7 +249,7 @@ An index described with -1 breaks Terraform: `aws_dynamodb_table` copies the mem
 
 An explicit -1 in an index block of `aws_dynamodb_table` plans a change after every apply on understudy, where Local's echoed -1 converged (observed): the answer lacks the member, and the block, an element of a set, is replaced for `0 -> -1`. Whether it converges on AWS is the unknown above. Leave the argument out instead.
 
-A table whose own maximums are lost on the next update leaves Terraform a change to plan too (observed), so the shim records them from `CreateTable` and `UpdateTable` (ADR 0009, amendment 2026-12-28) and describes them until a request changes them or the table becomes `PROVISIONED`. The last three rows of the table are Local's and are coverage notes.
+A table whose own maximums are lost on the next update leaves Terraform a change to plan too (observed), so the shim records them from `CreateTable` and `UpdateTable`, and from Local's own description for a table it holds no record of them for (ADR 0009, amendment 2026-12-28), and describes them until a request changes them or the table becomes `PROVISIONED`. The last three rows of the table are Local's and are coverage notes.
 
 **DDB-ODT-01** records it. Cost USD 0 (control plane calls only, on empty tables), about 30 minutes, most of it index builds.
 
