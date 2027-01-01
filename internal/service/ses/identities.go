@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
-	"slices"
-	"strings"
 
 	"github.com/sustinbebustin/understudy/internal/api/sesapi"
 	"github.com/sustinbebustin/understudy/internal/api/sesv2api"
@@ -314,7 +312,6 @@ func (s *Service) listIdentities(_ context.Context, c *kernel.Call, in *sesapi.L
 			}
 			return out
 		})
-		slices.SortFunc(names, func(a, b string) int { return strings.Compare(b, a) })
 	}
 	items, next, err := page(listingIdentities, names, identityKey, descending, limit, in.NextToken)
 	if err != nil {
