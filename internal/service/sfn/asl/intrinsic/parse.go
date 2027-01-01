@@ -241,10 +241,9 @@ func (p *parser) str() (arg, error) {
 	return nil, p.syntax("unterminated string", nil)
 }
 
-// path reads a path argument up to the "," or ")" that ends it, outside
-// brackets and quotes.
+// path reads a path argument up to the "," or ")" that ends it.
 func (p *parser) path() (arg, error) {
-	end := pathEnd(p.src, p.pos)
+	end := jsonpath.End(p.src, p.pos)
 	text := strings.TrimRight(p.src[p.pos:end], " ")
 	path, err := jsonpath.Parse(text, jsonpath.Plain)
 	if err != nil {
@@ -252,31 +251,4 @@ func (p *parser) path() (arg, error) {
 	}
 	p.pos = end
 	return pathArg{path: path}, nil
-}
-
-// pathEnd is the offset of the "," or ")" that ends the path at start.
-func pathEnd(s string, start int) int {
-	depth := 0
-	var quote byte
-	for i := start; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case quote != 0:
-			switch c {
-			case '\\':
-				i++
-			case quote:
-				quote = 0
-			}
-		case c == '\'' || c == '"':
-			quote = c
-		case c == '[' || c == '(':
-			depth++
-		case c == ']' || c == ')' && depth > 0:
-			depth--
-		case depth == 0 && (c == ',' || c == ')'):
-			return i
-		}
-	}
-	return len(s)
 }
