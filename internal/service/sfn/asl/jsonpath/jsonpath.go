@@ -79,8 +79,10 @@ func Parse(s string, k Kind) (Path, error) {
 // End returns the index of the "," or ")" that ends the path at s[start]
 // where the path is one of a list of arguments, or len(s) when none does. A
 // "," or ")" in the path's brackets, quoted text, function arguments or
-// filters does not end it, by the rules Parse reads those with; one escaped
-// in a shorthand name does. The path itself may still not parse.
+// filters does not end it, by the rules Parse reads those with. End does not
+// read the escapes of a shorthand name: an escaped "," or ")" there ends the
+// path, and an escaped quote or bracket opens text or a bracket as a bare
+// one does. The path itself may still not parse.
 func End(s string, start int) int {
 	return pathEnd(s, start)
 }
