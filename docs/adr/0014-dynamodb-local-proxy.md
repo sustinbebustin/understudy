@@ -158,7 +158,7 @@ Alternatives considered:
 Consequences:
 
 - Terraform and SDK clients can switch a table with indexes to on-demand and back, at the same capacity or another.
-- A switch back that names an index costs one more `DescribeTable` to Local.
+- A switch back that names an index costs one more `DescribeTable` to Local, beside the one that reads the maximums of a table whose record holds none (ADR 0009, amendment 2026-12-28).
 - A changed request loses any member the pinned model lacks, silently, so a client newer than the model can lose one on this request.
 - No recording shows that a switched table's answers read 0 at once, or that AWS takes the old capacity back. DDB-GSI-01 would settle both.
 - Local's other answers here stay and are a coverage note: an index left out of the switch keeps its old capacity, one that never had a capacity makes the switch answer 500, and so does an index capacity on a table that stays on-demand.

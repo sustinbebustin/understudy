@@ -116,9 +116,8 @@ type Manager struct {
 	cfg       Config
 	log       *slog.Logger
 	transport *http.Transport
-	// createContext is the package's createContext; a test replaces it to
-	// end a create the daemon has not answered.
-	createContext func(context.Context) (context.Context, context.CancelFunc)
+	// createTimeout is the package's createTimeout; a test shortens it.
+	createTimeout time.Duration
 
 	mu    sync.Mutex
 	state state
@@ -201,7 +200,7 @@ func New(cfg Config) (*Manager, error) {
 			IdleConnTimeout:     90 * time.Second,
 			DisableCompression:  true,
 		},
-		createContext: createContext,
+		createTimeout: createTimeout,
 		state:         stopped{},
 		launched:      none,
 	}, nil
@@ -253,7 +252,8 @@ func (m *Manager) Start(ctx context.Context) error {
 
 // Stop removes the container and closes idle connections to it. A start in
 // progress is cancelled and its container removed, once a create in flight
-// has answered. Stopping a stopped Manager does nothing.
+// has answered or createTimeout has passed. Stopping a stopped Manager does
+// nothing.
 func (m *Manager) Stop(ctx context.Context) error {
 	removed := make(chan struct{})
 	defer close(removed)
@@ -376,7 +376,7 @@ func (m *Manager) run(ctx context.Context) (running, error) {
 	if err := ctx.Err(); err != nil {
 		return running{}, err
 	}
-	createCtx, cancelCreate := m.createContext(ctx)
+	createCtx, cancelCreate := createContext(ctx, m.createTimeout)
 	created, err := m.cfg.Docker.ContainerCreate(createCtx, m.name(), cfg, host, netCfg)
 	unanswered := createCtx.Err() != nil
 	cancelCreate()
@@ -528,16 +528,27 @@ func (m *Manager) answers(ctx context.Context, client *http.Client, endpoint *ur
 // removeTimeout bounds a removal that outlives a cancelled start.
 const removeTimeout = 30 * time.Second
 
-// createTimeout bounds a create, which runs until the daemon answers even
-// when the start is cancelled.
+// createTimeout is how long a create waits for the daemon's answer once the
+// start is cancelled. Until then the create has no bound of its own.
 const createTimeout = 30 * time.Second
 
-// createContext is the context of the create of a start under ctx. It does
-// not end with ctx: a create the daemon has received may land after its
-// client gives up, even after a removal by name found nothing, and would
-// then outlive understudy. Its answer names what to remove.
-func createContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
+// createContext is the context of the create of a start under ctx: it ends
+// timeout after ctx does, or when cancelled. It does not end with ctx,
+// because a create the daemon has received may land after its client gives
+// up, even after a removal by name found nothing, and would then outlive
+// understudy. Its answer names what to remove.
+func createContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	out, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		grace, done := context.WithTimeout(out, timeout)
+		defer done()
+		<-grace.Done()
+		cancel()
+	})
+	return out, func() {
+		stop()
+		cancel()
+	}
 }
 
 // remove force-removes a container with its anonymous volumes; one already

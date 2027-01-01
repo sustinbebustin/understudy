@@ -298,40 +298,70 @@ func TestStopDuringACreateRemovesWhatTheCreateMakes(t *testing.T) {
 	}
 }
 
-// TestStartRemovesByNameWhatAnUnansweredCreateMade: a create that goes
-// unanswered until its context ends names no container, but the daemon may
-// make it all the same, so the failed start removes it by name.
-func TestStartRemovesByNameWhatAnUnansweredCreateMade(t *testing.T) {
+// TestStartWaitsForASlowCreate: createTimeout runs from the Stop that ends
+// a start, so a slow daemon has as long to answer a create as nobody stops
+// the start.
+func TestStartWaitsForASlowCreate(t *testing.T) {
 	d := presentDaemon(t)
 	m := manager(t, d, ddblocal.Config{})
 	answering(t, m, true)
-	creating, giveUp := context.WithCancel(t.Context())
-	defer giveUp()
-	ddblocal.SetCreateContext(m, func(context.Context) (context.Context, context.CancelFunc) { return creating, giveUp })
+	ddblocal.SetCreateTimeout(m, 20*time.Millisecond)
+	held, release := d.HoldNext("POST /containers/create")
+	started := make(chan error, 1)
+	go func() { started <- m.Start(t.Context()) }()
+	<-held
+	select {
+	case err := <-started:
+		release()
+		t.Fatalf("Start = %v though nobody stopped it and the daemon had not answered the create", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	release()
+	if err := <-started; err != nil {
+		t.Fatalf("Start = %v, want DynamoDB Local in the slow create's container", err)
+	}
+	if _, ok := m.Endpoint(); !ok {
+		t.Error("Endpoint after the start reports no running container")
+	}
+}
+
+// TestStopRemovesByNameWhatAnUnansweredCreateMade: a create still
+// unanswered createTimeout after the Stop that met it names no container,
+// but the daemon may make it all the same, so the stopped start removes it
+// by name.
+func TestStopRemovesByNameWhatAnUnansweredCreateMade(t *testing.T) {
+	d := presentDaemon(t)
+	m := manager(t, d, ddblocal.Config{})
+	answering(t, m, true)
+	ddblocal.SetCreateTimeout(m, 20*time.Millisecond)
 	createHeld, finishCreate := d.HoldNext("POST /containers/create")
 	started := make(chan error, 1)
 	go func() { started <- m.Start(t.Context()) }()
 	<-createHeld
 	// Only now: the start has already removed a leftover container by name.
 	removeHeld, finishRemove := d.HoldNext("DELETE /containers/{id}")
-	giveUp()
+	stopped := make(chan error, 1)
+	go func() { stopped <- m.Stop(t.Context()) }()
 	select {
 	case <-removeHeld:
-	case err := <-started:
+	case err := <-stopped:
 		finishCreate()
-		t.Fatalf("Start = %v without a removal of what its create may have made", err)
+		t.Fatalf("Stop = %v without a removal of what the create it met may have made", err)
 	}
 	finishCreate()
 	finishRemove()
-	if err := <-started; !errors.Is(err, context.Canceled) {
-		t.Errorf("Start = %v, want the unanswered create's error", err)
+	if err := <-stopped; err != nil {
+		t.Errorf("Stop = %v", err)
+	}
+	if err := <-started; !errors.Is(err, ddblocal.ErrStopped) {
+		t.Errorf("Start = %v, want the stopped start's error", err)
 	}
 	created := d.Created()
 	if len(created) != 1 {
 		t.Fatalf("the daemon created %d containers, want the held create's one", len(created))
 	}
 	if c, ok := d.Container(created[0].ID); ok {
-		t.Errorf("container %s (%s, %s) outlived the Start whose create went unanswered", c.ID, c.Name, c.State.Status)
+		t.Errorf("container %s (%s, %s) outlived the Stop whose create went unanswered", c.ID, c.Name, c.State.Status)
 	}
 }
 
