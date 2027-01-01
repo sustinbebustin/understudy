@@ -3,7 +3,6 @@ package outbox_test
 import (
 	"context"
 	"fmt"
-	"runtime"
 	"slices"
 	"strconv"
 	"testing"
@@ -16,6 +15,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/delivery"
 	"github.com/sustinbebustin/understudy/internal/fault"
+	"github.com/sustinbebustin/understudy/internal/fuzzseed"
 	"github.com/sustinbebustin/understudy/internal/identity"
 	"github.com/sustinbebustin/understudy/internal/ids"
 	"github.com/sustinbebustin/understudy/internal/journal"
@@ -37,15 +37,6 @@ var backlogs = []struct {
 	{"standard-queue", func(int) delivery.Request { return toQueue("orders", delivery.SNSManaged{}) }},
 }
 
-// allocated is the heap bytes fn allocates.
-func allocated(fn func()) uint64 {
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	fn()
-	runtime.ReadMemStats(&after)
-	return after.TotalAlloc - before.TotalAlloc
-}
-
 // A delivery into a FIFO message group reads the group's lane, not the
 // scope's whole backlog, so it costs the same whatever else is pending and
 // a burst drains in linear time. A copy of the backlog per delivery would
@@ -58,7 +49,7 @@ func TestFIFODeliveryCostDoesNotGrowWithTheBacklog(t *testing.T) {
 				stubQueues(k, func(int, *sqsapi.SendMessageInput) *awserr.Error { return nil })
 				cause := source(k)
 				deliver := func() uint64 {
-					return allocated(func() {
+					return fuzzseed.Allocated(func() {
 						for i := range sample {
 							enqueue(k, o, toFIFO("g", strconv.Itoa(i)), cause)
 						}
@@ -90,7 +81,7 @@ func TestFIFODeliveryCostDoesNotGrowWithTheBacklog(t *testing.T) {
 				q := stubQueues(k, func(int, *sqsapi.SendMessageInput) *awserr.Error { return nil })
 				cause := source(k)
 				later := k.Clock.Now().Add(time.Hour)
-				total = allocated(func() {
+				total = fuzzseed.Allocated(func() {
 					for i := range n {
 						if _, err := o.Enqueue(toFIFO("g", strconv.Itoa(i)), cause, later); err != nil {
 							k.Fatal(err)
@@ -167,12 +158,7 @@ func TestFIFOBurstKeepsOrderAndLosesNothing(t *testing.T) {
 		pending = len(o.Resources(k.Scope))
 
 		saved = true
-		// A load resets and imports under the gate's exclusive side.
-		release := k.Kernel.Gate().Exclusive()
-		o.Reset(kernel.ResetScope{})
-		err = o.Import(sections)
-		release()
-		if err != nil {
+		if err := load(k, o, sections); err != nil {
 			k.Fatal(err)
 		}
 		o.Rearm(k.Clock.Now())
@@ -277,11 +263,20 @@ func (b *bench) deliver(n int, req func(i int) delivery.Request) {
 	}
 }
 
+// sizes returns the benchmark sizes of all to run: under -short, those up
+// to 1,000.
+func sizes(all ...int) []int {
+	if !testing.Short() {
+		return all
+	}
+	return slices.DeleteFunc(all, func(n int) bool { return n > 1_000 })
+}
+
 // BenchmarkFIFODelivery measures one delivery into a FIFO group while a
 // backlog of other deliveries is pending in the scope.
 func BenchmarkFIFODelivery(b *testing.B) {
 	for _, tt := range backlogs {
-		for _, n := range []int{0, 1_000, 4_000, 16_000} {
+		for _, n := range sizes(0, 1_000, 4_000, 16_000) {
 			b.Run(fmt.Sprintf("%s/backlog=%d", tt.name, n), func(b *testing.B) {
 				x := newBench(b)
 				x.enqueue(n, tt.req, x.now.Add(24*time.Hour))
@@ -306,7 +301,7 @@ func BenchmarkBurst(b *testing.B) {
 		{"one-group", func(i int) delivery.Request { return toFIFO("g", strconv.Itoa(i)) }},
 		{"group-per-message", func(i int) delivery.Request { return toFIFO(strconv.Itoa(i), strconv.Itoa(i)) }},
 	} {
-		for _, n := range []int{500, 1_000, 2_000, largestBurst} {
+		for _, n := range sizes(500, 1_000, 2_000, largestBurst) {
 			b.Run(fmt.Sprintf("%s/n=%d", tt.name, n), func(b *testing.B) {
 				x := newBench(b)
 				b.ReportAllocs()

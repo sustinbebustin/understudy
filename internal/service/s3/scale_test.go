@@ -2,25 +2,13 @@ package s3_test
 
 import (
 	"fmt"
-	"runtime"
 	"sync"
 	"testing"
 
 	"github.com/sustinbebustin/understudy/internal/api/s3api"
+	"github.com/sustinbebustin/understudy/internal/fuzzseed"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 )
-
-// allocatedPerCall is the heap bytes each of n calls to fn allocates, on
-// average.
-func allocatedPerCall(n uint64, fn func()) uint64 {
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	for range n {
-		fn()
-	}
-	runtime.ReadMemStats(&after)
-	return (after.TotalAlloc - before.TotalAlloc) / n
-}
 
 // Listings are in byte order of the key (s3.md 9.1), and a bucket keeps
 // its keys in that order, so a page allocates what it lists whatever the
@@ -72,7 +60,11 @@ func TestListPageCostDoesNotGrowWithTheBucket(t *testing.T) {
 				if got := p.list(); got != p.want {
 					h.Fatalf("%s lists %d entries, want %d", p.name, got, p.want)
 				}
-				costs[i] = allocatedPerCall(sample, func() { p.list() })
+				costs[i] = fuzzseed.Allocated(func() {
+					for range sample {
+						p.list()
+					}
+				}) / sample
 			}
 			return costs
 		}
