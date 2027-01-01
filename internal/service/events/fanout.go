@@ -34,6 +34,12 @@ type deliveryTarget interface {
 	// events.delivery.source-account-sqs, aws-recorded, IAM-ENF-22) and a
 	// topic (inferred), iam-enforcement-surfaces.md 8.1.
 	sendsSourceAccount() bool
+	// needsRole reports whether the target needs a RoleArn, as whose session
+	// EventBridge delivers to it (targetRole): an event bus
+	// (eventbridge-buses.md 6.2) and a state machine (aws-recorded, SFN-09;
+	// stepfunctions-api.md 10.1). A function, queue or topic is delivered to
+	// as events.amazonaws.com, by its resource policy.
+	needsRole() bool
 }
 
 // payloadTarget is a deliveryTarget that receives the payload the stored
@@ -109,6 +115,12 @@ func (busTarget) sendsSourceAccount() bool { return false }
 // target's RoleArn session starts the execution
 // (iam-enforcement-surfaces.md 8.4).
 func (stateMachineTarget) sendsSourceAccount() bool { return false }
+
+func (functionTarget) needsRole() bool     { return false }
+func (queueTarget) needsRole() bool        { return false }
+func (topicTarget) needsRole() bool        { return false }
+func (stateMachineTarget) needsRole() bool { return true }
+func (busTarget) needsRole() bool          { return true }
 
 func (f functionTarget) receiver(body []byte, _ *Target, _ envelope.Event, _ mintID) (delivery.Target, error) {
 	return delivery.LambdaFunction{ARN: f.function, Event: body, Invocation: delivery.InvocationEvent}, nil
@@ -374,7 +386,7 @@ func (f *fanOut) send(r ruleRef, t *Target, dt deliveryTarget, ev envelope.Event
 		return
 	}
 	req := delivery.Request{Source: r.arn(), Mechanism: dt.mechanism(), Policy: retryPolicy(t.Retry), Target: receiver}
-	if needsRole(dt) {
+	if dt.needsRole() {
 		req.As = targetRole(t)
 	}
 	if dt.sendsSourceAccount() {
@@ -388,19 +400,6 @@ func (f *fanOut) send(r ruleRef, t *Target, dt deliveryTarget, ev envelope.Event
 		}
 	}
 	f.requests = append(f.requests, req)
-}
-
-// needsRole reports whether a target of kind dt needs a RoleArn, as whose
-// session EventBridge delivers to it (targetRole): an event bus
-// (eventbridge-buses.md 6.2) and a state machine (aws-recorded, SFN-09;
-// stepfunctions-api.md 10.1). A function, queue or topic is delivered to as
-// events.amazonaws.com, by its resource policy.
-func needsRole(dt deliveryTarget) bool {
-	switch dt.(type) {
-	case busTarget, stateMachineTarget:
-		return true
-	}
-	return false
 }
 
 // targetRole is whom a target t that needs a role (needsRole) is delivered
