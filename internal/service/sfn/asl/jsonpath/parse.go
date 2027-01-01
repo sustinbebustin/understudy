@@ -634,6 +634,36 @@ func bareWord(text string) bool {
 	}) < 0
 }
 
+// pathEnd is End. What follows "[" or "[?" in parentheses is a filter, and
+// any other parentheses hold a function's arguments, as bracket and dotName
+// read them.
+func pathEnd(s string, start int) int {
+	brackets := 0
+	for i := start; i < len(s); i++ {
+		switch s[i] {
+		case '\'', '"':
+			i = delimitedEnd(s, i)
+		case '[':
+			brackets++
+		case ']':
+			brackets--
+		case '(':
+			skip := skipQuoted
+			if i > start && (s[i-1] == '[' || s[i-1] == '?') {
+				skip = skipFilterLiteral
+			}
+			if i = matching(s, i, skip); i < 0 {
+				return len(s)
+			}
+		case ',', ')':
+			if brackets <= 0 {
+				return i
+			}
+		}
+	}
+	return len(s)
+}
+
 // matching returns the index of the ")" closing the "(" at open, -1 when
 // there is none. skip finds the text whose parentheses do not count: for the
 // index of its first byte it returns that of its last, past the end of s

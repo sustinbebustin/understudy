@@ -2,6 +2,7 @@ package intrinsic_test
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/sustinbebustin/understudy/internal/service/sfn/asl/intrinsic"
@@ -46,5 +47,40 @@ func TestParseRefusesBadArguments(t *testing.T) {
 	var un *jsonpath.UnsupportedError
 	if !errors.As(err, &un) || un.Construct != "&&" {
 		t.Errorf("Parse with a multi-clause filter argument = %v, want it to wrap the *jsonpath.UnsupportedError", err)
+	}
+}
+
+// Brackets and quotes in a filter's regular expression are its own, so the
+// argument ends after the filter, which is refused as it is outside a call.
+func TestParseKeepsAFilterArgumentWhole(t *testing.T) {
+	for _, path := range []string{
+		`$.a[?(@.b =~ /x\)\)/)]`,
+		`$.a[?(@.b =~ /a\)\),x/)]`,
+		`$.a[?(@.b =~ /a\]\]x/)]`,
+		`$.a[?(@.b =~ /^\(x/)]`,
+		"$.a[?(@.b =~ /it's/)]",
+	} {
+		for _, s := range []string{"States.Format('{}', " + path + ")", "States.Format('{}{}', " + path + ", 'c')"} {
+			_, err := intrinsic.Parse(s)
+			un, ok := errors.AsType[*jsonpath.UnsupportedError](err)
+			if !ok || un.Path != path {
+				t.Errorf("Parse(%q) = %v, want it to wrap a *jsonpath.UnsupportedError for %q", s, err, path)
+			}
+		}
+	}
+}
+
+// A path argument ends at the first "," or ")" outside its brackets and
+// quotes.
+func TestPathArgumentEndsBeforeTheNext(t *testing.T) {
+	input := decode(t, `{"a":{"b":1},"c,)]":2,"d":[3,4]}`)
+	const s = "States.Array($.a.b, $['c,)]'] , $.d[0,1], States.ArrayLength($.d), 'e')"
+	c, err := intrinsic.Parse(s)
+	if err != nil {
+		t.Fatalf("Parse(%q) = %v, want a call", s, err)
+	}
+	got, err := c.Eval(input, input, fixed{})
+	if want := decode(t, `[1,2,[3,4],2,"e"]`); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("%s = %v, %v; want %v", s, got, err, want)
 	}
 }
