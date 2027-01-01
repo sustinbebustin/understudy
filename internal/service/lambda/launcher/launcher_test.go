@@ -453,24 +453,59 @@ func TestStartEndedDuringItsCreateLeavesNoContainer(t *testing.T) {
 	}
 }
 
-// A create that goes unanswered until its context ends names no container,
-// but the daemon may make it all the same, so Start removes it by name.
+// createTimeout runs from the end of the Start's context, so a slow daemon
+// has as long to answer a create as the Start's caller waits.
+func TestStartWaitsForASlowCreateWhileItsCallerDoes(t *testing.T) {
+	d := newDaemon(t)
+	l := newLauncher(t, d, bridge())
+	launcher.SetCreateTimeout(l, 20*time.Millisecond)
+	held, release := d.HoldNext("POST /containers/create")
+	s := spec(t)
+	type result struct {
+		c   launcher.Container
+		err error
+	}
+	started := make(chan result, 1)
+	go func() {
+		c, err := l.Start(t.Context(), s, slot())
+		started <- result{c, err}
+	}()
+	<-held
+	select {
+	case got := <-started:
+		release()
+		t.Fatalf("Start = %v while its caller still waited and the daemon had not answered the create", got.err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	release()
+	got := <-started
+	if got.err != nil {
+		t.Fatalf("Start = %v, want the container of the slow create", got.err)
+	}
+	if c, live := d.Container(got.c.ID); !live || !c.State.Running {
+		t.Errorf("container %q: present %t, running %t; want it running", got.c.ID, live, c.State.Running)
+	}
+}
+
+// A create still unanswered createTimeout after the Start's context ended
+// names no container, but the daemon may make it all the same, so Start
+// removes it by name.
 func TestStartRemovesByNameWhatAnUnansweredCreateMade(t *testing.T) {
 	d := newDaemon(t)
 	l := newLauncher(t, d, bridge())
-	creating, giveUp := context.WithCancel(t.Context())
-	defer giveUp()
-	launcher.SetCreateContext(l, func(context.Context) (context.Context, context.CancelFunc) { return creating, giveUp })
+	launcher.SetCreateTimeout(l, 20*time.Millisecond)
 	createHeld, finishCreate := d.HoldNext("POST /containers/create")
 	removeHeld, finishRemove := d.HoldNext("DELETE /containers/{id}")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	s := spec(t)
 	started := make(chan error, 1)
 	go func() {
-		_, err := l.Start(t.Context(), s, slot())
+		_, err := l.Start(ctx, s, slot())
 		started <- err
 	}()
 	<-createHeld
-	giveUp()
+	cancel()
 	select {
 	case <-removeHeld:
 	case err := <-started:
