@@ -308,10 +308,10 @@ func (c *messageChunk) hidden(now clock.Instant) bool {
 func (ms *Messages) receivableGroups(now clock.Instant) iter.Seq[*messageGroup] {
 	if !ms.indexed() {
 		ms.groups = &groupIndex{groups: map[string]*messageGroup{}}
+		ms.groupsRevision = ms.groups.revision
 		for _, m := range ms.all() {
 			ms.groups.add(m)
 		}
-		ms.groupsRevision = ms.groups.revision
 	}
 	return ms.groups.receivable(now, func(p position) *Message { return ms.message(ms.seek(p)) })
 }
@@ -321,31 +321,40 @@ func (ms *Messages) indexed() bool {
 	return ms.groups != nil && ms.groups.revision == ms.groupsRevision
 }
 
+// reindex has f make the change to groups that goes with a change to the
+// messages of ms, and moves the revision on so that only ms holds it. An
+// index that does not describe ms is left alone. Nothing else changes the
+// messages groups lists.
+func (ms *Messages) reindex(f func(*groupIndex)) {
+	if !ms.indexed() {
+		return
+	}
+	f(ms.groups)
+	ms.groups.revision++
+	ms.groupsRevision = ms.groups.revision
+}
+
 // unindex takes the messages at the ascending indices at, about to leave
 // ms, out of groups. Many at once drop the index instead, as taking them
 // out one by one could cost their number squared; the next receive builds
 // it again.
 func (ms *Messages) unindex(at []int) {
-	switch {
-	case !ms.indexed():
-	case len(at) > messageChunkSize:
+	if len(at) > messageChunkSize {
 		ms.groups = nil
-	default:
-		for _, m := range ms.pick(at) {
-			ms.groups.remove(m)
-		}
-		ms.groupsRevision = ms.groups.revision
+		return
 	}
+	ms.reindex(func(x *groupIndex) {
+		for _, m := range ms.pick(at) {
+			x.remove(m)
+		}
+	})
 }
 
 // change returns message i of a working copy for a change in place,
 // copying the chunk that holds it first while that is not the copy's own.
 func (ms *Messages) change(i int) *Message {
 	k, j := ms.locate(i)
-	if ms.indexed() {
-		ms.groups.change(ms.message(k, j))
-		ms.groupsRevision = ms.groups.revision
-	}
+	ms.reindex(func(x *groupIndex) { x.change(ms.message(k, j)) })
 	if k == len(ms.chunks) {
 		ms.ownTail()
 		return &ms.tail[j]
@@ -365,10 +374,7 @@ func (ms *Messages) push(m Message) *Message {
 	ms.admit(&m, ms.IsZero())
 	ms.tail = append(ms.tail, m)
 	last := &ms.tail[len(ms.tail)-1]
-	if ms.indexed() {
-		ms.groups.add(last)
-		ms.groupsRevision = ms.groups.revision
-	}
+	ms.reindex(func(x *groupIndex) { x.add(last) })
 	if len(ms.tail) == messageChunkSize {
 		ms.seal()
 	}

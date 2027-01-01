@@ -7,6 +7,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/api/kmsapi"
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awserr"
+	"github.com/sustinbebustin/understudy/internal/identity"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/registry"
 	"github.com/sustinbebustin/understudy/internal/store"
@@ -150,8 +151,10 @@ func keyResolved[In any](s *Service, resolve func(*kernel.Call, string) []aws.AR
 // principals through the service alone (managedKey.policy), so an identity
 // policy need not (iam-evaluation.md 4.3). The DescribeKey CloudWatch Logs
 // forwards on aws/s3 is not one: the key's policy leaves it to the caller's
-// identity policies. Nor is the call SQS forwards for a delivery: the policy
-// grants no service principal (iam-enforcement-surfaces.md 7.1).
+// identity policies. Nor is a call for another account's principal, which
+// the policy's kms:CallerAccount leaves out, or the call SQS forwards for a
+// delivery: the policy grants no service principal
+// (iam-enforcement-surfaces.md 7.1).
 func (s *Service) managedKeyGrants(c *kernel.Call, key aws.ARN) bool {
 	if _, delivery := c.ForwardedDelivery(); delivery {
 		return false
@@ -160,6 +163,9 @@ func (s *Service) managedKeyGrants(c *kernel.Call, key aws.ARN) bool {
 	id, isKey := strings.CutPrefix(key.Resource, "key/")
 	scope, serr := aws.ScopeOf(key)
 	if !forwarded || !isKey || serr != nil {
+		return false
+	}
+	if account, ok := identity.AccountOf(c.Principal()); !ok || account != scope.Account {
 		return false
 	}
 	m, managed := s.managedKeyOf(scope, id)

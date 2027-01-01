@@ -26,9 +26,9 @@ type position uint64
 // the working copies of a queue share it. revision tells a working copy
 // that was stored back from one that was dropped: the index describes only
 // the Messages that hold its current revision, and any other builds a new
-// one (Messages.receivableGroups). Every change to the messages moves the
-// revision on. Opening and closing groups does not, as all that hold the
-// revision hold the same messages.
+// one (Messages.receivableGroups). Messages.reindex moves the revision on
+// with every change to the messages. Opening and closing groups does not, as
+// all that hold the revision hold the same messages.
 type groupIndex struct {
 	groups map[string]*messageGroup
 	// open lists the open groups by their first message's position, the
@@ -55,7 +55,6 @@ func byFirst(g *messageGroup, p position) int { return cmp.Compare(g.at[0], p) }
 
 // add adds m, the newest message of the queue.
 func (x *groupIndex) add(m *Message) {
-	x.revision++
 	if g, ok := x.groups[m.GroupID]; ok {
 		g.at = append(g.at, m.pos)
 		return
@@ -67,7 +66,6 @@ func (x *groupIndex) add(m *Message) {
 
 // change notes that m, which is in the index, is about to change.
 func (x *groupIndex) change(m *Message) {
-	x.revision++
 	if g := x.groups[m.GroupID]; g.at[0] == m.pos && g.slot != isOpen {
 		x.lookAgain(g)
 	}
@@ -77,7 +75,6 @@ func (x *groupIndex) change(m *Message) {
 // loses its first message moves back in the order to where its next one
 // puts it.
 func (x *groupIndex) remove(m *Message) {
-	x.revision++
 	g := x.groups[m.GroupID]
 	first := g.at[0]
 	i, _ := slices.BinarySearch(g.at, m.pos)

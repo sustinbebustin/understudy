@@ -11,14 +11,11 @@ import (
 	"github.com/sustinbebustin/understudy/internal/server"
 )
 
-// s3Root signs S3 requests as the default account's root.
-var s3Root = signer{key: "test", secret: "test"}
-
 // mustS3 sends a header-signed S3 request and fails the test unless it
 // answers want.
 func mustS3(t *testing.T, method, target, body string, want int) {
 	t.Helper()
-	if got := s3Call(t, s3Root, method, target, body); got.status != want {
+	if got := s3Call(t, dummy, method, target, body); got.status != want {
 		t.Fatalf("%s %s = %d %s, want %d", method, target, got.status, got.body, want)
 	}
 }

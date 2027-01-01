@@ -76,7 +76,7 @@ func TestLabelsMapRefusesAReservedExtraKey(t *testing.T) {
 			t.Errorf("Map() with extra key %q = %v, %v; want no labels and a *ReservedLabelError naming it", key, got, err)
 		}
 	}
-	// The ownership is checked first, as before Extra existed.
+	// The ownership is checked first.
 	got, err := docker.Labels{Extra: map[string]string{docker.LabelManaged: "false"}}.Map()
 	if _, ok := errors.AsType[*docker.OwnershipError](err); !ok || got != nil {
 		t.Errorf("Map() with no ownership and a reserved extra key = %v, %v; want an *OwnershipError", got, err)

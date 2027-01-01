@@ -36,20 +36,12 @@ func saveAndLoad(t *testing.T, c *admin.Client) {
 // their message group (sns.md 4.3, ARCHITECTURE.md 16).
 func TestSnapshotLoadKeepsPendingFIFODeliveriesInOrder(t *testing.T) {
 	c, endpoint := adminServer(t, server.Config{})
-	sns := func(form url.Values) string {
-		t.Helper()
-		status, body := snsCall(t, endpoint, form)
-		if status != http.StatusOK {
-			t.Fatalf("%s = %d %s", form.Get("Action"), status, body)
-		}
-		return body
-	}
 	mustSQS(t, endpoint, "CreateQueue", `{"QueueName":"orders.fifo","Attributes":{"FifoQueue":"true"}}`)
-	topic := element(t, sns(url.Values{
+	topic := element(t, mustSNS(t, endpoint, url.Values{
 		"Action": {"CreateTopic"}, "Name": {"orders.fifo"},
 		"Attributes.entry.1.key": {"FifoTopic"}, "Attributes.entry.1.value": {"true"},
 	}), "TopicArn")
-	sns(url.Values{
+	mustSNS(t, endpoint, url.Values{
 		"Action": {"Subscribe"}, "TopicArn": {topic}, "Protocol": {"sqs"}, "Endpoint": {"arn:aws:sqs:us-east-1:000000000000:orders.fifo"},
 		"Attributes.entry.1.key": {"RawMessageDelivery"}, "Attributes.entry.1.value": {"true"},
 	})
@@ -65,7 +57,7 @@ func TestSnapshotLoadKeepsPendingFIFODeliveriesInOrder(t *testing.T) {
 	}
 	want := []string{"m1", "m2", "m3", "m4", "m5"}
 	for _, body := range want {
-		sns(url.Values{"Action": {"Publish"}, "TopicArn": {topic}, "Message": {body}, "MessageGroupId": {"g"}, "MessageDeduplicationId": {body}})
+		mustSNS(t, endpoint, url.Values{"Action": {"Publish"}, "TopicArn": {topic}, "Message": {body}, "MessageGroupId": {"g"}, "MessageDeduplicationId": {body}})
 	}
 	settleServer(t, c)
 
@@ -142,7 +134,7 @@ func TestSnapshotHoldsTextThatIsNotUTF8(t *testing.T) {
 	mustSNS(t, endpoint, url.Values{"Action": {"CreateTopic"}, "Name": {"t"}, "Attributes.entry.1.key": {"DisplayName"}, "Attributes.entry.1.value": {"caf\xe9"}})
 	mustSFN := func(action, body string) string {
 		t.Helper()
-		got := sfnCall(t, s3Root, endpoint, action, body)
+		got := sfnCall(t, dummy, endpoint, action, body)
 		if got.status != http.StatusOK {
 			t.Fatalf("%s = %d %s", action, got.status, got.body)
 		}

@@ -50,8 +50,9 @@ func New(d kernel.ServiceDeps, _ Options) *Service {
 // Switches lists the service's fidelity switches: its own, its denial
 // status (iam-enforcement-surfaces.md 12.8) and what limits a key policy's
 // grant to a role and to "*" (iam-evaluation.md 4.3), which govern the
-// operations that store a key policy, and the operations that answer a missing key or alias before
-// authorization (resolvedFirst, keyIDResolvedFirst).
+// operations that store a key policy, and the operations that answer a
+// missing key or alias before authorization (resolvedFirst,
+// keyIDResolvedFirst).
 func (s *Service) Switches() []fidelity.Entry {
 	return append([]fidelity.Entry{
 		pendingCryptoError().Entry(), crossAccountManagementError().Entry(),

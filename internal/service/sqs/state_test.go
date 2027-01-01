@@ -107,9 +107,9 @@ func checkDerived(t *rapid.T, ms *Messages, want []Message) {
 // the write stores the copy back: rounds of appends, changes in place and
 // removals, each committed or discarded, leave the stored messages exactly
 // as a plain slice model says, and a discarded round changes nothing, nor
-// does saving the queue and loading it back. What
-// a working copy derives from its messages agrees with them throughout,
-// though it shares some of it with the stored record.
+// does saving the queue and loading it back. What a working copy derives
+// from its messages agrees with them throughout, though it shares some of
+// it with the stored record.
 func TestWorkingCopiesNeverChangeTheStoredQueue(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		var stored Queue

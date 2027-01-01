@@ -294,7 +294,7 @@ func (p *parser) dotName() (step, error) {
 		return nil, p.syntax("a name is expected at offset " + strconv.Itoa(p.pos))
 	}
 	if p.peek() == '(' {
-		end := matching(p.src, p.pos)
+		end := matching(p.src, p.pos, skipQuoted)
 		if end < 0 {
 			return nil, p.syntax("unterminated function call")
 		}
@@ -335,7 +335,7 @@ func (p *parser) bracket() (step, error) {
 		p.pos++
 		return p.filter()
 	case c == '(':
-		end := matching(p.src, p.pos)
+		end := matching(p.src, p.pos, skipFilterLiteral)
 		if end < 0 {
 			return nil, p.syntax("unterminated filter script")
 		}
@@ -511,7 +511,7 @@ func (p *parser) filter() (step, error) {
 	if !p.eat("(") {
 		return nil, p.syntax("'(' expected after '?'")
 	}
-	end := matching(p.src, open)
+	end := matching(p.src, open, skipFilterLiteral)
 	if end < 0 {
 		return nil, p.syntax("unterminated filter")
 	}
@@ -634,26 +634,17 @@ func bareWord(text string) bool {
 	}) < 0
 }
 
-// matching returns the index of the ")" closing the "(" at open, skipping
-// quoted text; -1 when there is none.
-func matching(s string, open int) int {
+// matching returns the index of the ")" closing the "(" at open, -1 when
+// there is none. skip finds the text whose parentheses do not count: for the
+// index of its first byte it returns that of its last, past the end of s
+// when it is unterminated, and for any other index the same index.
+func matching(s string, open int, skip func(s string, i int) int) int {
 	depth := 0
-	var quote byte
-	for i := open; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case quote != 0:
-			switch c {
-			case '\\':
-				i++
-			case quote:
-				quote = 0
-			}
-		case c == '\'' || c == '"':
-			quote = c
-		case c == '(':
+	for i := skip(s, open); i < len(s); i = skip(s, i+1) {
+		switch s[i] {
+		case '(':
 			depth++
-		case c == ')':
+		case ')':
 			depth--
 			if depth == 0 {
 				return i
@@ -661,4 +652,48 @@ func matching(s string, open int) int {
 		}
 	}
 	return -1
+}
+
+// skipQuoted skips quoted text for matching.
+func skipQuoted(s string, i int) int {
+	if i < len(s) && (s[i] == '\'' || s[i] == '"') {
+		return delimitedEnd(s, i)
+	}
+	return i
+}
+
+// skipFilterLiteral skips a filter's quoted text and regular expressions for
+// matching. A quote inside a word, as in O'Brien, opens no text, and a "/"
+// begins a regular expression only after "=~".
+func skipFilterLiteral(s string, i int) int {
+	if i >= len(s) {
+		return i
+	}
+	switch s[i] {
+	case '\'', '"':
+		before, _ := utf8.DecodeLastRuneInString(s[:i])
+		if before != '_' && !unicode.IsLetter(before) && !unicode.IsDigit(before) {
+			return delimitedEnd(s, i)
+		}
+	case '/':
+		if strings.HasSuffix(strings.TrimRight(s[:i], " "), "=~") {
+			return delimitedEnd(s, i)
+		}
+	}
+	return i
+}
+
+// delimitedEnd returns the index of the byte that ends the text s[start]
+// begins, the next one equal to it that no backslash precedes; len(s) when
+// there is none.
+func delimitedEnd(s string, start int) int {
+	for i := start + 1; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case s[start]:
+			return i
+		}
+	}
+	return len(s)
 }

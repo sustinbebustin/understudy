@@ -292,9 +292,11 @@ func TestStressVisibilityRacesDeleteAndRedrive(t *testing.T) {
 			}
 			return true
 		}
-		sent := make(chan struct{})
-		go func() {
-			defer close(sent)
+		func() {
+			// Deferred so a failed read of the attributes still ends the
+			// receivers before the bubble does.
+			defer wg.Wait()
+			defer stop.Store(true)
 			for range 600 {
 				if len(seen.snapshot()) == total && empty() {
 					return
@@ -303,9 +305,6 @@ func TestStressVisibilityRacesDeleteAndRedrive(t *testing.T) {
 			}
 			h.Errorf("the source queue still held messages after 600 s: %v", h.attributes(url, "All"))
 		}()
-		<-sent
-		stop.Store(true)
-		wg.Wait()
 
 		// What is left sits in the dead-letter queue, once each.
 		dead := map[string]int{}

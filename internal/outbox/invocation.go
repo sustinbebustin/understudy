@@ -90,15 +90,15 @@ func (a *attempt) authorizeInvocation(ctx context.Context) (outcome journal.Deli
 
 // authorizeTargetRole asks, before an event bus target's PutEvents or a
 // state machine target's StartExecution, that events.amazonaws.com may
-// assume the target's RoleArn: the role's trust
-// must allow events.amazonaws.com (iam-enforcement-surfaces.md 8.4). The
-// question is asked in the rule's account and region, where the role is
-// passed. Under enforce a denial is a permanent failure, dead-lettered
-// with ERROR_CODE FAILED_TO_ASSUME_ROLE, a documented sample value
-// (eb-rule-dlq.html; 8.4), and the target is never called. UNVERIFIED: that
-// the trust request carries aws:SourceArn the rule and aws:SourceAccount
-// its account is inferred from EventBridge's resource-policy deliveries
-// (8.1), as Scheduler's is for its group.
+// assume the target's RoleArn: the role's trust must allow
+// events.amazonaws.com (iam-enforcement-surfaces.md 8.4). The question is
+// asked in the rule's account and region, where the role is passed. Under
+// enforce a denial is a permanent failure, dead-lettered with ERROR_CODE
+// FAILED_TO_ASSUME_ROLE, a documented sample value (eb-rule-dlq.html; 8.4),
+// and the target is never called. UNVERIFIED: that the trust request
+// carries aws:SourceArn the rule and aws:SourceAccount its account is
+// inferred from EventBridge's resource-policy deliveries (8.1), as
+// Scheduler's is for its group.
 func (a *attempt) authorizeTargetRole(ctx context.Context, op *registry.Operation, role delivery.ExecutionRole) (outcome journal.DeliveryOutcome, ok, done bool) {
 	rule := a.entry.Request.Source
 	trust := a.as(a.scope)

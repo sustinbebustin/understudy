@@ -63,8 +63,9 @@ func TestRecordedV2IdentityTexts(t *testing.T) {
 // them: the v2 create of an address has no DKIM block, that of a domain
 // reads NOT_STARTED where GetEmailIdentity reads PENDING, and
 // GetEmailIdentity of either has the MAIL FROM default, an empty Policies
-// and a VerificationInfo that holds nothing (ses.md 5.4). understudy leaves out the members AWS sends as null, so an
-// empty string in one of their places fails too.
+// and a VerificationInfo that holds nothing (ses.md 5.4). understudy leaves
+// out the members AWS sends as null, so an empty string in one of their
+// places fails too.
 func TestRecordedV2IdentityBodies(t *testing.T) {
 	const addressCreated = `{"DkimAttributes":null,"IdentityType":"EMAIL_ADDRESS","VerifiedForSendingStatus":false}`
 	const address = `{"ConfigurationSetName":null,"DkimAttributes":{"CurrentSigningKeyLength":null,"LastKeyGenerationTimestamp":null,"NextSigningKeyLength":"RSA_1024_BIT","SigningAttributesOrigin":"AWS_SES","SigningEnabled":false,"SigningHostedZone":null,"Status":"NOT_STARTED","Tokens":null},"FeedbackForwardingStatus":true,"IdentityType":"EMAIL_ADDRESS","MailFromAttributes":{"BehaviorOnMxFailure":"USE_DEFAULT_VALUE","MailFromDomain":null,"MailFromDomainStatus":null},"Policies":{},"Tags":[],"VdmAttributes":null,"VerificationInfo":{"ErrorType":null,"LastCheckedTimestamp":null,"LastSuccessTimestamp":null,"SOARecord":null},"VerificationStatus":"PENDING","VerifiedForSendingStatus":false}`

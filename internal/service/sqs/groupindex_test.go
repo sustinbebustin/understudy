@@ -8,6 +8,67 @@ import (
 	"github.com/sustinbebustin/understudy/internal/clock"
 )
 
+// A receive that finds the whole backlog hidden does not read it again until
+// a message can be visible, nor looks for expired messages until one can be
+// past the retention. The test moves the messages' times back without
+// Messages.change, which would note it, so a receive that still finds
+// nothing read no message.
+func TestAnotherPollDoesNotReadTheHiddenBacklog(t *testing.T) {
+	t.Parallel()
+	const backlog, retention = 4 * messageChunkSize, time.Hour
+	now := clock.FromWire(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	visibleAt := now.Add(time.Minute)
+	for _, tt := range []struct {
+		name string
+		fifo *FIFO
+	}{
+		{name: "standard"},
+		{name: "fifo", fifo: &FIFO{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			queue := Queue{FIFO: tt.fifo}
+			for n := range backlog {
+				queue.Messages.push(Message{GroupID: strconv.Itoa(n), RetentionStart: now, VisibleAt: visibleAt})
+			}
+			// A standard receive always reads the tail.
+			if len(queue.Messages.tail) > 0 {
+				t.Fatalf("%d messages are in the tail, want all in sealed chunks", len(queue.Messages.tail))
+			}
+			taken := func(at clock.Instant) int {
+				take, move := plan(&State{}, queueRef{}, &queue, 10, at)
+				return len(take) + len(move)
+			}
+			if n := taken(now); n > 0 {
+				t.Fatalf("a receive finds %d messages, want every one hidden", n)
+			}
+			if at := queue.Messages.expired(retention, now); len(at) > 0 {
+				t.Fatalf("messages %v are expired, want none", at)
+			}
+
+			for _, c := range queue.Messages.chunks {
+				for j := range c.msgs {
+					c.msgs[j].VisibleAt = now
+					c.msgs[j].RetentionStart = now.Add(-retention)
+				}
+			}
+			if n := taken(visibleAt.Add(-time.Nanosecond)); n > 0 {
+				t.Errorf("a receive before any message can be visible finds %d: it read the backlog again", n)
+			}
+			if at := queue.Messages.expired(retention, now.Add(retention-time.Nanosecond)); len(at) > 0 {
+				t.Errorf("before any message can be past the retention, %d are found expired: the backlog was read", len(at))
+			}
+
+			if n := taken(visibleAt); n != 10 {
+				t.Errorf("a receive once the messages are visible finds %d, want 10", n)
+			}
+			if at := queue.Messages.expired(retention, now.Add(retention)); len(at) != backlog {
+				t.Errorf("%d messages are found expired at the end of the retention, want %d", len(at), backlog)
+			}
+		})
+	}
+}
+
 // A FIFO receive passes the message groups that are blocked without looking
 // at each, so a consumer polling while its workers hold every group pays the
 // same however many there are. Looking at each would cost 200 times as much
