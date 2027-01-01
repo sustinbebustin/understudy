@@ -223,9 +223,7 @@ func TestSettleWaitsForDynamoDBStreamMappingWokenByARecord(t *testing.T) {
 // A publish to a topic whose subscribed queue is mapped: the send that
 // wakes the poller is the outbox's delivery attempt, so Settle is already
 // waiting, on the attempt, when the wake happens, and is woken by the
-// attempt's end beside the poller. This is the flow where an untracked
-// wake showed most often: it was early in 18 to 47 of 100 rounds over HTTP
-// on an idle machine.
+// attempt's end beside the poller.
 func TestSettleWaitsForMappingBehindAnSNSDelivery(t *testing.T) {
 	rec := &recorder{}
 	box := outbox.New()

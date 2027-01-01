@@ -92,10 +92,8 @@ func TestDockerSQSMappingAfterCrashesDeadLettersOnlyTheCrashingMessages(t *testi
 			t.Fatal(err)
 		}
 	}
-	// The pollers' idle waits are not tracked work, so one settle can end
-	// before the first receive: go on until the source queue is empty. Once
-	// nothing is left to receive, a settle ends with every batch, and what
-	// is still in flight failed and waits for its visibility timeout.
+	// Settle until the source queue is empty; what is then still in flight
+	// failed and waits for its visibility timeout.
 	deadline := time.After(3 * time.Minute)
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()

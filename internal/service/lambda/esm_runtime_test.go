@@ -161,8 +161,8 @@ func (r *recorder) event(i int) sqsEvent {
 	return r.events[i]
 }
 
-// quiesce waits until every goroutine of the bubble is blocked and the
-// kernel has settled: the pollers' idle waits are not tracked work.
+// quiesce lets every woken goroutine of the bubble run until it blocks, then
+// settles the kernel.
 func (h *execHarness) quiesce() {
 	h.Helper()
 	synctest.Wait()
