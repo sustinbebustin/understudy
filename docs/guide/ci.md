@@ -101,4 +101,11 @@ Code is copied into function containers rather than mounted, since the daemon ca
 
 ## Self-hosted runners
 
-understudy removes its containers when it stops. If a run crashes, the next `understudy serve` on the machine sweeps the containers of runs whose process is gone, and `understudy cleanup --persist DIR` removes those of a crashed run that used `--persist DIR`. `cleanup --all` removes every understudy container on the Docker daemon, including those of servers still running, so keep it for between jobs.
+understudy removes its containers when it stops. If a run crashes, the next `understudy serve` on the machine sweeps the containers of runs whose process is gone, and `understudy cleanup --persist DIR` removes those of a crashed run that used `--persist DIR`. A second SIGINT or SIGTERM while understudy is stopping is such a crash: it exits at once, before it has removed its containers or written the last `--persist` checkpoint. The `understudy shutting down` line it logs at the first signal says so and names what removes the containers of that run; it is logged at `info`, so `--log-level warn` or `error` hides it.
+
+Which leftovers a later `serve` sweeps depends on how the dead run was started:
+
+- Without `--persist`, a later `serve` sweeps them when it runs in the same boot and PID namespace as the dead run, on a system with `/proc`. A run in a PID namespace of its own, as in the container image, is never swept, and neither is a run on macOS: those need `cleanup --all`.
+- With `--persist DIR`, they go only at the next `serve` on that directory or with `cleanup --persist DIR`, so a job that takes a fresh directory for each run is never swept and needs one of the cleanup commands.
+
+`understudy cleanup` with neither flag takes the directory from the configuration file or `UNDERSTUDY_PERSIST`, and exits 2 when neither names one. `cleanup --all` removes every understudy container on the Docker daemon, including those of servers still running, so keep it for between jobs.

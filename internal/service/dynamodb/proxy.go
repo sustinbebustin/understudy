@@ -2,6 +2,7 @@ package dynamodb
 
 import (
 	"context"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -20,28 +21,45 @@ import (
 // rewrite. Local's own error answers come back as raw responses, written to
 // the client as rewritten.
 func (s *Service) forward(ctx context.Context, c *kernel.Call, in smithy.Serializable, w kernel.Wire, a answer, addressed []string) (kernel.RawResponse, *awserr.Error) {
-	if err := preForward(c); err != nil {
-		return kernel.RawResponse{}, err
-	}
-	if err := inScope(c.Scope(), addressed, a); err != nil {
-		return kernel.RawResponse{}, err
-	}
-	if err := s.resolveExactly(c.Scope(), addressed, a); err != nil {
-		return kernel.RawResponse{}, err
-	}
-	body, err := requestBody(c.Op(), in, w)
+	o, err := s.prepare(ctx, c, in, w, a, addressed)
 	if err != nil {
 		return kernel.RawResponse{}, err
 	}
-	endpoint, err := s.ready(ctx)
-	if err != nil {
-		return kernel.RawResponse{}, err
-	}
-	local, err := s.send(ctx, endpoint, exchangeOf(c), body)
+	local, err := s.send(ctx, o.endpoint, exchangeOf(c), o.body)
 	if err != nil {
 		return kernel.RawResponse{}, err
 	}
 	return rewrite(c, a, local)
+}
+
+// outbound is a call that passed every check made before Local sees it:
+// the running Local's endpoint and the body it is sent.
+type outbound struct {
+	endpoint *url.URL
+	body     []byte
+}
+
+// prepare is the part of forward before the call is sent. A call it
+// refuses never reached Local.
+func (s *Service) prepare(ctx context.Context, c *kernel.Call, in smithy.Serializable, w kernel.Wire, a answer, addressed []string) (outbound, *awserr.Error) {
+	if err := preForward(c); err != nil {
+		return outbound{}, err
+	}
+	if err := inScope(c.Scope(), addressed, a); err != nil {
+		return outbound{}, err
+	}
+	if err := s.resolveExactly(c.Scope(), addressed, a); err != nil {
+		return outbound{}, err
+	}
+	body, err := requestBody(c.Op(), in, w)
+	if err != nil {
+		return outbound{}, err
+	}
+	endpoint, err := s.ready(ctx)
+	if err != nil {
+		return outbound{}, err
+	}
+	return outbound{endpoint: endpoint, body: body}, nil
 }
 
 // serializable is the pointer to a generated input, which encodes itself.

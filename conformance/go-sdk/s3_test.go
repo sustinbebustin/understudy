@@ -12,6 +12,7 @@ import (
 	"hash/crc32"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -1497,6 +1498,48 @@ func TestS3BucketConfigurations(t *testing.T) {
 		_, err = client.GetBucketIntelligentTieringConfiguration(ctx, &s3.GetBucketIntelligentTieringConfigurationInput{Bucket: b, Id: aws.String("it")})
 		wantStatus(t, err, "GetBucketIntelligentTieringConfiguration after delete", 404)
 	})
+}
+
+// TestS3CopySourceEncoding: the SDK sends CopySource as given, and S3
+// form-decodes it: url.QueryEscape's '+' is a space and %2B a '+', so an
+// unescaped "a+b" does not find the key "a+b" (s3.md 7: LocalStack's
+// AWS-validated test and the trace in awslabs/aws-sdk-rust issue 1357 show
+// it for CopyObject; for UploadPartCopy it is inferred).
+func TestS3CopySourceEncoding(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	client := s3Client()
+	bucket := createBucket(t, client)
+	putObject(t, client, bucket, "in/a b+c", "space and plus")
+	putObject(t, client, bucket, "a+b", "plus")
+	create, err := client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: aws.String(bucket), Key: aws.String("parts")})
+	ok(t, err, "CreateMultipartUpload")
+	for op, send := range map[string]func(source string) (*string, error){
+		"CopyObject": func(source string) (*string, error) {
+			out, err := client.CopyObject(ctx, &s3.CopyObjectInput{Bucket: aws.String(bucket), Key: aws.String("copy"), CopySource: aws.String(source)})
+			if err != nil {
+				return nil, err
+			}
+			return out.CopyObjectResult.ETag, nil
+		},
+		"UploadPartCopy": func(source string) (*string, error) {
+			out, err := client.UploadPartCopy(ctx, &s3.UploadPartCopyInput{Bucket: aws.String(bucket), Key: aws.String("parts"), UploadId: create.UploadId, PartNumber: aws.Int32(1), CopySource: aws.String(source)})
+			if err != nil {
+				return nil, err
+			}
+			return out.CopyPartResult.ETag, nil
+		},
+	} {
+		t.Run(op, func(t *testing.T) {
+			etag, err := send(url.QueryEscape(bucket + "/in/a b+c"))
+			ok(t, err, op+" with a form-encoded source")
+			if aws.ToString(etag) != quotedMD5([]byte("space and plus")) {
+				t.Errorf("%s with a form-encoded source = ETag %s, want that of \"in/a b+c\"", op, aws.ToString(etag))
+			}
+			_, err = send(bucket + "/a+b")
+			apiErr(t, err, op+" with an unescaped '+' in the source", "NoSuchKey")
+		})
+	}
 }
 
 func TestS3UploadPartCopy(t *testing.T) {

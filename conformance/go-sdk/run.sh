@@ -119,7 +119,7 @@ fi
 conformance_require_ddb_enabled "$endpoint/_understudy/v1" "$log"
 echo "run.sh: understudy is ready (TLS listener $tls_endpoint)" >&2
 
-# Write the TLS listener's self-signed certificate where AWS_CA_BUNDLE can
+# Write the CA certificate behind the TLS listener's where AWS_CA_BUNDLE can
 # point at it.
 "$bin" env --endpoint "$endpoint" --sdk go --tls --tls-endpoint "$tls_endpoint" --ca-file "$work/tls-ca" >/dev/null
 

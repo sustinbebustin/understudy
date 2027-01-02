@@ -67,7 +67,8 @@ func (b *lockedBuffer) String() string {
 }
 
 // emulator is an understudy the workload drives: its endpoints and an
-// HTTP client that, when there is a TLS listener, trusts its certificate.
+// HTTP client that, when there is a TLS listener, trusts the authority
+// behind its certificate.
 type emulator struct {
 	endpoint string
 	// tls is the TLS listener's URL, empty without one.
@@ -149,11 +150,12 @@ func serve(t *testing.T, env []string, args ...string) *emulator {
 	return emu
 }
 
-// trusting returns a transport that trusts the certificate the TLS
-// listener at endpoint presents, as AWS_CA_BUNDLE pointed at it would.
+// trusting returns a transport that trusts the authority the TLS listener
+// at endpoint presents last in its chain, as AWS_CA_BUNDLE pointed at it
+// would.
 func trusting(t *testing.T, endpoint string) *http.Transport {
 	t.Helper()
-	dialer := &tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec // reads the certificate to trust it
+	dialer := &tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec // reads the authority to trust it
 	conn, err := dialer.DialContext(t.Context(), "tcp", strings.TrimPrefix(endpoint, "https://"))
 	if err != nil {
 		t.Fatalf("dialing the TLS listener: %v", err)
@@ -162,8 +164,9 @@ func trusting(t *testing.T, endpoint string) *http.Transport {
 	if !ok {
 		t.Fatalf("tls.Dialer returned %T", conn)
 	}
+	chain := tlsConn.ConnectionState().PeerCertificates
 	roots := x509.NewCertPool()
-	roots.AddCert(tlsConn.ConnectionState().PeerCertificates[0])
+	roots.AddCert(chain[len(chain)-1])
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}

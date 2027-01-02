@@ -156,7 +156,13 @@ func importRules() []importRule {
 			"internal/fidelity", "internal/evidence",
 		}},
 		{"internal/identity", []string{"internal/aws", "internal/ids", "internal/clock"}},
-		{"internal/auth", []string{"internal/aws", "internal/awserr", "internal/clock", "internal/ref"}},
+		// The credential parser declares the fidelity switch of its one
+		// leniency, an aws-global scope signed for IAM or STS, which those
+		// services report (sigv4-checksums-endpoints.md 1.4).
+		{"internal/auth", []string{
+			"internal/aws", "internal/awserr", "internal/clock", "internal/ref",
+			"internal/fidelity", "internal/evidence",
+		}},
 		{"internal/kernel", kernel},
 		{"internal/kernel/kerneltest", append(slices.Clone(kernel), "internal/kernel")},
 		// The kernel.Authorizer of iam.enforce advise and enforce: it reads a

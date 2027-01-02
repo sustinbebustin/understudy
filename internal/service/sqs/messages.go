@@ -27,7 +27,8 @@ import (
 // the deliveries of SNS, S3, EventBridge and CloudWatch, and a delivery to
 // a deleted queue fails as QueueDoesNotExist, not as a denial (sns.md 7.1).
 func (s *Service) bindSends(b sqsapi.Binder) {
-	b.SendMessage(s.sendMessage, registry.Partial{Note: "a message SNS or S3 delivers shows SenderId <role id>:AWS-CLOUDCAST or <role id>:S3-PROD-END with one fixed AROA role id for the partition, where AWS shows role ids of its own (inferred)"},
+	b.SendMessage(s.sendMessage, registry.Partial{Note: "a message SNS or S3 delivers shows SenderId <role id>:AWS-CLOUDCAST or <role id>:S3-PROD-END with one fixed AROA role id for the partition, where AWS shows role ids of its own (inferred); " +
+		"a message takes the 100 message attributes AWS documents since 2026-12-21, and one with more is refused, here and as a SendMessageBatch entry, with the code and text AWS recorded for the limit of 10 and the new numbers (inferred: AWS's answer past 100 is unrecorded)"},
 		kernel.WithCheck(checkSendMessage),
 		kernel.AuthorizedAfterResolveForDeliveries(),
 		queueByURL(s, func(in *sqsapi.SendMessageInput) string { return in.QueueUrl }))
@@ -109,13 +110,21 @@ func validFIFOID(id string) bool {
 // (testdata/parity/sqs/R11/x-send-attribute-name-257.json).
 const maxAttributeBytes = 256
 
+// maxMessageAttributes is how many message attributes a message carries,
+// sent by a client or delivered by another service: "A message can contain
+// up to 100 metadata attributes" (sqs.md 6.1, AWS's message quotas page).
+// The limit is documented and not yet recorded (switch
+// sqs.message-attributes.limit). It was 10 until 2026-12-21, as recorded on
+// 2026-10-14 (testdata/parity/sqs/R11/x-send-11-attributes.json).
+const maxMessageAttributes = 100
+
 // checkMessageAttributes checks a send's message attributes (sqs.md 6.1):
-// at most 10; each name at most 256 bytes and valid; each data type at
-// most 256 bytes and String, Number or Binary with an optional custom
-// label; each value non-empty and of its type. The first offending name in
-// name order is reported.
+// at most maxMessageAttributes; each name at most 256 bytes and valid; each
+// data type at most 256 bytes and String, Number or Binary with an optional
+// custom label; each value non-empty and of its type. The first offending
+// name in name order is reported.
 func checkMessageAttributes(in map[string]sqsapi.MessageAttributeValue) *awserr.Error {
-	if len(in) > 10 {
+	if len(in) > maxMessageAttributes {
 		return errTooManyAttributes(len(in))
 	}
 	for _, name := range slices.Sorted(maps.Keys(in)) {

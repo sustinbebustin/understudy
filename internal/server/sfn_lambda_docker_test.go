@@ -69,7 +69,7 @@ func TestSFNLambdaInvokeEventRunsAsync(t *testing.T) {
 		}
 		return d.Status == "SUCCEEDED"
 	})
-	if done := functionLog(t, r.endpoint, "done "); len(done) != 0 {
+	if done := functionLog(t, r.endpoint, "slow", "done "); len(done) != 0 {
 		t.Errorf("the function had finished (%q) before the execution succeeded; want the Task not to wait for it", done)
 	}
 	var out struct {
@@ -80,18 +80,18 @@ func TestSFNLambdaInvokeEventRunsAsync(t *testing.T) {
 		t.Errorf("output = %s, want StatusCode 202 and Payload null", d.Output)
 	}
 
-	waitForRun(t, "finished function run", func() bool { return len(functionLog(t, r.endpoint, "done ")) > 0 })
-	starts := functionLog(t, r.endpoint, "start ")
+	waitForRun(t, "finished function run", func() bool { return len(functionLog(t, r.endpoint, "slow", "done ")) > 0 })
+	starts := functionLog(t, r.endpoint, "slow", "start ")
 	if len(starts) != 1 || !strings.Contains(starts[0], `"marker":"m1"`) {
 		t.Errorf("function runs = %q, want one with the Task's payload", starts)
 	}
 }
 
-// functionLog is the messages of the slow function's log group that start
-// with prefix; none while the group does not exist yet.
-func functionLog(t *testing.T, endpoint, prefix string) []string {
+// functionLog is the messages of function's log group that start with
+// prefix; none while the group does not exist yet.
+func functionLog(t *testing.T, endpoint, function, prefix string) []string {
 	t.Helper()
-	w := jsonCall(t, dummy, endpoint, "logs", "1.1", "Logs_20140328.FilterLogEvents", `{"logGroupName":"/aws/lambda/slow"}`)
+	w := jsonCall(t, dummy, endpoint, "logs", "1.1", "Logs_20140328.FilterLogEvents", `{"logGroupName":"/aws/lambda/`+function+`"}`)
 	if w.status == http.StatusBadRequest && strings.Contains(w.body, "ResourceNotFoundException") {
 		return nil
 	}

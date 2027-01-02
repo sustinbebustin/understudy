@@ -62,6 +62,43 @@ type fakeLocal struct {
 	// fail replaces the answer after the request is recorded: the round
 	// trip's own error or response.
 	fail func(r *http.Request) (*http.Response, error)
+	// slow are the operations whose round trips the test paces.
+	slow map[string]slowTrip
+	// dies makes Lost find the container gone, as after a crash.
+	dies bool
+}
+
+// slowTrip paces an operation's round trip. Local carries out a request it
+// received whether or not the caller still waits: it commits the request
+// once commit is closed and answers once answer is, while a caller whose
+// context ends leaves with its error at once. A nil channel never holds
+// the trip; err replaces the answer, as a connection lost after the commit
+// does.
+type slowTrip struct {
+	commit, answer <-chan struct{}
+	err            error
+}
+
+// serve is answer's reply, {} without one, after trip's pace.
+func (t slowTrip) serve(ctx context.Context, answer func() reply) (reply, error) {
+	hold := func(c <-chan struct{}) {
+		if c != nil {
+			<-c
+		}
+	}
+	done := make(chan reply, 1)
+	go func() {
+		hold(t.commit)
+		rep := answer()
+		hold(t.answer)
+		done <- rep
+	}()
+	select {
+	case rep := <-done:
+		return rep, t.err
+	case <-ctx.Done():
+		return reply{}, ctx.Err()
+	}
 }
 
 func (f *fakeLocal) Start(ctx context.Context) error {
@@ -76,6 +113,8 @@ func (f *fakeLocal) Start(ctx context.Context) error {
 var fakeEndpoint = url.URL{Scheme: "http", Host: "ddblocal.invalid:8000"}
 
 func (f *fakeLocal) Endpoint() (*url.URL, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.stopped {
 		return nil, false
 	}
@@ -85,15 +124,21 @@ func (f *fakeLocal) Endpoint() (*url.URL, bool) {
 
 func (f *fakeLocal) Transport() http.RoundTripper { return f }
 
-// Lost records the endpoint a failed round trip was sent to.
+// Lost records the endpoint a failed round trip was sent to, and forgets
+// a container that died.
 func (f *fakeLocal) Lost(_ context.Context, endpoint *url.URL) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lost = append(f.lost, endpoint.String())
+	f.stopped = f.stopped || f.dies
 	return nil
 }
 
 func (f *fakeLocal) RoundTrip(r *http.Request) (*http.Response, error) {
+	// Like http.Transport, which sends nothing for a caller already gone.
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		return nil, err
@@ -102,13 +147,19 @@ func (f *fakeLocal) RoundTrip(r *http.Request) (*http.Response, error) {
 	f.mu.Lock()
 	f.seen = append(f.seen, forwarded{Op: op, Header: r.Header.Clone(), Body: string(body)})
 	answer := f.answer
+	trip := f.slow[op]
 	f.mu.Unlock()
 	if f.fail != nil {
 		return f.fail(r)
 	}
-	rep := reply{Status: http.StatusOK, Body: "{}"}
-	if answer != nil {
-		rep = answer(op, string(body))
+	rep, err := trip.serve(r.Context(), func() reply {
+		if answer == nil {
+			return reply{Status: http.StatusOK, Body: "{}"}
+		}
+		return answer(op, string(body))
+	})
+	if err != nil {
+		return nil, err
 	}
 	rec := httptest.NewRecorder()
 	rec.Header().Set("Content-Type", "application/x-amz-json-1.0")
@@ -128,6 +179,16 @@ func (f *fakeLocal) requests() []forwarded {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]forwarded(nil), f.seen...)
+}
+
+// pace makes op's next round trips take trip.
+func (f *fakeLocal) pace(op string, trip slowTrip) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.slow == nil {
+		f.slow = map[string]slowTrip{}
+	}
+	f.slow[op] = trip
 }
 
 // harness is a kernel with the DynamoDB service over a fake Local, and the
@@ -264,7 +325,13 @@ type response struct {
 // request, and from signs it unless it is nil.
 func (h *harness) post(header http.Header, body string, from *caller) response {
 	h.Helper()
-	r := httptest.NewRequestWithContext(h.Context(), http.MethodPost, "http://localhost:4566/", strings.NewReader(body))
+	return h.postUntil(h.Context(), header, body, from)
+}
+
+// postUntil is post from a client that goes away when ctx ends.
+func (h *harness) postUntil(ctx context.Context, header http.Header, body string, from *caller) response {
+	h.Helper()
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "http://localhost:4566/", strings.NewReader(body))
 	maps.Copy(r.Header, header)
 	if from != nil {
 		region, err := aws.KnownRegions().Parse(from.Region)

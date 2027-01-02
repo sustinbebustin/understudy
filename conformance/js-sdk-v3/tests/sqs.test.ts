@@ -859,14 +859,43 @@ describe("SQS message attributes", () => {
     );
   });
 
-  test("more than 10 message attributes are rejected", async () => {
-    const q = await makeQueue();
+  const stringAttributes = (count: number) => {
     const attrs: Record<string, { DataType: string; StringValue: string }> = {};
-    for (let i = 0; i < 11; i += 1) attrs[`a${i}`] = { DataType: "String", StringValue: "v" };
-    await expectFailure(
-      sqs.send(new SendMessageCommand({ QueueUrl: q.url, MessageBody: "x", MessageAttributes: attrs })),
-      { name: "InvalidParameterValue", status: 400 },
+    for (let i = 0; i < count; i += 1) attrs[`a${i}`] = { DataType: "String", StringValue: `v${i}` };
+    return attrs;
+  };
+
+  // "A message can contain up to 100 metadata attributes."
+  // (https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html,
+  // read 2026-12-30; the limit was 10 until 2026-12-21, sqs.md 6.1). The
+  // digests are those of AWS's published algorithm over the names in byte
+  // order, a10 before a2 (sqs.md 6.3).
+  for (const { count, md5 } of [
+    { count: 11, md5: "e7ad30e0d643925bcc9f83af37017807" },
+    { count: 100, md5: "8a02ce2a2c566b7df3590bbc43ef3738" },
+  ]) {
+    test(`a message carries ${count} message attributes`, async () => {
+      const q = await makeQueue();
+      const sent = await sqs.send(
+        new SendMessageCommand({ QueueUrl: q.url, MessageBody: "x", MessageAttributes: stringAttributes(count) }),
+      );
+      expect(sent.MD5OfMessageAttributes).toBe(md5);
+      const [m] = await receiveAll(q.url, { wait: 5 });
+      expect(Object.keys(m?.MessageAttributes ?? {})).toHaveLength(count);
+      expect(m?.MessageAttributes?.[`a${count - 1}`]).toMatchObject({ DataType: "String", StringValue: `v${count - 1}` });
+      expect(m?.MD5OfMessageAttributes).toBe(md5);
+    });
+  }
+
+  // The limit of 100 is documented; what AWS answers past it is not recorded
+  // (sqs.md 6.1), so only a client error is expected.
+  test("a 101st message attribute is refused", async () => {
+    const q = await makeQueue();
+    const failure = await awsFailure(
+      sqs.send(new SendMessageCommand({ QueueUrl: q.url, MessageBody: "x", MessageAttributes: stringAttributes(101) })),
     );
+    expect(failure.status).toBeGreaterThanOrEqual(400);
+    expect(failure.status).toBeLessThan(500);
   });
 
   test("the AWSTraceHeader system attribute is stored, MD5'd and returned", async () => {

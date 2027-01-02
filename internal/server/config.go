@@ -316,9 +316,11 @@ type TLS interface{ isTLS() }
 // TLSOff serves plain HTTP only.
 type TLSOff struct{}
 
-// TLSSelfSigned also serves HTTPS on Listen with a certificate generated
-// at start for localhost, *.localhost and 127.0.0.1; port 0 picks a free
-// one. The listener serves exactly what the main listener serves.
+// TLSSelfSigned also serves HTTPS on Listen with two certificates from a
+// local authority, one for localhost, 127.0.0.1 and ::1 and one for
+// *.localhost, all generated at start or reused under persistence; port 0
+// picks a free port. The listener serves exactly what the main listener
+// serves.
 type TLSSelfSigned struct{ Listen netip.AddrPort }
 
 func (TLSOff) isTLS()        {}

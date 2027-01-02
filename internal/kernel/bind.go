@@ -742,6 +742,20 @@ func (b *Bindings) Status(op *registry.Operation) Status {
 	return Unbound{}
 }
 
+// BoundOps lists, as ref.OperationID strings in registry order, the modeled
+// operations of svc bound in this kernel: every operation of it a request
+// the edge claims can reach. A switch on how the edge reads the request,
+// whatever the operation, governs them.
+func (b *Bindings) BoundOps(svc *registry.Service) []string {
+	var out []string
+	for _, op := range svc.Operations {
+		if _, ok := b.lookup(op); ok && op.Kind == registry.Modeled {
+			out = append(out, op.ID.String())
+		}
+	}
+	return out
+}
+
 // NewInput returns a new value of op's input type to decode into, and false
 // when op is unbound or raw: Dispatch answers an unbound operation with 501
 // before it reads the input.

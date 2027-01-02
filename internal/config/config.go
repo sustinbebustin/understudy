@@ -151,7 +151,7 @@ func (Secret) GoString() string { return "[redacted]" }
 // LogValue redacts the secret.
 func (Secret) LogValue() slog.Value { return slog.StringValue("[redacted]") }
 
-// TLS is the self-signed TLS listener setting.
+// TLS is the TLS listener setting.
 //
 //sumtype:decl
 type TLS interface{ isTLS() }
@@ -159,7 +159,8 @@ type TLS interface{ isTLS() }
 // TLSOff serves plain HTTP only.
 type TLSOff struct{}
 
-// SelfSigned also serves HTTPS on Listen with a generated certificate.
+// SelfSigned also serves HTTPS on Listen with certificates from a generated
+// local authority.
 type SelfSigned struct{ Listen netip.AddrPort }
 
 func (TLSOff) isTLS()     {}

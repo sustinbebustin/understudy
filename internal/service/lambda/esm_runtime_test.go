@@ -63,13 +63,14 @@ func (h *execHarness) snapshot(queues *sqs.Service) snapshot {
 }
 
 // load replaces the Lambda and SQS state with s in the order a snapshot
-// load takes: drain, reset and import, a cleared scheduler, then every
-// rearm, the pollers' last.
+// load takes: a drain, a cleared scheduler, reset and import, then the
+// rearms, the pollers' first (admin.PollerRearmer).
 func (h *execHarness) load(queues *sqs.Service, s snapshot) {
 	h.Helper()
 	if err := h.x.Drain(h.Context(), kernel.ResetScope{}); err != nil {
 		h.Fatal(err)
 	}
+	h.Kernel.Timers().Scheduler().Clear()
 	h.svc.Reset(kernel.ResetScope{})
 	queues.Reset(kernel.ResetScope{})
 	if err := h.svc.Import(s.mappings); err != nil {
@@ -78,11 +79,10 @@ func (h *execHarness) load(queues *sqs.Service, s snapshot) {
 	if err := queues.Import(s.queues); err != nil {
 		h.Fatal(err)
 	}
-	h.Kernel.Timers().Scheduler().Clear()
+	h.x.RearmPollers()
 	now := h.Clock.Now()
 	h.svc.Rearm(now)
 	queues.Rearm(now)
-	h.x.RearmPollers()
 }
 
 // sqsEvent is the event an SQS mapping invokes a function with.

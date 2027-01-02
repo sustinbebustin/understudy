@@ -54,6 +54,7 @@ type execHarness struct {
 	runtime  *pooltest.FakeRuntime
 	images   *fakeImages
 	code     *codestore.Store
+	blobs    *blob.Store
 	output   *fakeOutput
 	roles    *iamRoles
 	logs     *logSink
@@ -185,6 +186,7 @@ func withExec(k *kerneltest.K, handler pooltest.Handler, link *linkTo, fn func(h
 		runtime:  pooltest.NewFakeRuntime(handler),
 		images:   &fakeImages{},
 		code:     code,
+		blobs:    blobs,
 		output:   newFakeOutput(),
 		roles:    newIAMRoles(),
 		logs:     &logSink{},

@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -80,18 +81,36 @@ type readyDoc struct {
 	TLSEndpoint string `json:"tlsEndpoint"`
 }
 
-// The TLS listener serves the same API with a self-signed certificate
-// for localhost, *.localhost and 127.0.0.1, which a client verifies once
-// it trusts the certificate.
+// The TLS listener serves the same API to a client that trusts only the
+// authority it presents, whichever of the names localhost, *.localhost,
+// 127.0.0.1 and ::1 the client dials.
+//
+// What it presents as its own certificate is never a CA certificate:
+// RFC 5280 4.2.1.9 keeps the cA boolean for certificate signers, and
+// rustls, the TLS client of the AWS SDK for Rust, refuses a CA as a server
+// certificate whatever is trusted (rustls-webpki 0.103.17,
+// src/verify_cert.rs: (Role::EndEntity, true, _) =>
+// Err(Error::CaUsedAsEndEntity)). It also refuses every name of a
+// certificate that holds *.localhost under a DNS name constraint
+// (MalformedDnsIdentifier), so a client that dials localhost or an address
+// is shown no wildcard.
 func TestTLSListenerServesTheAPI(t *testing.T) {
 	r := launch(t, server.Config{TLS: server.TLSSelfSigned{Listen: netip.MustParseAddrPort("127.0.0.1:0")}})
 	r.stopOnCleanup(t)
-	tlsEndpoint, cert := presentedCertificate(t, r)
+	tlsEndpoint, authority := presentedAuthority(t, r)
 	roots := x509.NewCertPool()
-	roots.AddCert(cert)
-	for _, name := range []string{"127.0.0.1", "localhost", "bucket.localhost"} {
-		if _, err := cert.Verify(x509.VerifyOptions{Roots: roots, DNSName: name}); err != nil {
-			t.Errorf("the certificate does not verify for %s: %v", name, err)
+	roots.AddCert(authority)
+	for _, name := range []string{"127.0.0.1", "::1", "localhost", "bucket.localhost"} {
+		_, chain := presentedChain(t, r, name)
+		leaf := chain[0]
+		if leaf.IsCA || !leaf.BasicConstraintsValid || leaf.KeyUsage != x509.KeyUsageDigitalSignature {
+			t.Errorf("the certificate presented for %s has cA %t and key usage %b, want an end entity's: cA false, digitalSignature alone", name, leaf.IsCA, leaf.KeyUsage)
+		}
+		if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: name}); err != nil {
+			t.Errorf("the certificate presented for %s does not verify: %v", name, err)
+		}
+		if wildcard := slices.Contains(leaf.DNSNames, "*.localhost"); wildcard != (name == "bucket.localhost") {
+			t.Errorf("the certificate presented for %s holds the names %v, want *.localhost only for a name under localhost", name, leaf.DNSNames)
 		}
 	}
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}
@@ -109,7 +128,7 @@ func TestTLSListenerServesTheAPI(t *testing.T) {
 	}
 }
 
-// Under --persist the TLS listener's certificate survives a restart, so a
+// Under --persist the TLS listener's authority survives a restart, so a
 // CA bundle written before it keeps trusting the listener; without
 // persistence each start presents a new one.
 func TestTLSCertificateSurvivesAPersistRestart(t *testing.T) {
@@ -117,25 +136,33 @@ func TestTLSCertificateSurvivesAPersistRestart(t *testing.T) {
 	presented := func(t *testing.T, cfg server.Config) *x509.Certificate {
 		t.Helper()
 		r := launch(t, cfg)
-		_, cert := presentedCertificate(t, r)
+		_, authority := presentedAuthority(t, r)
 		if err := r.stop(); err != nil {
 			t.Fatalf("Serve = %v, want a clean shutdown", err)
 		}
-		return cert
+		return authority
 	}
 	persisted := server.Config{TLS: tlsOn, Persist: server.PersistDir{Path: t.TempDir()}}
 	if first, second := presented(t, persisted), presented(t, persisted); !first.Equal(second) {
-		t.Errorf("two starts on one data directory presented different certificates (serials %s and %s)", first.SerialNumber, second.SerialNumber)
+		t.Errorf("two starts on one data directory presented different authorities (serials %s and %s)", first.SerialNumber, second.SerialNumber)
 	}
 	ephemeral := server.Config{TLS: tlsOn}
 	if first, second := presented(t, ephemeral), presented(t, ephemeral); first.Equal(second) {
-		t.Error("two starts without persistence presented the same certificate")
+		t.Error("two starts without persistence presented the same authority")
 	}
 }
 
-// presentedCertificate reads r's TLS endpoint from its ready file and
-// returns it with the certificate the listener presents in a handshake.
-func presentedCertificate(t *testing.T, r *running) (tlsEndpoint string, cert *x509.Certificate) {
+// presentedAuthority returns r's TLS endpoint and the certificate a client
+// trusts it through, the last of the chain it presents.
+func presentedAuthority(t *testing.T, r *running) (tlsEndpoint string, authority *x509.Certificate) {
+	t.Helper()
+	tlsEndpoint, chain := presentedChain(t, r, "127.0.0.1")
+	return tlsEndpoint, chain[len(chain)-1]
+}
+
+// presentedChain reads r's TLS endpoint from its ready file and returns it
+// with the certificates the listener presents to a client that dials name.
+func presentedChain(t *testing.T, r *running, name string) (tlsEndpoint string, chain []*x509.Certificate) {
 	t.Helper()
 	data, err := os.ReadFile(r.ready)
 	if err != nil {
@@ -145,7 +172,7 @@ func presentedCertificate(t *testing.T, r *running) (tlsEndpoint string, cert *x
 	if err := json.Unmarshal(data, &doc); err != nil || !strings.HasPrefix(doc.TLSEndpoint, "https://127.0.0.1:") {
 		t.Fatalf("ready file = %s, %v; want a tlsEndpoint", data, err)
 	}
-	dialer := &tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true}} //nolint:gosec // reads the certificate to trust it
+	dialer := &tls.Dialer{Config: &tls.Config{InsecureSkipVerify: true, ServerName: name}} //nolint:gosec // reads the certificates to verify them in the caller
 	conn, err := dialer.DialContext(t.Context(), "tcp", strings.TrimPrefix(doc.TLSEndpoint, "https://"))
 	if err != nil {
 		t.Fatal(err)
@@ -154,11 +181,11 @@ func presentedCertificate(t *testing.T, r *running) (tlsEndpoint string, cert *x
 	if !ok {
 		t.Fatalf("tls.Dialer returned %T", conn)
 	}
-	cert = tlsConn.ConnectionState().PeerCertificates[0]
+	chain = tlsConn.ConnectionState().PeerCertificates
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return doc.TLSEndpoint, cert
+	return doc.TLSEndpoint, chain
 }
 
 // Health names the TLS listener as the ready file does, and names none

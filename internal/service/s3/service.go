@@ -429,7 +429,7 @@ func (s *Service) Scopes() []aws.Scope {
 	return out
 }
 
-// Switches lists the service's fidelity switches, last those of IAM
+// Switches lists the service's fidelity switches, among them those of IAM
 // enforcement: S3's denial text (iam-enforcement-surfaces.md 12.8), what
 // becomes of a notification its destination refuses (8.3), the SSE
 // condition keys a bucket default supplies (9.2) and the root's
@@ -444,7 +444,7 @@ func (s *Service) Switches() []fidelity.Entry {
 		lifecycleRuleLimits().Entry(),
 		lifecycleRuleWithoutID().Entry(),
 		lifecycleGeneratedRuleID().Entry(),
-	}, ssecSwitches(), objectLockSwitches(), []fidelity.Entry{
+	}, copySourcePlusSwitches(), ssecSwitches(), objectLockSwitches(), []fidelity.Entry{
 		authz.RecordedSwitch("s3.denial.text", "the S3 variant of 4.2: a quoted resource on every denial of one, \", with policy ARN:\", Access Denied outside the owner's account",
 			"4.2", "IAM-ENF-12", authz.SessionUnreplayed, s.k.Bindings().AuthorizedOps(s3api.Service())),
 		passRoleDenied(),

@@ -764,6 +764,60 @@ func TestCutReportsEffectsStillPendingAfterTheWait(t *testing.T) {
 	})
 }
 
+// A load waits for the effects of committed writes too, so a delivery of
+// the state it replaces goes with that state. Its late data is replaced by
+// then, so the caller's context does not end the wait.
+func TestLoadWaitsForTheEffectsOfCommittedWrites(t *testing.T) {
+	t.Parallel()
+	a := read(t, newEmulator(t).save(t))
+	e := newEmulator(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.late.onImportLate = func() error { cancel(); return nil }
+	e.effects.add(1)
+	delivered := make(chan struct{})
+	go func() {
+		defer close(delivered)
+		// The load finds the effect pending, under the gate, before it runs.
+		<-e.effects.read
+		e.sqs.set("outbox", queues{Attributes: map[string]string{"target": "worker"}})
+		e.effects.add(-1)
+	}()
+	err := e.coord.LoadWith(ctx, a, snapshot.LoadOptions{EffectsLeft: func(n int) { t.Errorf("EffectsLeft(%d) after every effect ran", n) }})
+	if err != nil {
+		t.Fatalf("LoadWith: %v", err)
+	}
+	<-delivered
+	if got := e.sqs.get("outbox"); len(got.Attributes) != 0 {
+		t.Errorf("the loaded state holds the delivery %v of a write before the load", got.Attributes)
+	}
+}
+
+// Effects that never run do not hold a load hostage: after EffectsWait it
+// goes on and reports them, with the gate released.
+func TestLoadReportsEffectsStillPendingAfterTheWait(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		e := newEmulator(t)
+		a := e.archive(t, e.save(t))
+		e.effects.add(2)
+		start := time.Now()
+		var left []string
+		err := e.coord.LoadWith(context.Background(), a, snapshot.LoadOptions{EffectsLeft: func(n int) {
+			left = append(left, fmt.Sprintf("%d, %s", n, gateState(e.gate)))
+		}})
+		if err != nil {
+			t.Fatalf("LoadWith: %v", err)
+		}
+		if waited := time.Since(start); waited != snapshot.EffectsWait {
+			t.Errorf("LoadWith returned after %v; want %v", waited, snapshot.EffectsWait)
+		}
+		if want := []string{"2, gate free"}; !slices.Equal(left, want) {
+			t.Errorf("EffectsLeft calls = %q; want %q", left, want)
+		}
+	})
+}
+
 // A cut waiting for effects gives up when its context ends, saves nothing
 // and frees the Coordinator.
 func TestCutWaitingForEffectsHonorsTheContext(t *testing.T) {

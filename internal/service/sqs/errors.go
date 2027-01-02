@@ -140,9 +140,14 @@ func errAttributeDataType(name string) *awserr.Error {
 	return sqsapi.ErrInvalidParameterValue("The message attribute '" + name + "' has an invalid message attribute type, the set of supported type prefixes is Binary, Number, and String.")
 }
 
-// errTooManyAttributes states the documented cap of 10 (inferred).
+// errTooManyAttributes refuses more than maxMessageAttributes message
+// attributes. AWS's answer past the limit of 100 is unrecorded: the code
+// and the sentence are those AWS sent for an 11th attribute while the
+// limit was 10 (testdata/parity/sqs/R11/x-send-11-attributes.json,
+// 2026-10-14), with the new limit in its place (inferred, switch
+// sqs.message-attributes.over-limit).
 func errTooManyAttributes(n int) *awserr.Error {
-	return sqsapi.ErrInvalidParameterValue("Number of message attributes [" + strconv.Itoa(n) + "] exceeds the allowed maximum [10].")
+	return sqsapi.ErrInvalidParameterValue("Number of message attributes [" + strconv.Itoa(n) + "] exceeds the allowed maximum [" + strconv.Itoa(maxMessageAttributes) + "].")
 }
 
 // errAttributeName is moto's text (moto/sqs/models.py,

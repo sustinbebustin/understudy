@@ -31,8 +31,8 @@ import (
 
 // tlsEndpointEnv names the variable run.sh sets to understudy's TLS
 // listener. It is not an AWS_* variable, so scripts/sealed passes it
-// through; AWS_CA_BUNDLE, which trusts the listener's certificate, is one
-// of the variables sealed passes through by design.
+// through; AWS_CA_BUNDLE, which trusts the CA behind the listener's
+// certificate, is one of the variables sealed passes through by design.
 const tlsEndpointEnv = "UNDERSTUDY_TLS_ENDPOINT"
 
 var (

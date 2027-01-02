@@ -96,7 +96,7 @@ func TestTLSListenerServesTheUI(t *testing.T) {
 	if err := json.Unmarshal(data, &doc); err != nil || !strings.HasPrefix(doc.TLSEndpoint, "https://127.0.0.1:") {
 		t.Fatalf("ready file = %s, %v; want a tlsEndpoint", data, err)
 	}
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} //nolint:gosec // the self-signed certificate is TestTLSListenerServesTheAPI's subject, not this test's
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} //nolint:gosec // verifying the listener's certificates is TestTLSListenerServesTheAPI's subject, not this test's
 	defer client.CloseIdleConnections()
 	call := func(path string, header http.Header) (int, http.Header, string) {
 		t.Helper()

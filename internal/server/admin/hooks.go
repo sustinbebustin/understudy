@@ -18,12 +18,16 @@ import (
 // wire.go assigns each hook from the service that implements it. A nil
 // hook (as in tests) makes its endpoint answer unavailable.
 
-// Drainer stops the execution environments and pollers of the state a
-// reset or snapshot load replaces. The Lambda service implements it.
+// Drainer stops the execution environments of the state a reset or snapshot
+// load replaces. The Lambda execution layer implements it.
 type Drainer interface {
 	// Name is the service whose reset needs the drain.
 	Name() ref.ServiceID
-	// Drain returns once the environments and pollers of scope are gone.
+	// Drain returns once the running invocations of scope have ended and
+	// their environments are stopped. From its call on no invocation of
+	// scope starts, and no poller there starts a step, until
+	// PollerRearmer.RearmPollers. It does not wait for a step already under
+	// way, which can still receive a batch whose invocation is refused.
 	Drain(ctx context.Context, scope kernel.ResetScope) error
 }
 
@@ -51,8 +55,14 @@ type Service interface {
 }
 
 // PollerRearmer reconciles the event source mapping pollers with the state
-// after a reset or snapshot load has rearmed every service. The Lambda
-// execution layer implements it.
+// a reset or snapshot load left, and ends the hold the Drainer put on
+// invocations. The handler calls it once per reset or load, when the state
+// and the clock are the new ones and the scheduler is cleared, before it
+// or the Coordinator rearms any service: a service's Rearm starts work that
+// invokes functions. A load that fails before it replaces anything keeps
+// that order over the unchanged state; for one that fails part way the
+// handler calls it after it has rearmed the services. The Lambda execution
+// layer implements it.
 type PollerRearmer interface {
 	RearmPollers()
 }
