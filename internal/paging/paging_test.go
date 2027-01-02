@@ -32,14 +32,46 @@ func markerFor(tb rapid.TB, l paging.Listing, key string) string {
 	return *p.Next
 }
 
+// ordering is a sort order of keys and the function that pages a listing
+// sorted in it.
+type ordering struct {
+	keyset func(l paging.Listing, items []string, key func(string) string, limit int, marker *string) (paging.Page[string], *paging.MarkerError)
+	// compare is negative when a lists before b.
+	compare func(a, b string) int
+	// key draws a key the ordering pages: any string ascending, where ""
+	// can only be a listing's first item, and a non-empty one descending,
+	// where "" would be the last, an item a marker has to name, and no
+	// marker names an empty key.
+	key *rapid.Generator[string]
+}
+
+var (
+	ascending  = ordering{paging.Keyset[string], strings.Compare, rapid.String()}
+	descending = ordering{
+		paging.KeysetDescending[string],
+		func(a, b string) int { return strings.Compare(b, a) },
+		rapid.String().Filter(func(s string) bool { return s != "" }),
+	}
+)
+
+// sorted is keys in o's order.
+func (o ordering) sorted(keys []string) []string {
+	return slices.SortedFunc(slices.Values(keys), o.compare)
+}
+
+// items draws up to n distinct keys, sorted in o's order.
+func (o ordering) items(t *rapid.T, n int) []string {
+	return o.sorted(rapid.SliceOfNDistinct(o.key, 0, n, rapid.ID[string]).Draw(t, "items"))
+}
+
 // pageThrough follows markers from the first page until one is not
 // truncated, calling between with the items served so far before each
 // later page, and returns every item served.
-func pageThrough(t *rapid.T, l paging.Listing, items func() []string, limit int, between func(served []string)) []string {
+func pageThrough(t *rapid.T, o ordering, l paging.Listing, items func() []string, limit int, between func(served []string)) []string {
 	var served []string
 	var marker *string
 	for range 10_000 {
-		p, err := paging.Keyset(l, items(), identity, limit, marker)
+		p, err := o.keyset(l, items(), identity, limit, marker)
 		if err != nil {
 			t.Fatalf("Keyset(marker %v) = %v; a marker Keyset handed out was refused", marker, err)
 		}
@@ -60,14 +92,23 @@ func pageThrough(t *rapid.T, l paging.Listing, items func() []string, limit int,
 // Paging through any sorted listing with any limit serves every item once,
 // in order, and every page but the last is full.
 func TestKeysetServesEveryItemOnce(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		items := sortedKeys(t, 40)
+	rapid.Check(t, servesEveryItemOnce(ascending))
+}
+
+// The same holds of a listing sorted descending.
+func TestKeysetDescendingServesEveryItemOnce(t *testing.T) {
+	rapid.Check(t, servesEveryItemOnce(descending))
+}
+
+func servesEveryItemOnce(o ordering) func(*rapid.T) {
+	return func(t *rapid.T) {
+		items := o.items(t, 40)
 		limit := rapid.IntRange(1, 12).Draw(t, "limit")
 		var sizes []int
 		var marker *string
 		var served []string
 		for {
-			p, err := paging.Keyset(keys, items, identity, limit, marker)
+			p, err := o.keyset(keys, items, identity, limit, marker)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -86,7 +127,7 @@ func TestKeysetServesEveryItemOnce(t *testing.T) {
 				t.Fatalf("page %d held %d items, want the limit %d", i, n, limit)
 			}
 		}
-	})
+	}
 }
 
 // How one change between pages picks its item.
@@ -102,13 +143,23 @@ const (
 // Items created or deleted between pages never make the listing repeat an
 // item or skip one present from the first page to the last.
 func TestKeysetSurvivesChangesBetweenPages(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
+	rapid.Check(t, survivesChangesBetweenPages(ascending))
+}
+
+// The same holds of a listing sorted descending, where a marker whose item
+// is gone resumes at the first smaller key.
+func TestKeysetDescendingSurvivesChangesBetweenPages(t *testing.T) {
+	rapid.Check(t, survivesChangesBetweenPages(descending))
+}
+
+func survivesChangesBetweenPages(o ordering) func(*rapid.T) {
+	return func(t *rapid.T) {
 		present := map[string]bool{}
-		for _, k := range sortedKeys(t, 30) {
+		for _, k := range o.items(t, 30) {
 			present[k] = true
 		}
 		throughout := maps.Clone(present)
-		items := func() []string { return slices.Sorted(maps.Keys(present)) }
+		items := func() []string { return o.sorted(slices.Collect(maps.Keys(present))) }
 		remove := func(k string) {
 			delete(present, k)
 			delete(throughout, k)
@@ -120,7 +171,7 @@ func TestKeysetSurvivesChangesBetweenPages(t *testing.T) {
 				case deleteNext:
 					// A truncated page served at least one item, and the
 					// marker names the first present key after the last.
-					i, found := slices.BinarySearch(now, served[len(served)-1])
+					i, found := slices.BinarySearchFunc(now, served[len(served)-1], o.compare)
 					if found {
 						i++
 					}
@@ -132,11 +183,11 @@ func TestKeysetSurvivesChangesBetweenPages(t *testing.T) {
 						remove(rapid.SampledFrom(now).Draw(t, "deleted"))
 					}
 				case insert:
-					present[rapid.String().Draw(t, "inserted")] = true
+					present[o.key.Draw(t, "inserted")] = true
 				}
 			}
 		}
-		served := pageThrough(t, keys, items, rapid.IntRange(1, 6).Draw(t, "limit"), between)
+		served := pageThrough(t, o, keys, items, rapid.IntRange(1, 6).Draw(t, "limit"), between)
 		seen := map[string]bool{}
 		for _, k := range served {
 			if seen[k] {
@@ -149,7 +200,25 @@ func TestKeysetSurvivesChangesBetweenPages(t *testing.T) {
 				t.Fatalf("%q, present throughout, was skipped; served %q", k, served)
 			}
 		}
-	})
+	}
+}
+
+// An ascending and a descending page of one listing issue the same marker
+// for a key, and each reads the other's: the marker names a key, not a
+// direction.
+func TestKeysetDescendingSharesTheMarkerForm(t *testing.T) {
+	up, err := paging.Keyset(keys, []string{"a", "b", "c"}, identity, 1, nil)
+	if err != nil || up.Next == nil {
+		t.Fatalf("Keyset = %+v, %v; want a marker", up, err)
+	}
+	down, err := paging.KeysetDescending(keys, []string{"c", "b", "a"}, identity, 1, nil)
+	if err != nil || down.Next == nil || *down.Next != *up.Next {
+		t.Fatalf("KeysetDescending = %+v, %v; want the marker %q naming b", down, err, *up.Next)
+	}
+	rest, err := paging.KeysetDescending(keys, []string{"c", "a"}, identity, 5, up.Next)
+	if err != nil || !slices.Equal(rest.Items, []string{"a"}) || rest.Truncated {
+		t.Fatalf("KeysetDescending from b, deleted, = %+v, %v; want [a]", rest, err)
+	}
 }
 
 // A marker names the key the next page starts at, and the listing it came

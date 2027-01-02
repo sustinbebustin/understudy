@@ -203,7 +203,7 @@ func wire(cfg Config, log *slog.Logger) (w *wiring, err error) {
 	w.kernel = k
 	instance := rand.Text()[:12]
 	w.identify(log)
-	if err := w.storage(cfg, instance); err != nil {
+	if err := w.storage(cfg, instance, log); err != nil {
 		return w, err
 	}
 	if err := w.containers(cfg, instance, clk, log); err != nil {
@@ -513,7 +513,7 @@ func (w *wiring) services(cfg Config, account aws.AccountID, regions aws.Regions
 // storage opens the data directory and the blob store: on disk under the
 // data directory with persistence, in memory otherwise, spilling into the
 // run's temporary directory.
-func (w *wiring) storage(cfg Config, instance string) error {
+func (w *wiring) storage(cfg Config, instance string, log *slog.Logger) error {
 	var err error
 	dir, ok := cfg.Persist.(PersistDir)
 	if !ok {
@@ -526,7 +526,7 @@ func (w *wiring) storage(cfg Config, instance string) error {
 	if w.data, err = openDataDir(dir.Path); err != nil {
 		return err
 	}
-	w.blobs, w.blobRoot, err = w.data.blobStore()
+	w.blobs, w.blobRoot, err = w.data.blobStore(log)
 	return err
 }
 

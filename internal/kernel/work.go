@@ -15,7 +15,8 @@ import (
 
 // WorkKind is the closed set of work the tracker counts for settling.
 // Parked waiters never count: a client long poll, an idle poller waiting on
-// its key, a journal stream.
+// its key, a journal stream. A poller stops being parked the instant its
+// key is woken: from then it is WakePending (Subscription).
 type WorkKind uint8
 
 // WorkKind values.
@@ -34,6 +35,9 @@ const (
 	// ImagePull is the background pull that makes an image function's
 	// container image present, taking it from Pending to Active.
 	ImagePull
+	// WakePending is a wake of a Subscription whose reaction has not
+	// finished: a poller woken by its source that has yet to arm its poll.
+	WakePending
 )
 
 // String returns the kind's name, such as "timer-due".
@@ -51,6 +55,8 @@ func (w WorkKind) String() string {
 		return "timer-due"
 	case ImagePull:
 		return "image-pull"
+	case WakePending:
+		return "wake-pending"
 	default:
 		return "WorkKind(" + strconv.Itoa(int(w)) + ")"
 	}

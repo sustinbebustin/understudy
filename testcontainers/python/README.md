@@ -48,7 +48,7 @@ def test_orders_queue():
 | `with_docker_socket()` | mounts the Docker socket and adds its group (0 on Docker Desktop, whose VM owns the socket), for Lambda and DynamoDB Local; `start()` raises `UnderstudyDockerError` unless understudy then reports Docker enabled |
 | `with_docker_socket(gid=n)` | the same, with the group given, for a daemon that is not a local unix socket |
 | `with_clock(frozen_at=dt, scale=f)` | the emulator clock; `frozen_at` must be timezone-aware |
-| `with_seed(n)` | repeatable generated identifiers |
+| `with_seed(n)` | generated identifiers that repeat from run to run, as long as no call overlaps the work an earlier one started: settle before the call |
 | `with_sigv4_verify()` | verify request signatures |
 | `with_snapshot(path)` | load a snapshot archive at start |
 | `with_admin_token()` | a random admin token, sent by the wait and the helpers |

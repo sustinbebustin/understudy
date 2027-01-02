@@ -175,18 +175,32 @@ func createQueue(t *testing.T, endpoint, name string) {
 // sendCreateQueue is createQueue for a goroutine that may not call
 // t.Fatal.
 func sendCreateQueue(ctx context.Context, endpoint, name string) error {
-	body := `{"QueueName":"` + name + `"}`
+	return sendJSON(ctx, endpoint, sqsJSON, "CreateQueue", `{"QueueName":"`+name+`"}`)
+}
+
+// jsonAPI is a service's AWS JSON protocol: its signing name, protocol
+// version and target prefix.
+type jsonAPI struct{ service, version, target string }
+
+var (
+	sqsJSON    = jsonAPI{service: "sqs", version: "1.0", target: "AmazonSQS"}
+	eventsJSON = jsonAPI{service: "events", version: "1.1", target: "AWSEvents"}
+)
+
+// sendJSON sends a signed call of api's operation with body, as
+// aws-sdk-go-v2 would, and fails unless it is answered 200.
+func sendJSON(ctx context.Context, endpoint string, api jsonAPI, operation, body string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/", strings.NewReader(body))
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/x-amz-json-1.0")
-	req.Header.Set("X-Amz-Target", "AmazonSQS.CreateQueue")
+	req.Header.Set("Content-Type", "application/x-amz-json-"+api.version)
+	req.Header.Set("X-Amz-Target", api.target+"."+operation)
 	region, err := aws.KnownRegions().Parse("us-east-1")
 	if err != nil {
 		return err
 	}
-	auth.Sign(req, []byte(body), auth.Signer{AccessKeyID: "test", SecretAccessKey: "test", Region: region, Service: "sqs"}, time.Now())
+	auth.Sign(req, []byte(body), auth.Signer{AccessKeyID: "test", SecretAccessKey: "test", Region: region, Service: api.service}, time.Now())
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err
@@ -195,7 +209,7 @@ func sendCreateQueue(ctx context.Context, endpoint, name string) error {
 		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("CreateQueue %s = %d", name, resp.StatusCode)
+		return fmt.Errorf("%s.%s %s = %d", api.service, operation, body, resp.StatusCode)
 	}
 	return nil
 }

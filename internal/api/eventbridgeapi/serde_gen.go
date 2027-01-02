@@ -5080,7 +5080,7 @@ func (v *PutServiceEventInternalInput) deserialize(d smithy.Deserializer) error 
 	if err := d.ReadStruct(&schemaPutServiceEventInternalInput); err != nil {
 		return err
 	}
-	v.missing = 1<<3 - 1
+	v.missing = 1<<2 - 1
 	for {
 		m, ok, err := d.ReadStructMember()
 		if err != nil {
@@ -5109,8 +5109,13 @@ func (v *PutServiceEventInternalInput) deserialize(d smithy.Deserializer) error 
 			if err != nil {
 				return err
 			}
-			v.Detail = x
-			v.missing &^= 1 << 2
+			v.Detail = &x
+		case &memberPutServiceEventInternalInput_SensitiveDetail:
+			x, err := d.ReadString(&memberPutServiceEventInternalInput_SensitiveDetail)
+			if err != nil {
+				return err
+			}
+			v.SensitiveDetail = &x
 		case &memberPutServiceEventInternalInput_Resources:
 			x, err := deserializeEventResourceList(d, &memberPutServiceEventInternalInput_Resources)
 			if err != nil {

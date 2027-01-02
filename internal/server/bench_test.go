@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -60,6 +61,9 @@ func sizes(all ...int) []int {
 type benchEnv struct {
 	handler  http.Handler
 	endpoint string
+	// stop shuts the emulator down and waits until it has; the benchmark's
+	// end calls it when the benchmark did not.
+	stop func()
 }
 
 // newBenchEnv serves cfg on an ephemeral loopback port until the benchmark
@@ -78,13 +82,14 @@ func newBenchEnv(b *testing.B, cfg server.Config) *benchEnv {
 	go func() { served <- srv.Serve(ctx) }()
 	select {
 	case e := <-ready:
-		b.Cleanup(func() {
+		stop := sync.OnceFunc(func() {
 			cancel()
 			if err := <-served; err != nil {
 				b.Errorf("Serve = %v, want a clean shutdown", err)
 			}
 		})
-		return &benchEnv{handler: srv.Handler(), endpoint: e.Main}
+		b.Cleanup(stop)
+		return &benchEnv{handler: srv.Handler(), endpoint: e.Main, stop: stop}
 	case err := <-served:
 		cancel()
 		b.Fatalf("Serve returned %v before it was ready", err)

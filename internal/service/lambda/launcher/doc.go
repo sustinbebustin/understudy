@@ -52,10 +52,11 @@
 //   - Function variables are applied over understudy's defaults and under
 //     the reserved variables: a function may override AWS_ENDPOINT_URL but
 //     never AWS_REGION or the credentials. Env is sorted for stable specs.
-//   - There is no Stop beside Remove. Function runtimes running as PID 1
-//     ignore SIGTERM, so a graceful stop waits out its grace period and
-//     ends in SIGKILL anyway (containers.md finding 7, ARCHITECTURE.md 20).
-//     Every drain, shutdown included, is Remove's DELETE ?force=1&v=1.
+//   - There is no graceful stop. Function runtimes running as PID 1 ignore
+//     SIGTERM, so one waits out its grace period and ends in SIGKILL anyway
+//     (containers.md finding 7, ARCHITECTURE.md 20). Every drain, shutdown
+//     included, is Kill, for the pool to close the Runtime API of a runtime
+//     that is dead, then Remove's DELETE ?force=1&v=1.
 //   - Start takes a Slot besides the Spec: the environment ID, its Runtime
 //     API address and log stream differ per environment, while equal Specs
 //     share environments.

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/auth"
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/edge"
+	"github.com/sustinbebustin/understudy/internal/evidence"
 	"github.com/sustinbebustin/understudy/internal/identity"
 	"github.com/sustinbebustin/understudy/internal/ids"
 	"github.com/sustinbebustin/understudy/internal/journal"
@@ -405,7 +407,7 @@ func (h *urlHarness) setInvokeMode(mode lambdaapi.InvokeMode) {
 // httpIntegration is a response in the HTTP integration streaming format
 // as aws-lambda-go's lambdaurl posts it: a JSON prelude, eight NUL bytes
 // and the body, here binary with NUL bytes of its own
-// (lambda-events.md 7.4).
+// (lambda-events.md 7.5).
 const httpIntegration = `{"statusCode":401,"headers":{"Content-Type":"application/octet-stream","X-Tea":"pot"},"cookies":["a=1","b=2"]}` +
 	"\x00\x00\x00\x00\x00\x00\x00\x00" + httpIntegrationBody
 
@@ -472,6 +474,75 @@ func TestInvokeReturnsTheStreamingFormatAsPosted(t *testing.T) {
 		h.setInvokeMode(lambdaapi.InvokeModeResponseStream)
 		if out := h.invoke(invokeInput(urlFunction, `{}`)); string(out.Payload) != httpIntegration || out.FunctionError != nil {
 			t.Errorf("Invoke = %q, FunctionError %v; want the posted bytes %q", out.Payload, out.FunctionError, httpIntegration)
+		}
+	})
+}
+
+// A stream is read as one only behind a RESPONSE_STREAM URL. The first two
+// rows are documented, by the Lambda guide's tutorial and by aws-lambda-go,
+// which posts its prelude without the response mode header; the third is
+// inferred (lambda-events.md 7.5). What AWS answers for the last four is
+// unrecorded: they pin the reading as a buffered response.
+func TestFunctionURLReadsAStreamOnlyBehindAResponseStreamURL(t *testing.T) {
+	const withPrelude = `{"statusCode":201,"headers":{"Content-Type":"text/plain"},"cookies":["a=1"]}` + "\x00\x00\x00\x00\x00\x00\x00\x00" + "Hello"
+	const preludeType = "application/vnd.awslambda.http-integration-response"
+	const streaming, buffered = lambdaapi.InvokeModeResponseStream, lambdaapi.InvokeModeBuffered
+	for _, c := range []struct {
+		name        string
+		mode        lambdaapi.InvokeMode
+		posted      runtimeapi.Success
+		status      int
+		contentType string
+		body        string
+	}{
+		{"prelude", streaming, runtimeapi.Success{Payload: []byte(withPrelude), ContentType: preludeType, Mode: runtimeapi.ModeStreaming}, 201, "text/plain", "Hello"},
+		{"prelude without the header", streaming, runtimeapi.Success{Payload: []byte(withPrelude), ContentType: preludeType}, 201, "text/plain", "Hello"},
+		{"no prelude", streaming, runtimeapi.Success{Payload: []byte(`{"statusCode":418}`), ContentType: "text/html", Mode: runtimeapi.ModeStreaming}, 200, "text/html", `{"statusCode":418}`},
+		{"a handler that does not stream", streaming, runtimeapi.Success{Payload: []byte(`{"statusCode":418,"body":"tea"}`), ContentType: "application/json"}, 418, "application/json", "tea"},
+		{"bytes that are not JSON, not streamed", streaming, runtimeapi.Success{Payload: []byte("Hello"), ContentType: "application/octet-stream"}, 502, "application/json", "Internal Server Error"},
+		{"prelude behind a BUFFERED URL", buffered, runtimeapi.Success{Payload: []byte(withPrelude), ContentType: preludeType, Mode: runtimeapi.ModeStreaming}, 502, "application/json", "Internal Server Error"},
+		{"JSON streamed behind a BUFFERED URL", buffered, runtimeapi.Success{Payload: []byte(`{"statusCode":418,"body":"tea"}`), ContentType: "text/html", Mode: runtimeapi.ModeStreaming}, 418, "application/json", "tea"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			answer := func(context.Context, runtimeapi.Invocation) (runtimeapi.Outcome, error) { return c.posted, nil }
+			runURLs(t, answer, func(h *urlHarness) {
+				host := h.createURL(lambdaapi.FunctionUrlAuthTypeNone)
+				h.allowPublic()
+				call(h.harness, lambdaapi.OpUpdateFunctionUrlConfig, &lambdaapi.UpdateFunctionUrlConfigInput{FunctionName: urlFunction, InvokeMode: new(c.mode)})
+				rec := h.send(h.request(http.MethodGet, "http://"+host+"/", ""))
+				expect(t, rec, c.status, c.body)
+				if ct := rec.Header().Get("Content-Type"); ct != c.contentType {
+					t.Errorf("Content-Type = %q, want %q", ct, c.contentType)
+				}
+			})
+		})
+	}
+}
+
+// The answer to a prelude is AWS's tutorial's; those no recording or
+// document settles are labelled inferred. The values are furl.InferStream's
+// (lambda-events.md 7.5).
+func TestStreamingFunctionURLSwitchesNameTheirEvidence(t *testing.T) {
+	type choice struct {
+		value string
+		label evidence.Label
+	}
+	want := map[string]choice{
+		"lambda.url.stream-prelude":           {"status-headers-cookies-then-body", evidence.AWSDoc},
+		"lambda.url.stream-without-prelude":   {"200-with-posted-content-type", evidence.Inferred},
+		"lambda.url.stream-prelude-defaults":  {"200,application/octet-stream", evidence.Inferred},
+		"lambda.url.stream-never-written":     {"200-without-metadata", evidence.Inferred},
+		"lambda.url.stream-malformed-prelude": {"502", evidence.Inferred},
+	}
+	runURLs(t, pooltest.Echo, func(h *urlHarness) {
+		got := map[string]choice{}
+		for _, e := range h.svc.Switches() {
+			if strings.HasPrefix(e.Name, "lambda.url.") {
+				got[e.Name] = choice{e.Value, e.Label}
+			}
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("function URL switches = %v, want %v", got, want)
 		}
 	})
 }

@@ -38,6 +38,20 @@ func (e *ClosedError) Error() string {
 	return fmt.Sprintf("runtime API environment %s is closed; acquire a new environment", e.Addr)
 }
 
+// ExitedError reports an environment whose runtime ran earlier invocations
+// and whose container ended before it took this one. The function never saw
+// the event, so it is safe to run in another environment, as Lambda starts
+// the runtime again for the next invocation (lambda-api.md 9.6).
+type ExitedError struct {
+	Addr netip.AddrPort
+	// Exit is the outcome the container's exit maps to.
+	Exit Outcome
+}
+
+func (e *ExitedError) Error() string {
+	return fmt.Sprintf("the container of runtime API environment %s ended (%#v) before its runtime took the invocation; run the invocation in another environment", e.Addr, e.Exit)
+}
+
 // Spoilage says why an environment can take no more invocations although
 // its container may still run.
 type Spoilage uint8

@@ -79,7 +79,7 @@ understudy faults add --phase delivery --mechanism sns-to-sqs --drop --next 1
 - `understudy reset` drops all state, or the named `--service`, `--account` and `--region`. It keeps the clock and fault rules unless given `--clock --faults`.
 - A 12-digit access key id selects that account, and accounts never see each other: `understudy env --account 111111111111` gives each parallel suite its own.
 - `understudy snapshot save base.tar` and `snapshot load base.tar` return to an expensive starting state, such as a Terraform apply.
-- `serve --seed 1` makes generated identifiers repeat from run to run.
+- `serve --seed 1` makes generated identifiers repeat from run to run, as long as no call overlaps the work an earlier one started: settle before the call.
 
 ### Driving it from test code
 

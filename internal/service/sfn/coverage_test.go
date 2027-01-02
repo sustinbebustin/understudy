@@ -25,7 +25,10 @@ var wantCoverage = map[string]registry.BindCoverage{
 	"UpdateStateMachine":             registry.Partial{Note: "The CreateStateMachine definition and configuration rules apply; publish true and versionDescription answer 501. Running executions keep the definition and role they started with"},
 	"ValidateStateMachineDefinition": registry.Partial{Note: "Diagnostics use AWS's codes, locations and order; messages are AWS's for the recorded cases (stepfunctions-asl.md 3.4-3.6) and understudy's wording elsewhere (ASL-01). A problem in a '.$' field of an object inside an array of a payload template is reported like the same field outside an array, at the template's location; AWS's diagnostic for it is unrecorded (ASL-21). Features understudy refuses are ERROR diagnostics with code UNSUPPORTED_BY_UNDERSTUDY; type EXPRESS answers 501"},
 	"ListStateMachineVersions":       registry.Partial{Note: "Always empty: publishing versions is not implemented (publish is refused and PublishStateMachineVersion is unbound)"},
-	"StartExecution": registry.Partial{Note: "Standard executions. Unrecorded AWS behavior understudy chooses, each with its recording case: malformed input other than the recorded cases answers 'Invalid execution input.' (SFN-08); an input over 262,144 UTF-8 bytes is checked once the other members pass, so it is not listed beside another member's violation (SFN-08); a missing path in a Task or Parallel template fails with States.Runtime (ASL-04); '.$' fields of objects inside arrays of a payload template are evaluated, as the ASL specification and AWS's guide say and no exchange records, and a missing path there fails like one outside an array (ASL-21); a ResultPath conflict deeper than one step names the node it stops at (ASL-03); a Wait past the one-year execution limit ends with States.Timeout at the limit (ASL-09); a Task or Map leaves a wider margin before the 25,000-event history limit than the recorded Pass and Choice steps (ASL-16); FULL jitter is drawn uniformly from understudy's seeded stream (ASL-10); a retrier with IntervalSeconds 0 waits 0 s before every retry, as the documented delay formula gives (ASL-22); IsTimestamp follows the documented RFC 3339 profile (ASL-07); a JSONPath function other than length() fails at run time as length() does (ASL-19); a backslash in a quoted JSONPath name or filter string is dropped, except before a double quote in a single-quoted name, where AWS keeps it (ASL-19). Known differences from AWS: a runtime error's cause quotes the state's input as compact JSON, where AWS quotes the input as sent (ASL-04). A lambda:invoke InvocationType that resolves to anything but RequestResponse or Event fails with States.Runtime (SFN-13). InvocationType Event invokes the function through Lambda's asynchronous invoke and succeeds at once with StatusCode 202, Payload null and no ExecutedVersion, as recorded (SFN-13). lambda:invoke results carry SdkHttpMetadata with AWS's recorded header names; the X-Amzn-Trace-Id value is understudy's. traceHeader, or the X-Amzn-Trace-Id request header when both are sent, is stored and returned by DescribeExecution; no X-Ray trace is emitted. A Lambda task in flight when a snapshot was saved is invoked again after load. States.MathRandom never reproduces AWS's sequence for a seed. " +
+	"StartExecution": registry.Partial{Note: "Standard executions. Unrecorded AWS behavior understudy chooses, each with its recording case: malformed input other than the recorded cases answers 'Invalid execution input.' (SFN-08); an input over 262,144 UTF-8 bytes is checked once the other members pass, so it is not listed beside another member's violation (SFN-08); a missing path in a Task or Parallel template fails with States.Runtime (ASL-04); '.$' fields of objects inside arrays of a payload template are evaluated, as the ASL specification and AWS's guide say and no exchange records, and a missing path there fails like one outside an array (ASL-21); a ResultPath conflict deeper than one step names the node it stops at (ASL-03); a Wait past the one-year execution limit ends with States.Timeout at the limit (ASL-09); a Task or Map leaves a wider margin before the 25,000-event history limit than the recorded Pass and Choice steps (ASL-16); FULL jitter is drawn uniformly from understudy's seeded stream (ASL-10); a retrier with IntervalSeconds 0 waits 0 s before every retry, as the documented delay formula gives (ASL-22); IsTimestamp follows the documented RFC 3339 profile (ASL-07); a JSONPath function other than length() fails at run time as length() does (ASL-19); a backslash in a quoted JSONPath name or filter string is dropped, except before a double quote in a single-quoted name, where AWS keeps it (ASL-19). Known differences from AWS: a runtime error's cause quotes the state's input as compact JSON, where AWS quotes the input as sent (ASL-04). A lambda:invoke InvocationType that resolves to anything but RequestResponse or Event fails with States.Runtime (SFN-13). InvocationType Event invokes the function through Lambda's asynchronous invoke and succeeds at once with StatusCode 202, Payload null and no ExecutedVersion, as recorded (SFN-13). lambda:invoke results carry SdkHttpMetadata with AWS's recorded header names; the X-Amzn-Trace-Id value is understudy's. traceHeader, or the X-Amzn-Trace-Id request header when both are sent, is stored and returned by DescribeExecution; no X-Ray trace is emitted. A Lambda task in flight when a snapshot was saved is invoked again after load. " +
+		"Each execution puts a Step Functions Execution Status Change event on the default event bus at RUNNING and at its terminal status, in LocalStack's recorded form for RUNNING and " +
+		"SUCCEEDED and AWS's documented one for FAILED, TIMED_OUT and ABORTED (SFN-17); its redriveStatus for ABORTED and its error for TIMED_OUT are the documented ones, which DescribeExecution was recorded contradicting, and its null cause for TIMED_OUT is inferred. " +
+		"States.MathRandom never reproduces AWS's sequence for a seed. " +
 		"States.ArrayUnique keeps first-seen order, where AWS returns the unique elements in a hash set's order (ASL-06)"},
 	"StopExecution":        registry.Full{},
 	"ListExecutions":       registry.Partial{Note: "mapRunArn and redriveFilter are validated; no Map Run or redrive exists, so they match nothing"},
@@ -131,8 +134,8 @@ func TestSwitches(t *testing.T) {
 		{sfn.DenialStatus().Entry(), "sfn.denial.status", "docs/research/iam-enforcement-surfaces.md#123-error-identities-to-emit", "SFN-15", evidence.AWSRecorded, bound, true},
 	}
 	got := (&sfn.Service{}).Switches()
-	if len(got) != len(want) {
-		t.Fatalf("Switches() lists %d entries, want %d", len(got), len(want))
+	if len(got) < len(want) {
+		t.Fatalf("Switches() lists %d entries, want at least the %d with a constructor", len(got), len(want))
 	}
 	for i, w := range want {
 		e := got[i]
@@ -146,6 +149,31 @@ func TestSwitches(t *testing.T) {
 		ns, ok := e.Settles.(fidelity.NoScenario)
 		if !ok || !strings.Contains(ns.Reason, w.record) {
 			t.Errorf("%s Settles = %#v, want NoScenario naming %s", e.Name, e.Settles, w.record)
+		}
+	}
+	// The rest describe the status change events, whose forms the tests of
+	// events_test.go hold; what each claims is its label.
+	labels := map[string]evidence.Label{
+		"sfn.status-event.detail":                  evidence.ThirdPartyRecorded,
+		"sfn.status-event.dates":                   evidence.AWSDoc,
+		"sfn.status-event.unsuccessful-detail":     evidence.AWSDoc,
+		"sfn.status-event.aborted-redrive-status":  evidence.AWSDoc,
+		"sfn.status-event.timed-out-error":         evidence.AWSDoc,
+		"sfn.status-event.timed-out-cause":         evidence.Inferred,
+		"sfn.status-event.stop-error-cause":        evidence.Inferred,
+		"sfn.status-event.history-limit-redrive":   evidence.Inferred,
+		"sfn.status-event.deleted-machine-redrive": evidence.Inferred,
+		"sfn.status-event.excluded-data":           evidence.Inferred,
+		"sfn.status-event.envelope-time":           evidence.Inferred,
+	}
+	events := got[len(want):]
+	if len(events) != len(labels) {
+		t.Errorf("Switches() lists %d entries for status change events, want %d", len(events), len(labels))
+	}
+	for _, e := range events {
+		ns, ok := e.Settles.(fidelity.NoScenario)
+		if e.Label != labels[e.Name] || e.Ref != "docs/research/stepfunctions-api.md#67-status-change-events" || e.Record != "SFN-17" || !ok || !strings.Contains(ns.Reason, "SFN-17") {
+			t.Errorf("switch %+v, want label %q, the 6.7 ref and SFN-17 as its record and reason", e, labels[e.Name])
 		}
 	}
 	rules := sfn.EngineRules()

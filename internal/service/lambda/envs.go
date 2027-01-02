@@ -317,16 +317,16 @@ func (e *environments) unlocateLocked(s *slot) {
 	s.addr = netip.Addr{}
 }
 
-// drop retires the slots of the function versions in scope and returns
-// their functions' ARNs, whose environments the caller drains. The next
-// lease of each starts a new execution generation.
-func (e *environments) drop(scope kernel.ResetScope) []aws.ARN {
+// drop retires the slots of the function versions selected picks and
+// returns their functions' ARNs, whose environments the caller drains. The
+// next lease of each version starts a new execution generation.
+func (e *environments) drop(selected func(fnVersion) bool) []aws.ARN {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	seen := map[aws.ARN]bool{}
 	var arns []aws.ARN
 	for v, vs := range e.versions {
-		if !scope.Covers(v.scope) || !vs.live {
+		if !vs.live || !selected(v) {
 			continue
 		}
 		e.retireLocked(vs)

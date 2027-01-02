@@ -4,10 +4,11 @@
 // A marker is the unpadded base64url form of "v1|<listing>|<key>": the
 // format version, the listing that issued it and the key of the next page's
 // first item. Resuming seeks to the first item whose key is at least that
-// key, so items created or deleted between pages never make a listing repeat
-// an item or skip one present throughout. A marker of another format or
-// another listing is refused with a *MarkerError, which each service maps to
-// its own AWS error, rather than read as a seek that answers an empty page.
+// key (at most, in a listing sorted descending), so items created or deleted
+// between pages never make a listing repeat an item or skip one present
+// throughout. A marker of another format or another listing is refused with
+// a *MarkerError, which each service maps to its own AWS error, rather than
+// read as a seek that answers an empty page.
 //
 // The package imports nothing in the repository (ARCHITECTURE.md 2).
 package paging
@@ -50,13 +51,28 @@ const hashDigits = 16
 // no page is served then. It is a concrete *MarkerError, as *awserr.Error is
 // elsewhere, so a caller checks it against nil before it becomes an error.
 func Keyset[T any](l Listing, items []T, key func(T) string, limit int, marker *string) (Page[T], *MarkerError) {
+	return keyset(l, items, key, limit, marker, func(k, from string) bool { return k >= from })
+}
+
+// KeysetDescending is Keyset for items sorted by key descending: a marker
+// naming a key no item has resumes at the first smaller key. No key may be
+// empty: it would be the last item, which a marker has to be able to name,
+// and no marker names an empty key.
+func KeysetDescending[T any](l Listing, items []T, key func(T) string, limit int, marker *string) (Page[T], *MarkerError) {
+	return keyset(l, items, key, limit, marker, func(k, from string) bool { return k <= from })
+}
+
+// keyset cuts the page Keyset and KeysetDescending describe. reached
+// reports whether a key is at or past the one a marker names, in the order
+// items are sorted in: false for a run of items, then true for the rest.
+func keyset[T any](l Listing, items []T, key func(T) string, limit int, marker *string, reached func(k, from string) bool) (Page[T], *MarkerError) {
 	start := 0
 	if marker != nil {
 		from, err := l.parse(*marker)
 		if err != nil {
 			return Page[T]{}, err
 		}
-		start = sort.Search(len(items), func(i int) bool { return key(items[i]) >= from })
+		start = sort.Search(len(items), func(i int) bool { return reached(key(items[i]), from) })
 	}
 	end := min(start+limit, len(items))
 	p := Page[T]{Items: items[start:end]}

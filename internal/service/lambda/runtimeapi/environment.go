@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -26,6 +27,7 @@ const (
 	headerCognitoIdentity = "Lambda-Runtime-Cognito-Identity"
 	headerInvocationID    = "Lambda-Runtime-Invocation-Id"
 	headerErrorType       = "Lambda-Runtime-Function-Error-Type"
+	headerResponseMode    = "Lambda-Runtime-Function-Response-Mode"
 	trailerErrorBody      = "Lambda-Runtime-Function-Error-Body"
 )
 
@@ -66,11 +68,13 @@ type retrying struct {
 // running: the runtime holds an invocation and owes /response or /error.
 type running struct{ call *call }
 
-// failed: initialization failed or the container ended; every invocation
-// gets outcome.
+// failed: initialization failed or the container ended with outcome;
+// notTaken says what an invocation the runtime never took gets.
 type failed struct{ outcome Outcome }
 
 // spoiled: the runtime is alive but cannot be trusted with an invocation.
+// Its container is about to be killed, so its requests get no answer: a
+// refusal would make it log an error of its own.
 type spoiled struct{ reason Spoilage }
 
 // closed: the listener is closed.
@@ -99,6 +103,7 @@ type Environment struct {
 	mu      sync.Mutex
 	phase   phase
 	polled  bool          // the runtime has called /next at least once
+	took    bool          // the runtime has taken an invocation at least once
 	changed chan struct{} // closed and replaced on every change
 }
 
@@ -116,11 +121,11 @@ func (e *Environment) Addr() netip.AddrPort { return e.addr }
 // environment it waits up to the timeout for a runtime still between
 // invocations. A function error, timeout, crash or init failure is an
 // Outcome; an error means the invocation could not be run (see
-// InvocationError, BusyError, ClosedError, UnusableError, NoPollError, or
-// the context's error). After a Timeout, an UnusableError or NoPollError,
-// or a context that ends while the runtime runs the invocation, the
-// environment takes no further invocations; after a container exit or an
-// init failure, every later Invoke gets the same outcome. An
+// InvocationError, BusyError, ClosedError, ExitedError, UnusableError,
+// NoPollError, or the context's error). After a Timeout, an UnusableError or
+// NoPollError, or a context that ends while the runtime runs the invocation,
+// the environment takes no further invocations; after a container exit or an
+// init failure, Terminate says what a later Invoke gets. An
 // InvocationError, a BusyError, or a context that ends before the runtime
 // takes the invocation leaves it usable.
 func (e *Environment) Invoke(ctx context.Context, inv Invocation) (Outcome, error) {
@@ -135,8 +140,8 @@ func (e *Environment) Invoke(ctx context.Context, inv Invocation) (Outcome, erro
 		e.mu.Unlock()
 		return nil, &BusyError{Addr: e.addr}
 	case failed:
-		e.mu.Unlock()
-		return p.outcome, nil
+		defer e.mu.Unlock()
+		return e.notTaken(p)
 	case spoiled:
 		e.mu.Unlock()
 		return nil, &UnusableError{Addr: e.addr, Reason: p.reason}
@@ -154,14 +159,20 @@ func (e *Environment) Invoke(ctx context.Context, inv Invocation) (Outcome, erro
 }
 
 // Terminate records that the environment's container ended, with the
-// failing outcome its exit maps to (ExitError, OOM or ArchMismatch). An
-// invocation queued or running gets that outcome, and so does every later
-// Invoke. An environment already spoiled or closed keeps its state.
+// failing outcome its exit maps to (ExitError, OOM or ArchMismatch). The
+// running invocation gets that outcome. One still queued, and every later
+// Invoke, gets an ExitedError when the runtime took an invocation before,
+// and the outcome when it never took any: its initialization failed, and
+// would in another environment. An environment already spoiled or closed
+// keeps its state.
 func (e *Environment) Terminate(o Outcome) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	switch e.phase.(type) {
-	case starting, idle, queued, retrying, running:
+	switch p := e.phase.(type) {
+	case running:
+		p.call.outcome = o
+		e.setPhase(failed{outcome: o})
+	case starting, idle, queued, retrying:
 		e.setPhase(failed{outcome: o})
 	case failed, spoiled, closed:
 	}
@@ -390,7 +401,7 @@ func (e *Environment) settled(c *call) (Outcome, error) {
 	}
 	switch p := e.phase.(type) {
 	case failed:
-		return p.outcome, nil
+		return e.notTaken(p)
 	case spoiled:
 		return nil, &UnusableError{Addr: e.addr, Reason: p.reason}
 	case closed:
@@ -398,6 +409,15 @@ func (e *Environment) settled(c *call) (Outcome, error) {
 	case starting, idle, queued, retrying, running:
 	}
 	return nil, fmt.Errorf("runtime API environment %s: invocation %s left in phase %T without an outcome", e.addr, c.inv.RequestID, e.phase)
+}
+
+// notTaken reports how an invocation the runtime never took ends in phase
+// p, as Terminate says. Callers hold e.mu.
+func (e *Environment) notTaken(p failed) (Outcome, error) {
+	if e.took {
+		return nil, &ExitedError{Addr: e.addr, Exit: p.outcome}
+	}
+	return p.outcome, nil
 }
 
 // setPhase changes the phase and wakes every waiter. Callers hold e.mu.
@@ -442,11 +462,11 @@ func (e *Environment) next(w http.ResponseWriter, r *http.Request) {
 		case retrying:
 			e.dispatch(w, p.call, p.call.inv.Timeout-p.elapsed())
 			return
-		case failed, spoiled, closed:
+		case failed, closed:
 			e.mu.Unlock()
 			writeError(w, http.StatusGone, "EnvironmentGone", "this execution environment takes no more invocations; exit so it can be replaced")
 			return
-		case starting, idle, running:
+		case starting, idle, running, spoiled:
 		}
 		changed := e.changed
 		e.mu.Unlock()
@@ -464,6 +484,10 @@ func (e *Environment) next(w http.ResponseWriter, r *http.Request) {
 // plus budget. Callers hold e.mu; dispatch releases it.
 func (e *Environment) dispatch(w http.ResponseWriter, c *call, budget time.Duration) {
 	c.budget = budget
+	e.took = true
+	if c.inv.Dispatched != nil {
+		c.inv.Dispatched()
+	}
 	e.setPhase(running{call: c})
 	e.mu.Unlock()
 	writeInvocation(w, c.inv, e.srv.clock.Wall().Add(budget))
@@ -499,7 +523,7 @@ func (e *Environment) response(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "InvalidRequestBody", "could not read the response body: "+err.Error())
 		return
 	}
-	var o Outcome = Success{Payload: body}
+	var o Outcome = Success{Payload: body, ContentType: r.Header.Get("Content-Type"), Mode: responseMode(r)}
 	switch {
 	case tooLarge:
 		o = FunctionError{Type: "Function.ResponseSizeTooLarge", Payload: messageFirstErrorPayload("Function.ResponseSizeTooLarge",
@@ -516,6 +540,15 @@ func (e *Environment) response(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeAccepted(w)
+}
+
+// responseMode is how r posts a response; any value of the header but
+// "streaming" is a buffered one.
+func responseMode(r *http.Request) ResponseMode {
+	if strings.EqualFold(r.Header.Get(headerResponseMode), string(ModeStreaming)) {
+		return ModeStreaming
+	}
+	return ModeBuffered
 }
 
 // invocationError completes the running invocation as a function error.
@@ -537,18 +570,31 @@ func (e *Environment) invocationError(w http.ResponseWriter, r *http.Request) {
 }
 
 // complete hands o to the running invocation named by the request path. A
-// reply for any other invocation, including one that timed out, gets 400
-// InvalidInvocationId, and so does an echoed Lambda-Runtime-Invocation-Id
-// that does not match.
+// reply for any other invocation gets 400 InvalidInvocationId, and so does
+// an echoed Lambda-Runtime-Invocation-Id that does not match. In a spoiled
+// environment, as after a timeout, a reply waits for Close.
 func (e *Environment) complete(w http.ResponseWriter, r *http.Request, o Outcome) bool {
 	id := r.PathValue("id")
 	echoed := r.Header.Get(headerInvocationID)
 	e.mu.Lock()
+	for {
+		if _, ok := e.phase.(spoiled); !ok {
+			break
+		}
+		changed := e.changed
+		e.mu.Unlock()
+		select {
+		case <-changed:
+		case <-r.Context().Done():
+			return false
+		}
+		e.mu.Lock()
+	}
 	run, ok := e.phase.(running)
 	if !ok || string(run.call.inv.RequestID) != id || echoed != "" && echoed != run.call.inv.InvocationID {
 		e.mu.Unlock()
 		writeError(w, http.StatusBadRequest, "InvalidInvocationId",
-			fmt.Sprintf("invocation %s is not in progress in this execution environment; it finished, timed out or never existed", id))
+			fmt.Sprintf("invocation %s is not in progress in this execution environment; it finished or never existed", id))
 		return false
 	}
 	run.call.outcome = o

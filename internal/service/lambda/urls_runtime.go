@@ -15,6 +15,8 @@ import (
 	"github.com/sustinbebustin/understudy/internal/authz"
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awserr"
+	"github.com/sustinbebustin/understudy/internal/evidence"
+	"github.com/sustinbebustin/understudy/internal/fidelity"
 	"github.com/sustinbebustin/understudy/internal/identity"
 	"github.com/sustinbebustin/understudy/internal/ids"
 	"github.com/sustinbebustin/understudy/internal/kernel"
@@ -25,11 +27,12 @@ import (
 	"github.com/sustinbebustin/understudy/internal/store"
 )
 
-// streamingNote is what the coverage notes of function URLs say about the
-// parts of the streaming format no recording covers (lambda-events.md 7.4).
-const streamingNote = "a prelude without a Content-Type answers application/json (inferred); a prelude without a statusCode, the format on a BUFFERED URL, and a streamed body with no prelude that is not JSON answer 502 (AWS's answers are unrecorded)"
+// streamingNote is what the coverage notes of function URLs say about how
+// a RESPONSE_STREAM URL is served (lambda-events.md 7.5).
+const streamingNote = "a RESPONSE_STREAM URL answers buffered: the stream is sent whole once the function ends, is held to a buffered response's 6,291,556 bytes where AWS streams up to 200 MB, " +
+	"and an error in the middle of it answers 502; a streaming handler behind a BUFFERED URL is read as a buffered response, and so is one that does not stream behind a RESPONSE_STREAM URL, unless its payload holds the 8 NUL bytes that end a stream's prelude, what AWS does being unrecorded"
 
-const urlNote = "every response is buffered whole and never streamed; a RESPONSE_STREAM URL answers the HTTP integration streaming format (a JSON prelude, eight NUL bytes, the body); " + streamingNote + "; a response is capped at 6,291,556 bytes in either InvokeMode, where AWS streams up to 200 MB; AWS_IAM requires a SigV4 signature, verified under sigv4 verify, and no identity or resource policy is evaluated for it under any iam.enforce mode"
+const urlNote = streamingNote + "; AWS_IAM requires a SigV4 signature, verified under sigv4 verify, and no identity or resource policy is evaluated for it under any iam.enforce mode"
 
 // functionURL is the URL a function URL configuration answers on:
 // http://<url-id>.lambda-url.<region>.localhost:<port>/, on the port the
@@ -85,7 +88,7 @@ type urlServer struct {
 type served struct {
 	ref      functionRef
 	authType lambdaapi.FunctionUrlAuthType
-	// invokeMode is as stored: empty means BUFFERED.
+	// invokeMode is empty when the caller set none, which is BUFFERED.
 	invokeMode lambdaapi.InvokeMode
 	cors       *furl.CORS
 	// policy is the stored resource policy document of ref's qualifier;
@@ -192,17 +195,56 @@ func (u *urlServer) invoke(ctx context.Context, c *kernel.Call, r *http.Request,
 	if !ok {
 		return furl.BadGateway(), nil
 	}
-	infer := furl.Infer
-	if s.invokeMode == lambdaapi.InvokeModeResponseStream {
-		infer = furl.InferStreamed
-	}
-	resp, ierr := infer(success.Payload)
+	resp, ierr := s.infer(success)
 	if ierr != nil {
 		u.x.k.Log().LogAttrs(ctx, slog.LevelWarn, "function URL answered 502: the function's response is malformed",
 			slog.String("function", s.ref.qualifiedARN()), slog.String("problem", ierr.Error()))
 		return furl.BadGateway(), nil
 	}
 	return resp, nil
+}
+
+// infer reads the function's response as the URL's InvokeMode has it. Behind
+// a RESPONSE_STREAM URL, a response its runtime streamed or posted with a
+// prelude is a stream (lambda-events.md 7.5); aws-lambda-go posts a prelude
+// without the streaming header, so either is enough. What AWS answers for
+// the other two pairs is unrecorded: a handler that does not stream behind
+// a RESPONSE_STREAM URL is read as a buffered response unless the payload
+// itself shows a prelude, and a stream behind a BUFFERED one always is.
+func (s served) infer(o runtimeapi.Success) (furl.Response, error) {
+	switch {
+	case s.invokeMode != lambdaapi.InvokeModeResponseStream:
+		return furl.Infer(o.Payload)
+	case o.Mode == runtimeapi.ModeStreaming, furl.HasPrelude(o.ContentType):
+		return furl.InferStream(o.ContentType, o.Payload)
+	default:
+		return furl.InferUnmarked(o.Payload)
+	}
+}
+
+// urlSwitches are the choices about a RESPONSE_STREAM URL made without a
+// recording of one (lambda-events.md 7.5): R13 recorded BUFFERED URLs only.
+// furl.InferStream implements each Value.
+func urlSwitches() []fidelity.Switch[string] {
+	choice := func(name, value string, label evidence.Label, reason string) fidelity.Switch[string] {
+		return fidelity.Switch[string]{
+			Name: name, Value: value, Label: label,
+			Ref: "docs/research/lambda-events.md#75-response-streaming", Record: "R13", Ops: []string{"lambda.InvokeFunctionUrl"},
+			Settles: fidelity.NoScenario{Reason: "unrecorded: no RESPONSE_STREAM URL is recorded; " + reason},
+		}
+	}
+	return []fidelity.Switch[string]{
+		choice("lambda.url.stream-prelude", "status-headers-cookies-then-body", evidence.AWSDoc,
+			"the Lambda guide's response streaming tutorial shows the answer"),
+		choice("lambda.url.stream-without-prelude", "200-with-posted-content-type", evidence.Inferred,
+			"AWS documents that the runtime's Content-Type is sent to the client, not the status"),
+		choice("lambda.url.stream-prelude-defaults", "200,application/octet-stream", evidence.Inferred,
+			"every documented prelude for one has a statusCode and a Content-Type"),
+		choice("lambda.url.stream-never-written", "200-without-metadata", evidence.Inferred,
+			"a user of AWS's Node.js runtime client reports the 200 (its issue 97), without a capture"),
+		choice("lambda.url.stream-malformed-prelude", "502", evidence.Inferred,
+			"a BUFFERED one answers a malformed response 502 (lambda/R13/02-resp-sc99.json)"),
+	}
 }
 
 // authorization is authorize's verdict on a request.

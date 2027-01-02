@@ -216,11 +216,29 @@ func declareAccess(b *kernel.Binder) {
 	// s3:GetObjectAcl.
 	kernel.Declare(b, s3api.OpListObjects, kernel.WithoutSecondaryActions())
 	kernel.Declare(b, s3api.OpListObjectsV2, kernel.WithoutSecondaryActions())
-	// PutBucketReplication passes the replication role, on which the access
-	// record keeps iam:PassRole (PutBucketReplication, Permissions).
-	kernel.Declare(b, s3api.OpPutBucketReplication, kernel.WithResources(func(_ *kernel.Call, in *s3api.PutBucketReplicationInput) []aws.ARN {
-		return passedRole(in.ReplicationConfiguration.Role)
-	}))
+	// PutBucketReplication passes the replication role: step 8 asks the
+	// caller's iam:PassRole on it with iam:PassedToService
+	// s3.amazonaws.com, the value the Service Authorization Reference
+	// fixes, and the access record keeps the same (PutBucketReplication,
+	// Permissions; iam-enforcement-surfaces.md 10.2). What AWS answers a
+	// caller who may not pass the role is unrecorded: passRoleDenied states
+	// what understudy answers.
+	kernel.Declare(b, s3api.OpPutBucketReplication,
+		kernel.WithPassedRoles(s3Principal, func(_ *kernel.Call, in *s3api.PutBucketReplicationInput) []aws.ARN {
+			return passedRole(in.ReplicationConfiguration.Role)
+		}))
+}
+
+// passRoleDenied is what PutBucketReplication answers a caller who may not
+// pass the replication role: S3's own denial, AccessDenied at 403, with
+// IAM's text for iam:PassRole on the role, the resource unquoted, as S3
+// relays KMS's text for a refused key (iam-enforcement-surfaces.md 3.2,
+// IAM-ENF-28), after a missing bucket's NoSuchBucket and before the
+// configuration is checked. AWS documents only that the action is required
+// (10.2, 10.4); the text follows Lambda's recorded refusal (IAM-ENF-26).
+func passRoleDenied() fidelity.Entry {
+	return authz.EnforcementSwitch("s3.passrole.denied", "AccessDenied 403 with IAM's text, the resource unquoted, after NoSuchBucket",
+		evidence.Inferred, "10.4", "IAM-ENF-45", []string{"s3.PutBucketReplication"})
 }
 
 // passedRole is the IAM role a configuration passes; nothing when the
@@ -429,6 +447,7 @@ func (s *Service) Switches() []fidelity.Entry {
 	}, ssecSwitches(), objectLockSwitches(), []fidelity.Entry{
 		authz.RecordedSwitch("s3.denial.text", "the S3 variant of 4.2: a quoted resource on every denial of one, \", with policy ARN:\", Access Denied outside the owner's account",
 			"4.2", "IAM-ENF-12", authz.SessionUnreplayed, s.k.Bindings().AuthorizedOps(s3api.Service())),
+		passRoleDenied(),
 		notificationDeliveryDenied(),
 		authz.AccountIDPrincipalSwitch("s3", "IAM-EVAL-25", []string{"s3.PutBucketPolicy"}),
 		authz.RecordedResolveFirstSwitch("s3.enforce.missing-resource",

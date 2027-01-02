@@ -51,13 +51,17 @@ func TestSnapshotKeepsObjectBodies(t *testing.T) {
 			t.Fatalf("blob store holds %v once the reset state's references are released, want nothing", refs)
 		}
 
-		if err := blobs.Import(h.Context(), archive); err != nil {
+		unpin, err := blobs.Import(h.Context(), archive)
+		if err != nil {
 			t.Fatal(err)
 		}
 		for _, hex := range named {
 			if err := blobs.Retain(parseRef(h, hex)); err != nil {
 				t.Fatal(err)
 			}
+		}
+		if err := unpin(); err != nil {
+			t.Fatal(err)
 		}
 		if err := blobs.Prune(); err != nil {
 			t.Fatal(err)

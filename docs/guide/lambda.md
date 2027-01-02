@@ -364,6 +364,15 @@ aws logs describe-log-streams --log-group-name /aws/lambda/hello --query 'logStr
 aws logs filter-log-events --log-group-name /aws/lambda/hello --filter-pattern '"got"' --query 'events[].message'
 ```
 
+As on AWS, the group appears with the first invoke and outlives the function. Delete it after the function and it stays deleted:
+
+```sh
+aws lambda delete-function --function-name hello
+aws logs delete-log-group --log-group-name /aws/lambda/hello
+```
+
+`delete-function` removes the function's idle containers before it answers; one still running an invocation finishes first, and its log lines create the group again if they arrive after it was deleted. Run `understudy settle` before deleting the group when an asynchronous invocation may still run.
+
 ## Hot reload
 
 Point a function at a directory on the host and every change to it takes effect on the next invoke:
@@ -441,9 +450,9 @@ aws lambda add-permission --function-name hello --statement-id url-invoke --acti
   --principal '*' --invoked-via-function-url
 ```
 
-As on AWS, a public URL needs both statements; without them it answers 403. Payloads use format 2.0, and responses are buffered, not streamed.
+As on AWS, a public URL needs both statements; without them it answers 403. Payloads use format 2.0.
 
-A URL created with `--invoke-mode RESPONSE_STREAM` also answers functions that respond in Lambda's HTTP streaming format, such as a Go `http.Handler` behind aws-lambda-go's `lambdaurl` or a Node.js handler using `awslambda.HttpResponseStream.from`: the client gets the function's status, headers, cookies and body once the function has finished. A streamed response is held to the 6 MB limit of a buffered one, where AWS allows 200 MB, and a function that streams a body without setting a status and headers answers 502. On a `BUFFERED` URL, the default, the streaming format answers 502.
+With `--invoke-mode RESPONSE_STREAM`, the URL answers a streaming function, such as a Node.js `awslambda.streamifyResponse` handler or a Go `http.Handler` behind aws-lambda-go's `lambdaurl`, with its status, headers, cookies and body, but in one piece once the function ends: responses are buffered, not streamed, and limited to 6 MB, where AWS allows 200 MB. A Node.js handler that does not set a status with `awslambda.HttpResponseStream.from` answers 200 with the content type it set. On a `BUFFERED` URL, the default, a stream that is not JSON answers 502. [Function URLs](differences.md#function-urls) lists what else differs from AWS.
 
 The URL has the form `http://<url-id>.lambda-url.us-east-1.localhost:4566/`. Where `*.localhost` does not resolve on your machine, use the path form `http://127.0.0.1:4566/_understudy/lambda-url/<url-id>/`. Inside a function, use the URL as it was returned: see [Calling a URL from a function](#calling-a-url-from-a-function).
 

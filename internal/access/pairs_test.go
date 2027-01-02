@@ -157,10 +157,9 @@ func TestResourceRequirementsCarryTheSourceAccount(t *testing.T) {
 }
 
 // AdviseWith supplies the aws:SourceAccount the delivery sends instead of
-// the source ARN's account: EventBridge sends none to Lambda, so a
-// condition on another account is not read as a denial AWS would give for
-// a key it never sends, while a condition on aws:SourceArn still is
-// (iam-enforcement-surfaces.md 8.1, 12.4).
+// the source ARN's account. Without one, a condition on another account is
+// not read as a denial, since the key is not sent, while a condition on
+// aws:SourceArn still is (iam-enforcement-surfaces.md 8.1, 12.4).
 func TestAdviseWithSuppliesTheSourceAccountTheDeliverySends(t *testing.T) {
 	fn := "arn:aws:lambda:us-east-1:111111111111:function:worker"
 	rule := "arn:aws:events:us-east-1:111111111111:rule/nightly"
@@ -170,15 +169,44 @@ func TestAdviseWithSuppliesTheSourceAccountTheDeliverySends(t *testing.T) {
 	if got := access.Advise(accountPolicy, events, invoke, arn(t, rule), arn(t, fn)); got == (access.Allowed{}) {
 		t.Fatalf("Advise with the rule's account supplied = %#v, want WouldDeny (the premise of this test)", got)
 	}
-	if got := access.AdviseWith(accountPolicy, events, invoke, arn(t, rule), aws.AccountID{}, arn(t, fn)); got != (access.Allowed{}) {
+	if got := access.AdviseWith(accountPolicy, events, invoke, arn(t, rule), access.SourceKeys{}, arn(t, fn)); got != (access.Allowed{}) {
 		t.Errorf("AdviseWith and no source account = %#v, want Allowed: the key is not sent, so the advisory cannot decide on it", got)
 	}
-	if _, ok := access.AdviseWith(accountPolicy, events, invoke, arn(t, rule), testAccount, arn(t, fn)).(access.WouldDeny); !ok {
+	if _, ok := access.AdviseWith(accountPolicy, events, invoke, arn(t, rule), access.SourceKeys{Account: testAccount}, arn(t, fn)).(access.WouldDeny); !ok {
 		t.Error("AdviseWith with 111111111111 sent against a condition on 222222222222 is not WouldDeny")
 	}
 	sourcePolicy := parse(t, `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"events.amazonaws.com"},"Action":"lambda:InvokeFunction","Resource":"`+fn+`",`+
 		`"Condition":{"ArnLike":{"aws:SourceArn":"arn:aws:events:us-east-1:111111111111:rule/hourly"}}}]}`)
-	if _, ok := access.AdviseWith(sourcePolicy, events, invoke, arn(t, rule), aws.AccountID{}, arn(t, fn)).(access.WouldDeny); !ok {
+	if _, ok := access.AdviseWith(sourcePolicy, events, invoke, arn(t, rule), access.SourceKeys{}, arn(t, fn)).(access.WouldDeny); !ok {
 		t.Error("AdviseWith for another rule is not WouldDeny: aws:SourceArn is always sent")
+	}
+}
+
+// AdviseWith supplies the aws:SourceOwner the delivery sends, which only a
+// CloudWatch alarm's publish to SNS does (authz.SourceOwner, inferred;
+// iam-enforcement-surfaces.md 7.2), so the advice of off decides a topic's
+// default policy, conditioned on that key alone, as enforce does: it admits
+// its own account's alarm and not another account's. A delivery that sends
+// no aws:SourceOwner is not decided on it, as for aws:SourceAccount.
+func TestAdviseWithSuppliesTheSourceOwnerTheDeliverySends(t *testing.T) {
+	alarm := arn(t, "arn:aws:cloudwatch:us-east-1:111111111111:alarm:cpu")
+	publish := act("sns", "Publish")
+	cloudwatch := access.ServicePrincipal{Name: "cloudwatch.amazonaws.com"}
+	other, err := aws.ParseAccountID("222222222222")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultPolicy := parse(t, `{"Version":"2008-10-17","Id":"__default_policy_ID","Statement":[{"Sid":"__default_statement_ID","Effect":"Allow","Principal":{"AWS":"*"},`+
+		`"Action":"SNS:Publish","Resource":"`+topicARN+`","Condition":{"StringEquals":{"AWS:SourceOwner":"111111111111"}}}]}`)
+	own := access.SourceKeys{Account: testAccount, Owner: testAccount}
+	if got := access.AdviseWith(defaultPolicy, cloudwatch, publish, alarm, own, arn(t, topicARN)); got != (access.Allowed{}) {
+		t.Errorf("AdviseWith for the topic's own account's alarm = %#v, want Allowed", got)
+	}
+	theirs := access.SourceKeys{Account: other, Owner: other}
+	if _, ok := access.AdviseWith(defaultPolicy, cloudwatch, publish, alarm, theirs, arn(t, topicARN)).(access.WouldDeny); !ok {
+		t.Error("AdviseWith with aws:SourceOwner 222222222222 sent against the default policy of 111111111111 is not WouldDeny")
+	}
+	if got := access.AdviseWith(defaultPolicy, events, publish, arn(t, "arn:aws:events:us-east-1:222222222222:rule/nightly"), access.SourceKeys{Account: other}, arn(t, topicARN)); got != (access.Allowed{}) {
+		t.Errorf("AdviseWith and no source owner = %#v, want Allowed: the key is not sent, so the advisory cannot decide on it", got)
 	}
 }

@@ -281,7 +281,7 @@ func TestLambdaFunctionURLInvokesOverHTTP(t *testing.T) {
 // served by aws-lambda-go's lambdaurl behind a RESPONSE_STREAM URL. Its
 // runtime posts the HTTP integration streaming format, naming it only in
 // the Content-Type; the URL answers with the prelude's status, headers and
-// cookies and the body's bytes (lambda-events.md 7.4).
+// cookies and the body's bytes (lambda-events.md 7.5).
 func TestLambdaFunctionURLAnswersALambdaurlHandler(t *testing.T) {
 	p := pipe(t)
 	ctx := t.Context()

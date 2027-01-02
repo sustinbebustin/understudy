@@ -220,6 +220,80 @@ LocalStack keeps TTL specs in its own store (`state.ttl_specifications`) and run
 - `SSEDescription` = `{Status: ENABLING|ENABLED|DISABLING|DISABLED|UPDATING, SSEType: AES256|KMS, KMSMasterKeyArn, InaccessibleEncryptionDateTime}`; `TableClassSummary` = `{TableClass: STANDARD|STANDARD_INFREQUENT_ACCESS, LastUpdateDateTime}`; `TableWarmThroughputDescription` = `{ReadUnitsPerSecond, WriteUnitsPerSecond, Status: TableStatus}` where `TableStatus` includes `CREATING, UPDATING, DELETING, ACTIVE, INACCESSIBLE_ENCRYPTION_CREDENTIALS, ARCHIVING, ARCHIVED, REPLICATION_NOT_AUTHORIZED` ([model](https://github.com/aws/api-models-aws/blob/main/models/dynamodb/service/2012-08-10/dynamodb-2012-08-10.json)).
 - The provider treats warm-throughput values of exactly 12000 read / 4000 write (and 1/1) as AWS defaults and hides them from state ([table.go `flattenTableWarmThroughput`](https://github.com/hashicorp/terraform-provider-aws/blob/main/internal/service/dynamodb/table.go)). Returning `{12000, 4000, ACTIVE}` converged with no diff in my run (observed).
 
+### 6.1 On-demand maximum throughput
+
+`OnDemandThroughput` = `{MaxReadRequestUnits, MaxWriteRequestUnits}` caps an on-demand table, or an index of one. "If you use this parameter, you must specify `MaxReadRequestUnits`, `MaxWriteRequestUnits`, or both"; -1 in a request removes that maximum ([model](https://github.com/aws/api-models-aws/blob/main/models/dynamodb/service/2012-08-10/dynamodb-2012-08-10.json), `com.amazonaws.dynamodb#OnDemandThroughput`).
+
+**On AWS a maximum that is not set is left out of the description.** No recording shows it. The evidence is the Terraform provider's acceptance tests, which run against AWS (v6.68.0, [global_secondary_index_test.go](https://github.com/hashicorp/terraform-provider-aws/blob/v6.68.0/internal/service/dynamodb/global_secondary_index_test.go), [table_test.go](https://github.com/hashicorp/terraform-provider-aws/blob/v6.68.0/internal/service/dynamodb/table_test.go)):
+
+- `TestAccDynamoDBGlobalSecondaryIndex_billingPayPerRequest_basic` (L849-L893) adds an index to a `PAY_PER_REQUEST` table with `UpdateTable` and no `OnDemandThroughput`, and expects `on_demand_throughput` to be the empty list. The resource copies the described member whenever it is present ([L602-L609](https://github.com/hashicorp/terraform-provider-aws/blob/v6.68.0/internal/service/dynamodb/global_secondary_index.go#L602-L609)), so AWS must omit it. Passing runs are posted in [#47747](https://github.com/hashicorp/terraform-provider-aws/pull/47747) (merged 2026-05-05) and [#47785](https://github.com/hashicorp/terraform-provider-aws/pull/47785) (2026-05-06), and in [#44999](https://github.com/hashicorp/terraform-provider-aws/pull/44999) (2026-01-06) under the test's first name, `TestAccDynamoDBGlobalSecondaryIndex_billingPayPerRequest`.
+- `..._billingPayPerRequest_onDemandThroughput_unset_read` (L1100) and `..._unset_write` (L1172) go from both maximums to one, sending -1 for the other, and expect the removed one to be null. #47747 and #47785 post passes of both.
+- `TestAccDynamoDBTable_onDemandThroughput` applies `-1` reads and `5` writes to a table and expects reads to read back `"0"`, the value the provider keeps for a member the answer lacks ([table.go L2863-L2879](https://github.com/hashicorp/terraform-provider-aws/blob/v6.68.0/internal/service/dynamodb/table.go#L2863-L2879)), and writes `"5"`. A pass is posted in [#43908](https://github.com/hashicorp/terraform-provider-aws/pull/43908#issuecomment-3549159996) (2025-11-18), the day after [3dd34f5](https://github.com/hashicorp/terraform-provider-aws/commit/3dd34f545bcc65788a3e7a6768e9ea813b6757f5) changed the expectation from `"-1"`. With `"-1"` the test passed in [#39784](https://github.com/hashicorp/terraform-provider-aws/pull/39784) (2024-10-18), so AWS answered a table's -1 then and had stopped by November 2025.
+
+Two things have no evidence. No test sends -1 for an index in `CreateTable`, so whether AWS leaves it out there too is unknown. And none updates something else on a table that has maximums; that they stay follows from the model, where -1 is what removes one.
+
+What Local 3.3.1 does (observed 2026-12-28):
+
+| Request | Local |
+|---|---|
+| `CreateTable`, an index without the member | describes none |
+| `UpdateTable` adding an index to an on-demand table | describes both members, -1 for each the request left out; on a provisioned table, none |
+| `CreateTable`, an index with -1 in a member | describes both members as sent |
+| a table's member with -1 for either maximum | describes none and drops the other maximum too |
+| `UpdateTable` of a table with maximums, without the member (an index added, a stream, deletion protection, the billing mode) | drops both of the table's maximums; it refuses the `UpdateTable` that would set them again while an index is `CREATING` (`ResourceInUseException`) |
+| `UpdateTable` changing an existing index's maximums | 200, and nothing changes: 5/5 stays 5/5 after 7/7 and after -1/-1 |
+| `CreateTable` naming one maximum only | 400 `ValidationException` "Table read and write throughput must be at least 1, and cannot be null", and for an index "Global Secondary Index's read and write throughput must be at least 1, and cannot be null" |
+| `UpdateTable` naming one of a table's maximums only | 500 `InternalFailure` |
+
+An index described with -1 breaks Terraform: `aws_dynamodb_table` copies the member into state ([L2811-L2813](https://github.com/hashicorp/terraform-provider-aws/blob/v6.68.0/internal/service/dynamodb/table.go#L2811-L2813)), where the block is optional and not computed, so every later plan removes and re-adds the table's indexes; `aws_dynamodb_global_secondary_index` fails its apply with "Provider produced inconsistent result after apply" (both observed). understudy therefore leaves each -1 out of every table and index description, and the whole member when nothing is left (switch `dynamodb.on-demand-throughput.unset`, inferred). A snapshot's `CreateTable` request goes to Local, so there a -1 beside a real maximum stays.
+
+An explicit -1 in an index block of `aws_dynamodb_table` plans a change after every apply on understudy, where Local's echoed -1 converged (observed): the answer lacks the member, and the block, an element of a set, is replaced for `0 -> -1`. Whether it converges on AWS is the unknown above. Leave the argument out instead.
+
+A table whose own maximums are lost on the next update leaves Terraform a change to plan too (observed), so the shim records them from `CreateTable` and `UpdateTable`, and from Local's own description for a table it holds no record of them for (ADR 0009, amendment 2026-12-28), and describes them until a request changes them or the table becomes `PROVISIONED`. The last three rows of the table are Local's and are coverage notes.
+
+**DDB-ODT-01** records it. Cost USD 0 (control plane calls only, on empty tables), about 30 minutes, most of it index builds.
+
+```sh
+T=$P-odt
+gsi() { printf '[{"Create":{"IndexName":"%s","KeySchema":[{"AttributeName":"%s","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}%s}}]' "$1" "$2" "$3"; }
+caps() { printf '[{"Update":{"IndexName":"%s","OnDemandThroughput":%s}}]' "$1" "$2"; }
+ID=AttributeName=id,AttributeType=S A=AttributeName=a,AttributeType=S B=AttributeName=b,AttributeType=S C=AttributeName=c,AttributeType=S
+settled() { while aws dynamodb describe-table --table-name "$T" --query 'Table.[TableStatus,GlobalSecondaryIndexes[].IndexStatus]' --output json | grep -Eq 'CREATING|UPDATING'; do sleep 10; done; }
+rec DDB-ODT-01/01-create aws dynamodb create-table --table-name "$T" --billing-mode PAY_PER_REQUEST --attribute-definitions $ID --key-schema AttributeName=id,KeyType=HASH
+settled
+rec DDB-ODT-01/02-add-index aws dynamodb update-table --table-name "$T" --attribute-definitions $ID $A --global-secondary-index-updates "$(gsi ByA a '')"
+settled
+rec DDB-ODT-01/03-describe aws dynamodb describe-table --table-name "$T"
+rec DDB-ODT-01/04-index-both aws dynamodb update-table --table-name "$T" --global-secondary-index-updates "$(caps ByA '{"MaxReadRequestUnits":5,"MaxWriteRequestUnits":6}')"
+settled
+rec DDB-ODT-01/05-index-unset-read aws dynamodb update-table --table-name "$T" --global-secondary-index-updates "$(caps ByA '{"MaxReadRequestUnits":-1,"MaxWriteRequestUnits":6}')"
+settled
+rec DDB-ODT-01/06-describe aws dynamodb describe-table --table-name "$T"
+rec DDB-ODT-01/07-index-unset-both aws dynamodb update-table --table-name "$T" --global-secondary-index-updates "$(caps ByA '{"MaxReadRequestUnits":-1,"MaxWriteRequestUnits":-1}')"
+settled
+rec DDB-ODT-01/08-describe aws dynamodb describe-table --table-name "$T"
+rec DDB-ODT-01/09-add-index-write-only aws dynamodb update-table --table-name "$T" --attribute-definitions $ID $A $B --global-secondary-index-updates "$(gsi ByB b ',"OnDemandThroughput":{"MaxWriteRequestUnits":2}')"
+settled
+rec DDB-ODT-01/10-table-read-only aws dynamodb update-table --table-name "$T" --on-demand-throughput MaxReadRequestUnits=5
+settled
+rec DDB-ODT-01/11-describe aws dynamodb describe-table --table-name "$T"
+rec DDB-ODT-01/12-table-unset aws dynamodb update-table --table-name "$T" --on-demand-throughput MaxReadRequestUnits=-1
+settled
+rec DDB-ODT-01/13-describe aws dynamodb describe-table --table-name "$T"
+rec DDB-ODT-01/14-table-both aws dynamodb update-table --table-name "$T" --on-demand-throughput MaxReadRequestUnits=5,MaxWriteRequestUnits=6
+settled
+rec DDB-ODT-01/15-add-index-to-capped-table aws dynamodb update-table --table-name "$T" --attribute-definitions $ID $A $B $C --global-secondary-index-updates "$(gsi ByC c '')"
+settled
+rec DDB-ODT-01/16-describe aws dynamodb describe-table --table-name "$T"
+rec DDB-ODT-01/17-create-index-unset aws dynamodb create-table --table-name "$T-ix" --billing-mode PAY_PER_REQUEST --attribute-definitions $ID $A $B --key-schema AttributeName=id,KeyType=HASH --global-secondary-indexes '[{"IndexName":"ByA","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"OnDemandThroughput":{"MaxReadRequestUnits":-1,"MaxWriteRequestUnits":2}},{"IndexName":"ByB","KeySchema":[{"AttributeName":"b","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"OnDemandThroughput":{"MaxReadRequestUnits":-1,"MaxWriteRequestUnits":-1}}]'
+aws dynamodb wait table-exists --table-name "$T-ix"
+rec DDB-ODT-01/18-describe aws dynamodb describe-table --table-name "$T-ix"
+rec DDB-ODT-01/98-delete-ix aws dynamodb delete-table --table-name "$T-ix"
+rec DDB-ODT-01/99-delete aws dynamodb delete-table --table-name "$T"
+```
+
+In `notes.md`, write for each step's table and indexes whether `OnDemandThroughput` is present and which members it has. Step 03 settles the switch for an index that never had a maximum, 06 and 08 for one removed by itself and with the other, 11 and 13 for the table, 17 and 18 for a -1 sent in `CreateTable`, a refusal of 17 included. 16 says whether the table keeps 5/6 when an index is added. A -1 in any answer is a finding against `maximumsPatched` in `internal/service/dynamodb/describe.go`; a changed maximum in 06 confirms that Local's ignored index update is a deviation. Teardown: steps 98 and 99.
+
 ---
 
 ## 7. Terraform `aws_dynamodb_table` against raw Local

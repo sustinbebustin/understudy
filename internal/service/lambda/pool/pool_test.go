@@ -3,6 +3,9 @@ package pool_test
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,6 +24,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/service/lambda/pool"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/pool/pooltest"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/runtimeapi"
+	"github.com/sustinbebustin/understudy/internal/topology"
 )
 
 // fakeWall is a wall clock the test moves by hand, so idle stopwatches are
@@ -76,7 +80,8 @@ type testingT interface {
 	Cleanup(func())
 }
 
-// newStoppedHarness builds a pool on fakes without running it.
+// newStoppedHarness builds a pool on fakes, or on opts.Runtime when that is
+// set, without running it.
 func newStoppedHarness(t testingT, opts pool.Options, handler pooltest.Handler) *harness {
 	t.Helper()
 	w := newFakeWall()
@@ -85,7 +90,10 @@ func newStoppedHarness(t testingT, opts pool.Options, handler pooltest.Handler) 
 		t.Fatal(err)
 	}
 	h := &harness{launcher: pooltest.NewFakeLauncher(), runtime: pooltest.NewFakeRuntime(handler), wall: w}
-	opts.Launcher, opts.Runtime, opts.Clock = h.launcher, h.runtime, c
+	opts.Launcher, opts.Clock = h.launcher, c
+	if opts.Runtime == nil {
+		opts.Runtime = h.runtime
+	}
 	if h.pool, err = pool.New(opts); err != nil {
 		t.Fatal(err)
 	}
@@ -373,6 +381,89 @@ func TestCrashDuringAnInvocationFailsIt(t *testing.T) {
 			t.Errorf("state after release = %#v, want Gone", e.State())
 		}
 	})
+}
+
+// The exit can land between a lease and its Invoke. The environment served
+// before, so the invocation it never took is left unrun rather than failed
+// with the exit (lambda-api.md 9.6). The rule is the Runtime API's, so this
+// runs on the real one, with the test as the runtime: only the container is
+// a fake.
+func TestExitBetweenLeaseAndInvokeLeavesTheInvocationUnrun(t *testing.T) {
+	c, err := clock.New(clock.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := runtimeapi.NewServer(runtimeapi.Options{Clock: c, Topology: topology.LinuxBridge{Gateway: netip.MustParseAddr("127.0.0.1")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := srv.Close(); err != nil {
+			t.Errorf("Server.Close: %v", err)
+		}
+	})
+	h := newHarness(t, pool.Options{Runtime: pooltest.ServerRuntime(srv)}, nil)
+	e := acquire(t, h.pool, fnSpec("f", 1))
+	api := "http://" + h.launcher.Started()[0].Slot.RuntimeAPI.String() + "/2018-06-01/runtime/invocation/"
+
+	failed := make(chan struct{})
+	go func() {
+		defer close(failed)
+		_, id := runtimeCall(t, http.MethodGet, api+"next", "")
+		runtimeCall(t, http.MethodPost, api+id+"/error", `{"errorMessage":"boom"}`)
+	}()
+	inv := invocationOf(`{}`)
+	inv.Timeout = time.Minute
+	o, err := e.Invoke(t.Context(), inv)
+	if err != nil || runtimeapi.FunctionErrorHeader(o) == "" {
+		t.Fatalf("Invoke = %#v, %v; want the posted error", o, err)
+	}
+	<-failed
+	if err := h.pool.Release(t.Context(), e, o); err != nil {
+		t.Fatal(err)
+	}
+	if !e.Reserve() {
+		t.Fatalf("the environment is not warm after a function error: %#v", e.State())
+	}
+
+	h.launcher.Crash(e.Container().ID, launcher.Exited{Code: 1})
+	// /next answers 410 once the pool has told the environment of the exit.
+	if status, _ := runtimeCall(t, http.MethodGet, api+"next", ""); status != http.StatusGone {
+		t.Fatalf("GET /next after the exit = %d, want %d", status, http.StatusGone)
+	}
+	o, err = e.Invoke(t.Context(), inv)
+	if exited, ok := errors.AsType[*runtimeapi.ExitedError](err); o != nil || !ok || exited.Exit != (runtimeapi.ExitError{Code: 1}) {
+		t.Fatalf("Invoke = %#v, %v; want *ExitedError", o, err)
+	}
+	if err := h.pool.Release(t.Context(), e, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !isGone(e.State()) {
+		t.Errorf("state after release = %#v, want Gone", e.State())
+	}
+}
+
+// runtimeCall is one Runtime API call of a function's runtime. It returns
+// the status and the request id of the invocation /next handed over, and
+// may run outside the test's goroutine.
+func runtimeCall(t *testing.T, method, url, body string) (status int, requestID string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
+	if err != nil {
+		t.Error(err)
+		return 0, ""
+	}
+	req.Close = true
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Errorf("%s %s: %v", method, url, err)
+		return 0, ""
+	}
+	defer resp.Body.Close()
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		t.Errorf("%s %s: read the answer: %v", method, url, err)
+	}
+	return resp.StatusCode, resp.Header.Get("Lambda-Runtime-Aws-Request-Id")
 }
 
 // Removing environments drained on the way to a lease can fail; the lease
@@ -762,6 +853,145 @@ func TestDrainByFunctionSparesOthers(t *testing.T) {
 	if _, ok := g.State().(pool.Idle); !ok {
 		t.Errorf("other function's environment = %#v, want Idle", g.State())
 	}
+}
+
+func TestDrainByFunctionVersionSparesOtherVersions(t *testing.T) {
+	h := newHarness(t, pool.Options{}, pooltest.Echo)
+	published := fnSpec("f", 1)
+	published.Function.Version = "1"
+	one := acquire(t, h.pool, published)
+	latest := acquire(t, h.pool, fnSpec("f", 1))
+	h.invoke(t, one, "x")
+	h.invoke(t, latest, "x")
+	if err := h.pool.Drain(context.Background(), pool.FunctionVersion{ARN: published.Function.ARN(), Version: "1"}, pool.Deleted); err != nil {
+		t.Fatal(err)
+	}
+	if !isGone(one.State()) {
+		t.Errorf("drained version's environment = %#v, want Gone", one.State())
+	}
+	if _, ok := latest.State().(pool.Idle); !ok {
+		t.Errorf("$LATEST's environment = %#v, want Idle", latest.State())
+	}
+}
+
+// stepLauncher and stepRuntime note in steps the order an environment's
+// container and listener end in.
+type stepLauncher struct {
+	*pooltest.FakeLauncher
+	steps *[]string
+}
+
+func (l stepLauncher) Kill(ctx context.Context, id string) error {
+	*l.steps = append(*l.steps, "kill")
+	return l.FakeLauncher.Kill(ctx, id)
+}
+
+func (l stepLauncher) Remove(ctx context.Context, id string) error {
+	*l.steps = append(*l.steps, "remove")
+	return l.FakeLauncher.Remove(ctx, id)
+}
+
+type stepRuntime struct {
+	*pooltest.FakeRuntime
+	steps *[]string
+}
+
+func (r stepRuntime) Open(ctx context.Context) (pool.Endpoint, error) {
+	e, err := r.FakeRuntime.Open(ctx)
+	return stepEndpoint{Endpoint: e, steps: r.steps}, err
+}
+
+type stepEndpoint struct {
+	pool.Endpoint
+	steps *[]string
+}
+
+func (e stepEndpoint) Close() error {
+	*e.steps = append(*e.steps, "close")
+	return e.Endpoint.Close()
+}
+
+// A runtime must not outlive its listener, which it would report as a
+// crash, and a container must not be deleted before its listener closes
+// (ARCHITECTURE.md 14.2).
+func TestAnEnvironmentsRuntimeDiesBeforeItsListenerCloses(t *testing.T) {
+	drain := func(p *pool.Pool, _ *fakeWall) error { return p.Drain(context.Background(), pool.All{}, pool.Reset) }
+	reap := func(p *pool.Pool, w *fakeWall) error {
+		w.advance(pool.DefaultIdleTimeout)
+		return p.Reap(context.Background())
+	}
+	released := func(*pool.Pool, *fakeWall) error { return nil }
+	for _, tc := range []struct {
+		name string
+		// payload is the invocation's, end what ends the environment then.
+		payload  string
+		end      func(*pool.Pool, *fakeWall) error
+		killFail bool
+		want     []string
+	}{
+		{"drained", "x", drain, false, []string{"kill", "close", "remove"}},
+		{"idle too long", "x", reap, false, []string{"kill", "close", "remove"}},
+		{"timed out", "timeout", released, false, []string{"kill", "close", "remove"}},
+		{"stopped by itself", "exit", released, false, []string{"close", "remove"}},
+		{"kill fails", "x", drain, true, []string{"kill", "kill failed", "close", "remove"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var steps []string
+			wall := newFakeWall()
+			c, err := clock.New(clock.Options{Wall: wall.now})
+			if err != nil {
+				t.Fatal(err)
+			}
+			l := stepLauncher{FakeLauncher: pooltest.NewFakeLauncher(), steps: &steps}
+			p, err := pool.New(pool.Options{Launcher: l, Runtime: stepRuntime{FakeRuntime: pooltest.NewFakeRuntime(outcomeHandler), steps: &steps}, Clock: c})
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := acquire(t, p, fnSpec("f", 1))
+			e.OnKillFailure(func() { steps = append(steps, "kill failed") })
+			if tc.killFail {
+				l.FailNextKill(errors.New("daemon unavailable"))
+			}
+			o, err := e.Invoke(context.Background(), invocationOf(tc.payload))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := p.Release(context.Background(), e, o); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.end(p, wall); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(steps, tc.want) || !isGone(e.State()) {
+				t.Errorf("steps = %q and %#v, want %q and Gone", steps, e.State(), tc.want)
+			}
+		})
+	}
+}
+
+// DeleteFunction and a reset answer only once their environments are gone,
+// so those go together rather than one after another.
+func TestADrainRemovesItsEnvironmentsTogether(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const envs = 4 // the smallest default idle cap keeps them all
+		p, l := newSlowRemoveHarness(t, time.Second)
+		leased := make([]*pool.Env, envs)
+		for i := range leased {
+			leased[i] = acquire(t, p, fnSpec("f", 1))
+		}
+		for _, e := range leased {
+			if err := p.Release(context.Background(), e, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		start := time.Now()
+		if err := p.Drain(context.Background(), pool.All{}, pool.Deleted); err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(start); took != time.Second || len(l.Live()) != 0 {
+			t.Errorf("removing %d idle environments took %s and left %d, want the second one removal takes and none", envs, took, len(l.Live()))
+		}
+	})
 }
 
 func TestReleaseWithoutAnOutcome(t *testing.T) {

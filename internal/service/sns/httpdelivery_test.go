@@ -302,8 +302,11 @@ func TestHTTPSwitchesAreListed(t *testing.T) {
 // The coverage marks of sns-http-delivery.md 8.1, with the allow-list
 // named by its setting, sns.httpDelivery.allow, and each stored policy's
 // and delivery's behavior under iam.enforce (iam-enforcement-surfaces.md
-// 8.2, 12.7).
+// 8.2, 12.7), and the caller's iam:PassRole on a role the call passes
+// (10.4).
 func TestHTTPCoverageNotes(t *testing.T) {
+	passRoleNote := "under iam.enforce=enforce the caller needs iam:PassRole on a role the call passes (a delivery-status role, a SubscriptionRoleArn), " +
+		"asked with iam:PassedToService sns.amazonaws.com, and a caller without it is refused with AuthorizationError, which is inferred (sns.passrole.denied)"
 	publishNote := "fan-out to sqs and lambda subscriptions, and to http and https subscriptions whose host and port are in sns.httpDelivery.allow, after their filter policies, " +
 		"with raw or enveloped delivery, the DeliveryPolicy retry schedule and the RedrivePolicy dead-letter queue; every backoffFunction steps linearly from minDelayTarget to maxDelayTarget, " +
 		"without jitter; under iam.enforce=enforce an sqs or lambda delivery the endpoint's policy refuses is not retried and goes to the RedrivePolicy queue, else is dropped; " +
@@ -313,14 +316,14 @@ func TestHTTPCoverageNotes(t *testing.T) {
 			"the endpoint's policy is not checked at Subscribe (sns.subscribe.policy-check), so under iam.enforce=enforce a policy that refuses SNS refuses each delivery; " +
 			"http and https endpoints get a signed SubscriptionConfirmation when their host and port are in sns.httpDelivery.allow, " +
 			"and otherwise stay subscribed with a readable token but receive nothing; loopback and private endpoints are accepted, where AWS refuses them; email and email-json stay subscribed with a readable token but receive nothing; " +
-			"sms, application and firehose answer NotImplemented; the quota of 10,000 filter policies per account is not enforced (AWS's refusal of a topic's 201st policy reads \"Could not complete request: filter policy quota exceeded\", sns/R09/limit-201.json; understudy words its own refusal differently)"},
+			"sms, application and firehose answer NotImplemented; the quota of 10,000 filter policies per account is not enforced (AWS's refusal of a topic's 201st policy reads \"Could not complete request: filter policy quota exceeded\", sns/R09/limit-201.json; understudy words its own refusal differently); " + passRoleNote},
 		"Publish":      registry.Partial{Note: publishNote},
 		"PublishBatch": registry.Partial{Note: publishNote},
 		"SetSubscriptionAttributes": registry.Partial{Note: "DeliveryPolicy healthyRetryPolicy and requestPolicy apply to http and https deliveries; " +
-			"throttlePolicy, sicklyRetryPolicy and guaranteed are stored and echoed, never applied, so deliveries are not paced (AWS's pacing above a burst of 10 is unrecorded, SNSH-20); the quota of 10,000 filter policies per account is not enforced (AWS's refusal of a topic's 201st policy reads \"Could not complete request: filter policy quota exceeded\", sns/R09/limit-201.json; understudy words its own refusal differently)"},
+			"throttlePolicy, sicklyRetryPolicy and guaranteed are stored and echoed, never applied, so deliveries are not paced (AWS's pacing above a burst of 10 is unrecorded, SNSH-20); the quota of 10,000 filter policies per account is not enforced (AWS's refusal of a topic's 201st policy reads \"Could not complete request: filter policy quota exceeded\", sns/R09/limit-201.json; understudy words its own refusal differently); " + passRoleNote},
 		"SetTopicAttributes": registry.Partial{Note: "Policy is stored and echoed, evaluated under iam.enforce=advise, which journals each denial, and enforced under iam.enforce=enforce; " +
 			"KmsMasterKeyId, TracingConfig, ArchivePolicy and the delivery-status attributes are stored and echoed, never applied; " +
-			"the http defaults in DeliveryPolicy apply to http and https subscriptions"},
+			"the http defaults in DeliveryPolicy apply to http and https subscriptions; " + passRoleNote},
 		"UnsubscribeLink": registry.Partial{Note: "the UnsubscribeConfirmation reaches the endpoint only when its host and port are in sns.httpDelivery.allow; " +
 			"its Token and SubscribeURL restore the subscription for two days of emulator time, an inferred lifetime"},
 		"ConfirmSubscription":       registry.Full{},

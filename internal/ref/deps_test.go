@@ -138,7 +138,9 @@ func importRules() []importRule {
 		// (iam-enforcement-surfaces.md 12.3).
 		{"internal/registry", []string{"internal/awserr", "internal/protocol/smithy/...", "internal/ref", "internal/aws", "internal/evidence"}},
 		// ADR 0007 amendment and ARCHITECTURE.md 10: Delivery events carry a delivery.Mechanism.
-		{"internal/journal", []string{"internal/ref", "internal/aws", "internal/clock", "internal/ids", "internal/delivery"}},
+		// The canonical trace masks request ids in failure texts with the
+		// shared normalizer set (ARCHITECTURE.md 12).
+		{"internal/journal", []string{"internal/ref", "internal/aws", "internal/clock", "internal/ids", "internal/delivery", "internal/normalize"}},
 		// Rules export as JSON through the jsonx tagged-union convention.
 		{"internal/fault", []string{"internal/ref", "internal/aws", "internal/awserr", "internal/protocol/smithy/...", "internal/ids", "internal/delivery", "internal/protocol/jsonx"}},
 		// Recorder entries carry registry.IAMAction.
@@ -235,11 +237,12 @@ func importRules() []importRule {
 		{"internal/service/sfn/asl/asltest", []string{"internal/fuzzseed"}},
 		// The Lambda proxy plumbing of API Gateway's REST and HTTP APIs:
 		// the service vocabulary it shares with them, the httpevent leaf
-		// it builds the event request of, and Lambda's generated Invoke,
+		// it builds the event request of, the ids leaf it derives the
+		// request's trace header from, and Lambda's generated Invoke,
 		// never a service (ARCHITECTURE.md 2).
 		{"internal/lambdaproxy", []string{
 			"internal/api/lambdaapi", "internal/kernel", "internal/httpevent", "internal/authz", "internal/policydoc",
-			"internal/registry", "internal/aws", "internal/awserr", "internal/ref",
+			"internal/registry", "internal/aws", "internal/awserr", "internal/ref", "internal/ids",
 		}},
 		// SES is journal-only: nothing is ever sent, so it gets the service
 		// rule and nothing more, in particular never internal/egress (ses.md

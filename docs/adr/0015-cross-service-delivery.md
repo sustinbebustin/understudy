@@ -30,10 +30,10 @@ SNS fan-out, S3 notifications, EventBridge targets and Lambda async retries all 
 
 - `internal/delivery` is a leaf of types and the engine is `internal/outbox`, a `kernel.Stateful` service with an outbox cell of `{id, request, attempt, nextAt, cause, accepted}`. A `Deliver` effect is an outbox insert the kernel performs before the source call returns, so an accepted delivery is state the moment SNS returns a `MessageId`; the insert arms the attempt timer and `Rearm` restores pending attempts after a load. The insert is a separate cell write after the source cell unlocks, never a nested lock.
 - Payloads live in the target variant: `SQSQueue{ARN, Body, Attributes, GroupID, DedupID}`, `LambdaFunction{ARN, Qualifier, Event, Invocation}`, `SNSTopic{ARN, Message, Attributes, Subject}`. `Mechanism` is a closed enum.
-- A due attempt is tracked work stamped with the due instant (ADR 0006) that invokes the target as `AsService{name}`; ESM polling and Lambda logs run `AsExecutionRole`; forward-access KMS calls run `AsCaller` (ADR 0004). Before an attempt the access recorder checks the target's stored resource policy and journals an `Advisory` when AWS would deny the delivery; the delivery is still attempted.
+- A due attempt is tracked work stamped with the due instant (ADR 0006) that invokes the target as `AsService{name}`; ESM polling and Lambda logs run `AsExecutionRole`; forward-access KMS calls run `AsCaller` (ADR 0004). Before an attempt the access recorder checks the target's stored resource policy and journals an `Advisory` when AWS would deny the delivery; the delivery is still attempted. (Extended by ADR 0022: the check also takes the account keys the delivery sends.)
 - SNS outbound HTTP/S delivery and its allow-list are not built yet. What is built keeps `Subscribe` pending with a readable token, `ConfirmSubscription`, and the unsubscribe and certificate links as raw operations. (The amendments of 2026-10-26 build the allow-list, egress and then SNS HTTP delivery.)
 - Lambda async throttles and 5xx requeue with 1 s to 5 min backoff for up to 6 h.
-- The work tracker counts a closed `WorkKind` set (`EffectPending`, `DeliveryAttempt`, `AsyncInvokeQueued`, `InvocationRunning`, `TimerDue`, `ImagePull`); parked waiters never count; on timeout `settle` names what is pending by kind.
+- The work tracker counts a closed `WorkKind` set (`EffectPending`, `DeliveryAttempt`, `AsyncInvokeQueued`, `InvocationRunning`, `TimerDue`, `ImagePull`, `WakePending`); parked waiters never count, and a waiter that was woken to start work is not parked (amendment 2026-12-28 on wakes); on timeout `settle` names what is pending by kind.
 
 ## Amendment 2026-10-26: egress, the allow-list key and three targets
 
@@ -85,7 +85,7 @@ SNS `http` and `https` subscriptions now deliver (`sns-http-delivery.md 8`). For
 A metric alarm's state change runs its SNS and Lambda actions (`cloudwatch-alarms.md 12.4`) through the outbox under two new mechanisms: `CloudWatchToSNS` (wire `cloudwatch-to-sns`, target `sns`) delivers to `SNSTopic`, and `CloudWatchToLambda` (wire `cloudwatch-to-lambda`, target `lambda`) to `LambdaFunction` as an asynchronous invoke. Both have `Via` `ref.CloudWatchAlarm`, `Source` the alarm ARN, and the `None` retry policy with no dead-letter queue: AWS documents no retry of an alarm action and does not report SNS errors (5.3), so a missing topic or function is the outbox's journaled failure and the delivery is dropped.
 
 - `SNSTopic` gains `GroupID` and `DedupID`, sent as `MessageGroupId` and `MessageDeduplicationId` when set. Alarms set them only for a topic whose name ends in `.fifo` (`cloudwatch.alarm.sns.fifo-group`).
-- The policy check takes the service principal of each mechanism: `cloudwatch.amazonaws.com` for a topic, `lambda.alarms.cloudwatch.amazonaws.com` for a function (5.3, 6.1). Under `iam.enforce` enforce a refused action is dropped with its journaled refusal (`cloudwatch.alarm.actions.denied`).
+- The policy check takes the service principal of each mechanism: `cloudwatch.amazonaws.com` for a topic, `lambda.alarms.cloudwatch.amazonaws.com` for a function (5.3, 6.1). (Extended by ADR 0022: an alarm's publish to a topic also carries `aws:SourceOwner`.) Under `iam.enforce` enforce a refused action is dropped with its journaled refusal (`cloudwatch.alarm.actions.denied`).
 - EC2, Auto Scaling, Systems Manager and investigation actions are not deliveries: each is journaled as an `alarm-action-not-run` advisory and never run (12.7).
 - The "CloudWatch Alarm State Change" and "Configuration Change" events are not deliveries either. CloudWatch puts them on the default bus with the internal `PutServiceEventInternal` call after its write commits, as `AsPlatform` (12.4).
 
@@ -117,6 +117,77 @@ An EventBridge rule's state machine target (`stepfunctions-api.md 10.1`) deliver
 - The dead letter of both mechanisms is sent as `events.amazonaws.com`, not as the role, with the rule's account as `aws:SourceAccount`, whatever `Request.SourceAccount` says of the delivery. AWS documents only `aws:SourceArn` for it, so the account is inferred from EventBridge's recorded deliveries to queues (8.1).
 - The producer draws the execution's name, `<event id>_<uuid>`, with the delivery, so a retry names the same execution. `ExecutionAlreadyExists` is a client-side error like any other: a retry after the first attempt's execution ended dead-letters the event, as `SchedulerToStates` does. Rejected: counting that answer as delivered, since no recording shows that EventBridge or Scheduler does.
 - `EventsToStates` is a new value in the outbox state's existing `mechanism` field, so the state version does not change.
+
+## Amendment 2026-12-24: an attempt a reset or load overtook makes no call, and its target commits nothing
+
+A reset or snapshot load retires the outbox cells it replaces. That stopped only the attempts whose timer had not fired. An attempt already claimed holds a copy of its entry, so one that waited on the sequencer, or on its own goroutine under a latency rule, still called its target. A message published before a reset arrived in a queue created after it, and a loaded delivery was sent twice: by the stale attempt and by the one `Rearm` armed. The call takes the gate's shared side itself and a reset holds the exclusive side, so no check the attempt makes can hold across its call.
+
+- An attempt asks whether its cell was retired, or the kernel stopped (`attempt.overtaken`, `internal/outbox/attempt.go`): before it advises or calls its target, after a Delivery-phase delay, between the `HeadBucket` and the `PutObject` of a Lambda record for S3, and before its dead letter. An overtaken attempt makes no further call and records no outcome.
+- `kernel.Target.Withdrawn` is a predicate the caller of an internal call supplies. The kernel asks it at the two points the caller cannot reach: when a request-phase latency hold ends (the hold that `Target.OnLatency` signals, ADR 0018 amendment 2026-11-11), and at every `Write` the call makes, before the write's function runs. A withdrawn call answers `RequestAborted` there and changes nothing. `Write` asks under the gate's shared side and the cell's lock, so no reset or load lands between the answer and the write. The predicate must therefore take no lock: the outbox passes its cell's `Retired`, an atomic read. Calls the handler makes do not inherit it.
+- An overtaken attempt still journals the fault hits already decided for it. A reset keeps the fault rules by default, so their spent budgets and the journal agree.
+- `kernel.Stateful.Import` runs under the gate's exclusive side and reads what it loaded with `store.Partitioned.Each`, which takes no gate and is new to the `store` leaf of ADR 0005. `store.Read` would wait for the gate its own caller holds. The outbox's `Import` and SES's did that, and a load of any archive with a pending delivery or SES state never answered.
+
+Rejected:
+
+- Emptying the sequencer's queue on reset: it misses the attempts on their own goroutines, and the retired cell already is the signal every attempt carries.
+- Having a reset or load wait for running attempts: an HTTP attempt can take 15 s and a synchronous invoke longer, so the wait needs a bound and a second path for those.
+- Asking only when a latency hold ends: a call already in its handler could still write after the reset.
+- A check in each target service: every target would repeat it and a new one could forget it, while `kernel.Write` is the one write entry point.
+
+Consequences:
+
+- Tests that share a server need not settle before a reset to keep one test's deliveries out of the next. What is not recalled is work under way outside a `Write`: a function a synchronous invoke waits for, or a POST to an HTTP endpoint. Its outcome is discarded.
+- A handler that makes several writes for one call can have the first committed and a later one refused.
+- A reset that names services without `outbox` retires no outbox cell, so the deliveries pending into those services stay pending.
+- Any internal caller can pass `Withdrawn`. Lambda's log delivery does (`internal/service/lambda/logs_delivery.go`), and so does the service-event queue (amendment 2026-12-28 on S3's and Step Functions' own events).
+
+## Amendment 2026-12-28: a wake whose subscriber starts work is tracked work
+
+`settle` answered settled between a wake of an event source mapping's poller and the poller arming `lambda.esm-poll`: `Waiters.Wake` only closes a channel, and the goroutine that received it was not tracked work. The same hop sat between a mapping transition and the pass of the pollers' supervisor. A test that settled and then asserted on the function's effect could run before the invocation its own write caused had started. This makes the 2026-10-08 amendment's "parked waiters never count" precise for a waiter that has been woken, and adds one function to the `store` leaf of ADR 0005.
+
+- `store.Waiters.Subscribe(ctx, key, woke)` has every `Wake` of the key call `woke`, on the waking goroutine, outside the Waiters' lock and before that `Wake` returns, until `ctx` ends. The leaf still knows no effect: `woke` is a plain function that must not block. A subscriber is not a registration, and `Wait` and `Len` are unchanged.
+- `Kernel.Subscribe(ctx, key)` returns a `kernel.Subscription`, whose `Run(react)` runs on the subscriber's own goroutine. Each wake adds one to a new work kind, `WakePending` (`wake-pending`), inside `Wake`, and the count is released when `react` has returned. Wakes that arrive before a reaction starts are one wake, since that reaction sees the state after all of them; a wake during a reaction asks for another. When the context ends, a wake no reaction took is released and later wakes count nothing.
+- What settle relies on: the wake is counted before `Wake` returns, so while the waker's own work still counts (`EffectPending` in a write's effects, the firing timer in a handler, the running step in a poller's retirement), and a reaction arms its due timer or starts its tracked work before it returns. `Kernel.pending` reads the tracker before the scheduler, so the three overlap.
+- The count is taken at the subscribed key, not at a waker, so no waker changed and every route is covered: a write's `Tx.Wake` (an SQS send, a Kinesis put, a DynamoDB stream append, a mapping transition), the `sqs.delay` and `sqs.visibility` handler, SQS's `Rearm` and `RearmPollers` after a reset or load, a retired poller's wake of the supervisor, and a send made by an outbox delivery attempt.
+- The ESM pollers subscribe to their queue's or stream's key, and their supervisor to the key every mapping transition wakes. A waiter that answers its own caller when woken stays on `Waiters.Wait` and never counts: SQS `ReceiveMessage`'s long poll, and the per-shard flags a stream reader's step reads without blocking. An idle subscription counts nothing, so an idle mapping still holds no settle.
+- The snapshot cut still waits for `EffectPending` only: a wake is not state, timers are never saved, and a load rearms the pollers.
+- A settle timeout can name `wake-pending`: a reaction that is stuck, or a `Subscription` nobody runs. A reaction must not wait for anything a settle waits for.
+- Rejected: holding `EffectPending` in the write's effects until the poller has armed, which covers a write's wake and none of the others; counting the wake as `EffectPending`, since the snapshot cut relies on that count only falling while it holds the gate's exclusive side, and a timer handler's wake is not under the gate; running the reaction inside `Wake`, which fits a poller but not the supervisor, whose pass reads every Lambda cell and starts goroutines under whatever its waker holds; tracking the pollers' waiting goroutines, which has an idle mapping hold every settle; having `Settle` yield or read twice, which guarantees nothing; and having the source services arm the mapping's poll timer, which has SQS, Kinesis and DynamoDB know Lambda's mappings.
+
+## Amendment 2026-12-28: S3 and Step Functions put their own events on the default bus
+
+A bucket with an `EventBridgeConfiguration` sends its object events to the default bus (`s3.md 13.3`), and a Standard execution sends a `Step Functions Execution Status Change` event when it starts and when it ends (`stepfunctions-api.md 6.7`). understudy sent neither. This extends the 2026-10-30 amendment's rule for CloudWatch's own events to both services: they are service events, not deliveries. They go through `internal/serviceevent` and `PutServiceEventInternal`, not the outbox.
+
+The queue:
+
+- The write that makes the change pushes its event under its cell's lock, so events queue in commit order. The call then flushes on every path, after its last write: `Flush` in a handler or tracked work, which waits until the event is sent unless its context ends first, and `FlushLater` in a timer handler, which must not block the clock (ADR 0006).
+- An event is not sent before its own call has flushed it. `kernel.Invoke` refuses a parent that holds a cell lock, so a drainer that sent another call's event too early lost it. The drainer waits at an unflushed event, which keeps commit order. The cost is a contract: a `Push` that is never flushed stalls the events behind it.
+- An event is sent once. A failed send is logged and the event is lost; the change it reports stands. The queue is in memory and in no snapshot, so an event not yet sent when the process stops is lost too.
+- Both services admit the event at the instant of the change, not of the request. The envelope's `time` is then the commit of a slow upload, or the due time of a timeout that `clock advance` reached.
+
+S3:
+
+- `commitObject` raises the event beside the notification records, from the same `notify.Event`, so both formats carry one request id and, where both have a sequencer, the same one. The event is sent as `AsPlatform` `s3.amazonaws.com` in the bucket owner's account and the bucket's Region, whoever made the change.
+- It reuses `Via` `ref.S3Notification`: the mechanism is the bucket's notification configuration either way.
+- The two multipart detail-types, part created and upload aborted, are not sent, and events start with the first change after the configuration is stored, where AWS takes about five minutes. The inferred members are fidelity switches (`s3.md 13.3`).
+
+Step Functions:
+
+- `begin` pushes `RUNNING` and `record`, the one place an execution ends, pushes the terminal status, so a call, a timer and a task's answer all raise it. A repeated start and a stop of a closed execution raise nothing.
+- The event is sent as `AsPlatform` `states.amazonaws.com` under a new `Via`, `ref.SFNExecution` (`sfn-execution`). `ref.SFNTask` means a Lambda invocation as the execution role.
+- A member without a value is written as `null`. An event pattern tells null from absent: `[null]` and `{"exists": true}` match a null member and not an absent one (`matching-engines.md 4.4`).
+- `serviceevent.Queue.Withdraw` drops the queued events of the scopes a reset or load covers. Step Functions calls it from `Reset` and `Import` (`internal/service/sfn/stateful.go`), because most executions end on a timer or in tracked work, so an event is often unsent when a test resets. Each send passes the event's withdrawn flag as `Target.Withdrawn` (the second 2026-12-24 amendment), which covers the event being sent. A withdrawn event is not reported as lost.
+- S3, Parameter Store and CloudWatch do not call `Withdraw`. Their queued events still survive a reset or load, such as one a latency rule on `eventbridge.PutServiceEventInternal` holds (`docs/guide/snapshots.md`).
+
+Rejected:
+
+- A `PutEvents` delivery through the outbox, as a Lambda destination reaches a bus: `PutEvents` refuses an `aws.` source, and the outbox would retry and journal a delivery where AWS shows none. This gives up what an outbox entry has for free: it survives a snapshot, and a reset drops it.
+- Sending inside the write: the bus call would run under the source's cell lock.
+- A kernel entry point that lets the drainer send for a call that still holds its lock: the event would reach the bus, and its rule targets, before the write that made the change has returned.
+- A `Via` of its own for S3's events: a new journal name with no new meaning.
+- Clearing the queue on reset instead of marking its events: the event being sent has already left for the kernel, and a caller waiting in `Flush` needs its event closed by the drainer.
+
+Consequences: each object change in an enabled bucket makes one more internal call, and each execution two. A rule that matches every `aws.states` event and starts a state machine feeds itself, as it would on AWS (`docs/guide/stepfunctions.md`).
 
 ## Amendment 2026-12-29: alarm evaluations sample SQS queue counts
 

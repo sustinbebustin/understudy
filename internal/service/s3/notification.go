@@ -168,7 +168,8 @@ type unvalidated struct {
 	name, value string
 }
 
-// s3Principal is the service principal S3 delivers notifications as.
+// s3Principal is S3's service principal: what it delivers notifications
+// as, and what a replication role is passed to.
 const s3Principal = "s3.amazonaws.com"
 
 // checkDestinations looks up every destination as S3 would before it

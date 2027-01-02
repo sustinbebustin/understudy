@@ -21,12 +21,17 @@ import (
 // errForeignBus (eventbridge-buses.md 10.1).
 const noteForeignBus = "another account's or region's bus answers NotImplemented"
 
+// notePassRole is what the coverage of PutRule and PutTargets says of the
+// caller's iam:PassRole on a RoleArn (passRoleDenied).
+const notePassRole = "under iam.enforce=enforce the caller needs iam:PassRole on each RoleArn, asked with iam:PassedToService events.amazonaws.com, " +
+	"and a caller without it is refused the whole call with AccessDeniedException, which is inferred (events.passrole.denied)"
+
 // bindRules binds the rule control plane, on the default and custom buses
 // of the caller's scope (eventbridge-buses.md 10.1).
 func (s *Service) bindRules(b eventbridgeapi.Binder) {
 	b.PutRule(s.putRule,
 		registry.Partial{Note: "default and custom buses of the caller's account and region; ScheduleExpression only on the default bus, as AWS; " +
-			"RoleArn is stored, not used; a rule on another account's or region's bus answers NotImplemented"},
+			"RoleArn is stored, not used; " + notePassRole + "; a rule on another account's or region's bus answers NotImplemented"},
 		kernel.WithCheck(s.checkPutRule),
 		namedRule(func(in *eventbridgeapi.PutRuleInput) *string { return in.EventBusName },
 			func(in *eventbridgeapi.PutRuleInput) string { return in.Name }))

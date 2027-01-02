@@ -11,7 +11,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
 	"pgregory.net/rapid"
 
 	"github.com/sustinbebustin/understudy/internal/service/lambda/furl"
@@ -133,61 +132,6 @@ func TestInferRefusesMalformedResponses(t *testing.T) {
 			t.Errorf("Infer(%s) = %v, want a MalformedError naming the problem", payload, err)
 		}
 	}
-}
-
-const preludeEnd = "\x00\x00\x00\x00\x00\x00\x00\x00"
-
-// A streamed response takes the rules of a buffered structured one for
-// what its prelude holds (lambda-events.md 7.4). application/json without
-// a Content-Type is inferred from the buffered default.
-func TestInferStreamedReadsThePrelude(t *testing.T) {
-	r, err := furl.InferStreamed([]byte(`{"statusCode":200,"headers":{"x-tea":"pot","Content-Length":"3"},"cookies":["a=1"],"body":7}` + preludeEnd + "hello"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := furl.Response{Status: 200, Header: http.Header{"X-Tea": {"pot"}, "Content-Type": {"application/json"}}, Cookies: []string{"a=1"}, Body: []byte("hello")}
-	if diff := cmp.Diff(want, r); diff != "" {
-		t.Errorf("InferStreamed (-want +got):\n%s", diff)
-	}
-}
-
-func TestInferStreamedRefusesMalformedPreludes(t *testing.T) {
-	for _, prelude := range []string{
-		``,
-		`not json`,
-		`null`,
-		`[]`,
-		`{"headers": {"X-A": "1"}}`,
-		`{"statusCode": "200"}`,
-		`{"statusCode": 100}`,
-		`{"statusCode": 200, "headers": {"X-Count": 1}}`,
-		`{"statusCode": 200, "cookies": "a=b"}`,
-	} {
-		_, err := furl.InferStreamed([]byte(prelude + preludeEnd + "body"))
-		if m, ok := errors.AsType[*furl.MalformedError](err); !ok || m.Problem == "" {
-			t.Errorf("InferStreamed(%q) = %v, want a MalformedError naming the problem", prelude, err)
-		}
-	}
-}
-
-// The body is the bytes after the first eight NULs, whatever they are, and
-// a payload without eight NULs is inferred as a buffered response.
-func TestInferStreamedProperties(t *testing.T) {
-	bytesWithNULs := rapid.SliceOfN(rapid.OneOf(rapid.Just(byte(0)), rapid.Byte()), 0, 64)
-	rapid.Check(t, func(t *rapid.T) {
-		body := bytesWithNULs.Draw(t, "body")
-		r, err := furl.InferStreamed(append([]byte(`{"statusCode":200}`+preludeEnd), body...))
-		if err != nil || !bytes.Equal(r.Body, body) {
-			t.Fatalf("InferStreamed body = %x, %v; want %x", r.Body, err, body)
-		}
-		plain := rapid.OneOf(rapid.SliceOfN(rapid.Byte(), 0, 64), rapid.Just([]byte(`{"statusCode":201,"body":"x"}`))).
-			Filter(func(b []byte) bool { return !bytes.Contains(b, []byte(preludeEnd)) }).Draw(t, "plain")
-		got, gerr := furl.InferStreamed(plain)
-		want, werr := furl.Infer(plain)
-		if !cmp.Equal(got, want) || (gerr == nil) != (werr == nil) {
-			t.Fatalf("InferStreamed(%q) = %+v, %v; want Infer's %+v, %v", plain, got, gerr, want, werr)
-		}
-	})
 }
 
 // Lenient decoding leaves valid base64, padded or not, as it was: the body

@@ -266,6 +266,64 @@ aws stepfunctions list-executions --state-machine-arn arn:aws:states:us-east-1:0
 
 The state machine must be in the rule's account and region; `put-targets` fails any other as an unsupported target. Under `--iam-enforce enforce` the target's role must trust `events.amazonaws.com` and allow `states:StartExecution` on the state machine, or the event goes to the target's dead-letter queue ([policy.md](policy.md#deliveries)). [EventBridge Scheduler](eventbridge-scheduler.md) starts state machines too.
 
+## Status change events
+
+Each execution puts a `Step Functions Execution Status Change` event on the default EventBridge bus of its account and region when it starts (`RUNNING`) and when it ends (`SUCCEEDED`, `FAILED`, `TIMED_OUT` or `ABORTED`), as AWS does for Standard workflows. A rule on `source` `aws.states` receives them, so an alert on failed runs can be tested:
+
+```sh
+aws sqs create-queue --queue-name failures
+aws events put-rule --name failed-runs --event-pattern \
+  '{"source":["aws.states"],"detail-type":["Step Functions Execution Status Change"],"detail":{"status":["FAILED","TIMED_OUT","ABORTED"]}}'
+aws events put-targets --rule failed-runs --targets 'Id=q,Arn=arn:aws:sqs:us-east-1:000000000000:failures'
+aws stepfunctions create-state-machine --name check --role-arn arn:aws:iam::000000000000:role/sfn-role \
+  --definition '{"StartAt":"Reject","States":{"Reject":{"Type":"Fail","Error":"OrderRejected","Cause":"out of stock"}}}'
+aws stepfunctions start-execution --state-machine-arn arn:aws:states:us-east-1:000000000000:stateMachine:check \
+  --name c1 --input '{"order":42}'
+understudy settle
+aws sqs receive-message --queue-url "$AWS_ENDPOINT_URL/000000000000/failures" --query 'Messages[].Body' --output text | jq .
+```
+
+```text
+{
+  "version": "0",
+  "id": "3e132807-90a8-41aa-923c-fd4b4fab7125",
+  "detail-type": "Step Functions Execution Status Change",
+  "source": "aws.states",
+  "account": "000000000000",
+  "time": "2026-12-28T02:56:01Z",
+  "region": "us-east-1",
+  "resources": [
+    "arn:aws:states:us-east-1:000000000000:execution:check:c1"
+  ],
+  "detail": {
+    "executionArn": "arn:aws:states:us-east-1:000000000000:execution:check:c1",
+    "stateMachineArn": "arn:aws:states:us-east-1:000000000000:stateMachine:check",
+    "name": "c1",
+    "status": "FAILED",
+    "startDate": 1798426561212,
+    "stopDate": 1798426561212,
+    "input": "{\"order\":42}",
+    "output": null,
+    "stateMachineVersionArn": null,
+    "stateMachineAliasArn": null,
+    "redriveCount": 0,
+    "redriveDate": null,
+    "redriveStatus": "REDRIVABLE",
+    "redriveStatusReason": "Execution is FAILED and is redrivable",
+    "inputDetails": {
+      "included": true
+    },
+    "outputDetails": null,
+    "error": "OrderRejected",
+    "cause": "out of stock"
+  }
+}
+```
+
+A member without a value is `null`, as on AWS, so a pattern can test for it (`"error": [null]`). An execution that ends on a Wait or a timeout sends its event when the clock reaches it. A reset of Step Functions, or a snapshot load, drops an event that has not reached the bus yet.
+
+A rule that matches every `aws.states` event and starts a state machine feeds itself: each execution it starts puts two more events on the bus. Name the machine or the status in the pattern, as you would on AWS.
+
 ## What is refused
 
 Anything understudy does not run is refused when the machine is created, never accepted and ignored. A definition using JSONata, variables, Distributed Map, activities, callbacks or a Task resource other than Lambda answers `InvalidDefinition` with code `UNSUPPORTED_BY_UNDERSTUDY`, which `validate-state-machine-definition` reports as a diagnostic, so `terraform plan` shows it too:
@@ -319,12 +377,14 @@ Clients send `StartSyncExecution` to the host `sync-<endpoint host>`, so it reac
 
 Step Functions behavior follows a recording against AWS made on 2026-11-03, AWS's documentation and LocalStack's recordings of AWS. Where all three are silent, understudy chose, and the coverage notes name each choice with its recording case.
 
-`understudy coverage --service sfn --switches` lists six fidelity switches, each defaulting to what AWS was recorded doing:
+`understudy coverage --service sfn --switches` lists six fidelity switches that default to what AWS was recorded doing:
 
 - the error of a Choice with no match, and of a missing Choice variable;
 - the error of a failed intrinsic function;
 - the name and cause of a Lambda service error;
 - the status of an access denial;
 - whether deleting a machine fails its running executions.
+
+The `sfn.status-event` switches describe the [status change events](#status-change-events), which follow LocalStack's recording and AWS's documentation, or are inferred; each says which.
 
 [Differences from AWS](differences.md#step-functions) lists what still differs.

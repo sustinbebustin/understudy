@@ -69,7 +69,7 @@ type watcher struct {
 
 // Exits reports every container this launcher started that stops on its
 // own, until ctx ends; then the channel closes, and Exits may be called
-// again. Containers removed through Remove are not reported. Exits come
+// again. Containers ended through Kill or Remove are not reported. Exits come
 // from one Docker events subscription filtered by this instance's label,
 // replaying the daemon's buffer so no exit before the subscription is
 // missed; when the stream fails and cannot be reopened, each container is
@@ -374,7 +374,7 @@ func (l *Launcher) report(ctx context.Context, w *watcher, id string, code int, 
 // nobody sent through the daemon is an OOM kill too: every tracked
 // container has a memory limit (Spec requires one), PID 1 cannot be
 // SIGKILLed from inside its own PID namespace, understudy's own kills go
-// through Remove, which untracks the container first, and docker kill,
+// through Kill and Remove, which untrack the container first, and docker kill,
 // stop and rm -f emit a kill event.
 func (l *Launcher) diagnose(ctx context.Context, id string, arch Architecture, code int, s signs) ExitCause {
 	if s.oom {

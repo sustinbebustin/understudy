@@ -29,17 +29,24 @@ func (s *Service) Export() ([]store.Section, error) {
 
 // Import loads sections written by Export of this schema version. Every
 // running invocation is forgotten, so Rearm invokes each task in flight in
-// the loaded state again (the StartExecution coverage note).
+// the loaded state again (the StartExecution coverage note), and the status
+// change events of the replaced executions not yet on the bus are dropped.
 func (s *Service) Import(ss []store.Section) error {
-	s.running.drop(func(aws.Scope) bool { return true })
-	return s.cells.Import(store.ScopeKeys(), stateVersion, ss)
+	every := func(aws.Scope) bool { return true }
+	s.running.drop(every)
+	if err := s.cells.Import(store.ScopeKeys(), stateVersion, ss); err != nil {
+		return err
+	}
+	s.events.Withdraw(every)
+	return nil
 }
 
-// Reset drops the scopes rs covers, and the running invocations of their
-// executions.
+// Reset drops the scopes rs covers, the running invocations of their
+// executions and the status change events of theirs not yet on the bus.
 func (s *Service) Reset(rs kernel.ResetScope) {
 	s.cells.Reset(func(k aws.Scope) bool { return !rs.Covers(k) })
 	s.running.drop(rs.Covers)
+	s.events.Withdraw(rs.Covers)
 }
 
 // Rearm arms the engine timers of every running execution, an invocation

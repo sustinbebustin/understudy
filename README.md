@@ -147,7 +147,7 @@ Counts are from [docs/coverage.md](docs/coverage.md), which lists every operatio
 | SQS | 23 | 15 | 0 | 8 | 0 |
 | SNS | 42 | 12 | 0 | 7 | 23 |
 | S3 | 112 | 18 | 39 | 29 | 26 |
-| DynamoDB (with Streams) | 62 | 6 | 2 | 23 | 31 |
+| DynamoDB (with Streams) | 62 | 5 | 2 | 24 | 31 |
 | Kinesis Data Streams | 45 | 0 | 2 | 19 | 24 |
 | Lambda | 88 | 30 | 1 | 19 | 38 |
 | CloudWatch Logs | 118 | 9 | 0 | 9 | 100 |

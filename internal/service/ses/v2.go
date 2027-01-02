@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sustinbebustin/understudy/internal/api/sesapi"
@@ -367,7 +366,8 @@ func (v *V2) deleteEmailIdentity(_ context.Context, c *kernel.Call, in *sesv2api
 // PageSize 0 or absent is
 // ListEmailIdentitiesDefaultPageSize, at most
 // ListEmailIdentitiesMaxPageSize (model; the default and the refusal are
-// inferred, SES-29). NextToken is understudy's own, as ListIdentities'.
+// inferred, SES-29). NextToken names the next identity among those the
+// Filter keeps (listing).
 func (v *V2) listEmailIdentities(_ context.Context, c *kernel.Call, in *sesv2api.ListEmailIdentitiesInput) (*sesv2api.ListEmailIdentitiesOutput, *awserr.Error) {
 	limit := ListEmailIdentitiesDefaultPageSize
 	if in.PageSize != nil {
@@ -377,14 +377,6 @@ func (v *V2) listEmailIdentities(_ context.Context, c *kernel.Call, in *sesv2api
 		case n > 0:
 			limit = n
 		}
-	}
-	start := 0
-	if in.NextToken != nil {
-		n, ok := parseNextToken(*in.NextToken)
-		if !ok {
-			return nil, sesv2api.ErrBadRequestException("NextToken " + strconv.Quote(*in.NextToken) + " was not returned by ListEmailIdentities")
-		}
-		start = n
 	}
 	var infos []sesv2api.IdentityInfo
 	vw := v.svc.view(APIv2)
@@ -401,15 +393,14 @@ func (v *V2) listEmailIdentities(_ context.Context, c *kernel.Call, in *sesv2api
 			}
 		}
 	})
-	slices.SortFunc(infos, func(a, b sesv2api.IdentityInfo) int {
-		if len(in.Filter) > 0 {
-			return strings.Compare(*a.IdentityName, *b.IdentityName)
-		}
-		return strings.Compare(*b.IdentityName, *a.IdentityName)
-	})
-	items, next := page(infos, start, limit)
-	if items == nil {
-		items = []sesv2api.IdentityInfo{}
+	dir := descending
+	if len(in.Filter) > 0 {
+		dir = ascending
+	}
+	key := func(info sesv2api.IdentityInfo) string { return identityKey(*info.IdentityName) }
+	items, next, err := page(listingEmailIdentities, infos, key, dir, limit, in.NextToken)
+	if err != nil {
+		return nil, err
 	}
 	return &sesv2api.ListEmailIdentitiesOutput{EmailIdentities: items, NextToken: next}, nil
 }

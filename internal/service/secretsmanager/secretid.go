@@ -91,9 +91,10 @@ func cutSuffix(rest string) (name, suffix string, ok bool) {
 
 // newSuffix is the ARN suffix of a new secret, derived from the request id
 // of the call that creates it. Request ids come from the seeded identifier
-// source, so a seeded run names secrets deterministically without a stream
-// of its own, and every CreateSecret has its own request id, so a recreated
-// secret gets another suffix.
+// source, so a seeded run whose client settles between calls names secrets
+// alike without a stream of its own (ADR 0018, amendment 2026-12-28), and
+// every CreateSecret has its own request id, so a recreated secret gets
+// another suffix.
 func newSuffix(request ids.RequestID) string {
 	sum := sha256.Sum256([]byte(request))
 	suffix := make([]byte, suffixLen)

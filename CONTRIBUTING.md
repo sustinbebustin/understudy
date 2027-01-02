@@ -165,6 +165,8 @@ go test -run '^$' -bench '^BenchmarkParallel$' -cpu 1,4,16 -mutexprofile mutex.o
 go test -run '^$' -bench '^BenchmarkRetainedHeap$' -benchtime 20000x ./internal/server
 ```
 
+`BenchmarkPersist*` measures what `--persist` costs, so it needs a disk: where `/tmp` is a tmpfs, a sync is free and `TMPDIR` has to name a directory on a real file system. Say which one with the figures.
+
 Running every benchmark of `internal/server` takes about ten minutes, which is go test's default timeout: pass `-timeout 30m`, or `-short` to leave out the largest sizes.
 
 ## Conformance suites

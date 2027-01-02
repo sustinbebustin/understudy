@@ -14,8 +14,9 @@ import (
 )
 
 // matching is the matcher part of the apigatewayv2.route.matching switch,
-// the value the data plane matches with. What it picks is UNVERIFIED
-// (apigateway-http.md 4.4, APIGW2-05); tests of those choices read it.
+// the value the data plane matches with. Its letter case and trailing
+// slash choices are recorded (APIGW2-05 steps 09, 21 and 12), its HEAD
+// choice is UNVERIFIED (apigateway-http.md 4.4); tests of them read it.
 func matching() route.Matching { return apigatewayv2.RouteMatchingSwitch().Value.Matching }
 
 func lit(v string) route.Segment    { return route.Literal{Value: v} }
@@ -105,8 +106,9 @@ func TestMatchDecodesPathParameters(t *testing.T) {
 
 // Literal case, trailing slashes and HEAD are matched as the Matching
 // parameter says; which of each AWS does is the route.matching switch's
-// UNVERIFIED choice (apigateway-http.md 4.4, APIGW2-05), so each side of
-// each flag is checked here and the switch's side by the data plane.
+// choice (apigateway-http.md 4.4; recorded for all but HEAD, APIGW2-05),
+// so each side of each flag is checked here and the switch's side by the
+// data plane.
 func TestMatchFollowsItsParameter(t *testing.T) {
 	pets := route.Table{{ID: "pets", Key: keyed(route.MethodGet, lit("pets"))}}
 	for _, sensitive := range []bool{true, false} {
@@ -248,29 +250,25 @@ func TestMatchIgnoresRoutesThatDoNotMatch(t *testing.T) {
 
 // The documented priorities (apigateway-http.md 4.3): "1. Full match for a
 // route and method. 2. Match for a route and method with a greedy path
-// variable. 3. The $default route." When a non-greedy route of the
-// request's own method matches, the selected route is non-greedy; when
-// only greedy routes of the request's method and $default match, a greedy
-// one is selected; anything matched selects something. Whether an ANY full
-// match beats a greedy match on the request's method is UNVERIFIED
-// (APIGW2-05), so ANY routes do not trigger these checks.
+// variable. 3. The $default route." When a full match exists, on the
+// request's method or on ANY, the selected route is one (a full match on
+// ANY beats a greedy match on the method: recorded, APIGW2-05 step 22);
+// when only greedy routes and $default match, a greedy one is selected;
+// anything matched selects something.
 func TestMatchFollowsTheDocumentedPriorities(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		tbl, q := genTable().Draw(t, "table"), genRequest().Draw(t, "request")
-		var fullOwn, greedyOwn, anyMatch bool
+		var full, greedy, anyMatch bool
 		for _, r := range tbl {
 			if !matchesAlone(r, q) {
 				continue
 			}
 			anyMatch = true
-			k, ok := r.Key.(route.Keyed)
-			if !ok || string(k.Method) != q.method {
-				continue
-			}
-			if isGreedy(r.Key) {
-				greedyOwn = true
-			} else {
-				fullOwn = true
+			switch {
+			case isGreedy(r.Key):
+				greedy = true
+			case !isDefault(r.Key):
+				full = true
 			}
 		}
 		got, ok := tbl.Match(q.method, q.path, matching())
@@ -281,11 +279,11 @@ func TestMatchFollowsTheDocumentedPriorities(t *testing.T) {
 			return
 		}
 		sel, _ := routeByID(tbl, got.RouteID)
-		if fullOwn && (isGreedy(sel.Key) || isDefault(sel.Key)) {
-			t.Fatalf("%s %s selected %+v though a full match of the method exists in %+v", q.method, q.path, sel, tbl)
+		if full && (isGreedy(sel.Key) || isDefault(sel.Key)) {
+			t.Fatalf("%s %s selected %+v though a full match exists in %+v", q.method, q.path, sel, tbl)
 		}
-		if greedyOwn && !fullOwn && isDefault(sel.Key) {
-			t.Fatalf("%s %s selected $default though a greedy match of the method exists in %+v", q.method, q.path, tbl)
+		if greedy && !full && isDefault(sel.Key) {
+			t.Fatalf("%s %s selected $default though a greedy match exists in %+v", q.method, q.path, tbl)
 		}
 	})
 }
