@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/netip"
 	"sync"
+	"time"
 
 	"github.com/sustinbebustin/understudy/internal/docker"
 	"github.com/sustinbebustin/understudy/internal/topology"
@@ -56,6 +57,8 @@ type Launcher struct {
 	// peerNet is the network whose address of a container Start reports
 	// as Container.Addr; "" where the topology hides it (peerNetwork).
 	peerNet string
+	// createTimeout is CreateTimeout; a test shortens it.
+	createTimeout time.Duration
 
 	pulls flights[imageKey, Image]
 
@@ -107,22 +110,25 @@ func New(client *docker.Client, opts Options) (*Launcher, error) {
 		log = slog.New(slog.DiscardHandler)
 	}
 	return &Launcher{
-		client:       client,
-		ownership:    opts.Ownership,
-		test:         opts.Test,
-		extraLabels:  maps.Clone(opts.ExtraLabels),
-		addrs:        addrs,
-		delivery:     deliveryFor(opts.Topology),
-		peerNet:      peerNetwork(opts.Topology),
-		endpointPort: opts.EndpointPort,
-		log:          log,
-		live:         map[string]tracked{},
+		client:        client,
+		ownership:     opts.Ownership,
+		test:          opts.Test,
+		extraLabels:   maps.Clone(opts.ExtraLabels),
+		addrs:         addrs,
+		delivery:      deliveryFor(opts.Topology),
+		peerNet:       peerNetwork(opts.Topology),
+		createTimeout: CreateTimeout,
+		endpointPort:  opts.EndpointPort,
+		log:           log,
+		live:          map[string]tracked{},
 	}, nil
 }
 
 // Start creates and starts the container of one environment. The image
 // must be present (EnsureImage). On any failure after the create, the
-// container is removed again. When the daemon refuses to bind-mount the
+// container is removed again; a ctx that ends during the create is such a
+// failure, so Start returns only once the daemon has answered it, at most
+// CreateTimeout after ctx ended. When the daemon refuses to bind-mount the
 // code because its path is not shared with it (Docker Desktop's "Mounts
 // denied"), Start retries with the code copied in, and so does every later
 // Start.
@@ -214,16 +220,64 @@ func (l *Launcher) untrack(id string) {
 // removing it again on any failure after the create.
 func (l *Launcher) launch(ctx context.Context, name string, spec Spec, slot Slot, labels map[string]string, d delivery) (Container, error) {
 	cfg, host := containerSpec(spec, slot, labels, l.addrs, l.endpointPort, d)
-	created, err := l.client.ContainerCreate(ctx, name, cfg, host, docker.NetworkingConfig{})
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return Container{}, fmt.Errorf("launch %s: %w", name, err)
+	}
+	createCtx, cancelCreate := createContext(ctx, l.createTimeout)
+	created, err := l.client.ContainerCreate(createCtx, name, cfg, host, docker.NetworkingConfig{})
+	unanswered := createCtx.Err() != nil
+	cancelCreate()
+	if err != nil {
+		err = fmt.Errorf("launch %s: %w", name, err)
+		if unanswered {
+			// The daemon may have created it all the same.
+			err = errors.Join(err, l.discard(ctx, name))
+		}
+		return Container{}, err
 	}
 	c := Container{ID: created.ID, Name: name}
 	if err := l.prepare(ctx, c, spec, d); err != nil {
-		return Container{}, errors.Join(err, l.Remove(context.WithoutCancel(ctx), c.ID))
+		return Container{}, errors.Join(err, l.discard(ctx, c.ID))
 	}
 	c.Addr = l.peerAddr(ctx, c)
 	return c, nil
+}
+
+const (
+	// CreateTimeout is how long a create waits for the daemon's answer once
+	// the start's context has ended. Until then the create has no bound of
+	// its own. A shutdown ends the starts in flight, so the server gives the
+	// removal of its containers longer than this.
+	CreateTimeout = 30 * time.Second
+	// discardTimeout bounds the removal of a failed start's container.
+	discardTimeout = 30 * time.Second
+)
+
+// createContext is the context of the create of a start under ctx: it ends
+// timeout after ctx does, or when cancelled. It does not end with ctx,
+// because a create the daemon has received may land after its client gives
+// up, even after a shutdown's last sweep. Its answer names what to remove,
+// which prepare then fails to start.
+func createContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	out, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		grace, done := context.WithTimeout(out, timeout)
+		defer done()
+		<-grace.Done()
+		cancel()
+	})
+	return out, func() {
+		stop()
+		cancel()
+	}
+}
+
+// discard removes a failed start's container, by ID or name, also when ctx
+// has ended.
+func (l *Launcher) discard(ctx context.Context, ref string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discardTimeout)
+	defer cancel()
+	return l.Remove(ctx, ref)
 }
 
 // peerAddr is c's address on the peer network, which the daemon assigns

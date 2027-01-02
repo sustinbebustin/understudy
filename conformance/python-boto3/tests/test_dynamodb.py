@@ -463,6 +463,44 @@ def test_global_secondary_index_query(dynamodb: Any, make_table: Callable[..., s
     assert sorted(plain(i)["pk"] for i in out["Items"]) == ["1", "3"]
 
 
+def index_capacity(dynamodb: Any, table: str) -> dict[str, tuple[int, int]]:
+    described = dynamodb.describe_table(TableName=table)["Table"]["GlobalSecondaryIndexes"]
+    return {i["IndexName"]: (i["ProvisionedThroughput"]["ReadCapacityUnits"], i["ProvisionedThroughput"]["WriteCapacityUnits"]) for i in described}
+
+
+def test_index_capacity_across_billing_mode_switches(dynamodb: Any, make_table: Callable[..., str]) -> None:
+    """An index of an on-demand table has a capacity of 0, and the table comes back to PROVISIONED
+    with any index capacity, the one it had before included (dynamodb-local.md 6.2)."""
+    # A table that starts on-demand describes the zero too.
+    name = make_table(
+        GlobalSecondaryIndexes=[
+            {"IndexName": "by-owner", "KeySchema": [{"AttributeName": "owner", "KeyType": "HASH"}], "Projection": {"ProjectionType": "ALL"}},
+            {"IndexName": "by-title", "KeySchema": [{"AttributeName": "title", "KeyType": "HASH"}], "Projection": {"ProjectionType": "ALL"}},
+        ]
+    )
+    on_demand = {"by-owner": (0, 0), "by-title": (0, 0)}
+    assert index_capacity(dynamodb, name) == on_demand
+    for capacity in (
+        {"by-owner": (3, 2), "by-title": (1, 1)},
+        {"by-owner": (3, 2), "by-title": (1, 1)},
+        {"by-owner": (7, 8), "by-title": (1, 1)},
+    ):
+        dynamodb.update_table(
+            TableName=name,
+            BillingMode="PROVISIONED",
+            ProvisionedThroughput={"ReadCapacityUnits": 3, "WriteCapacityUnits": 2},
+            GlobalSecondaryIndexUpdates=[
+                {"Update": {"IndexName": index, "ProvisionedThroughput": {"ReadCapacityUnits": reads, "WriteCapacityUnits": writes}}}
+                for index, (reads, writes) in capacity.items()
+            ],
+        )
+        dynamodb.get_waiter("table_exists").wait(TableName=name, WaiterConfig={"Delay": 1, "MaxAttempts": 30})
+        assert index_capacity(dynamodb, name) == capacity
+        dynamodb.update_table(TableName=name, BillingMode="PAY_PER_REQUEST")
+        dynamodb.get_waiter("table_exists").wait(TableName=name, WaiterConfig={"Delay": 1, "MaxAttempts": 30})
+        assert index_capacity(dynamodb, name) == on_demand
+
+
 def test_scan_paginator_with_a_filter(dynamodb: Any, make_table: Callable[..., str]) -> None:
     name = make_table()
     for i in range(12):

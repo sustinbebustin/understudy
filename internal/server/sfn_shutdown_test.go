@@ -14,6 +14,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/sustinbebustin/understudy/admin"
+	"github.com/sustinbebustin/understudy/internal/clock"
 	"github.com/sustinbebustin/understudy/internal/docker"
 	"github.com/sustinbebustin/understudy/internal/docker/dockertest"
 	"github.com/sustinbebustin/understudy/internal/journal"
@@ -88,31 +89,89 @@ func runtimeOf(t *testing.T, daemon *dockertest.Daemon, n int) functionRuntime {
 }
 
 // next takes the function's next invocation, which then runs until respond
-// answers it, and returns its request id.
+// or fail answers it, and returns its request id.
 func (f functionRuntime) next(t *testing.T) string {
+	t.Helper()
+	id, _ := f.nextEvent(t)
+	return id
+}
+
+// nextEvent is next that also returns the invocation's event.
+func (f functionRuntime) nextEvent(t *testing.T) (id string, event []byte) {
 	t.Helper()
 	resp, err := http.DefaultClient.Do(newRequest(t, http.MethodGet, f.api+"next", ""))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	id := resp.Header.Get("Lambda-Runtime-Aws-Request-Id")
-	if resp.StatusCode != http.StatusOK || id == "" {
-		t.Fatalf("GET next = %d with request id %q, want an invocation", resp.StatusCode, id)
+	id = resp.Header.Get("Lambda-Runtime-Aws-Request-Id")
+	event, err = io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || id == "" || err != nil {
+		t.Fatalf("GET next = %d with request id %q, %v; want an invocation", resp.StatusCode, id, err)
 	}
-	return id
+	return id, event
 }
 
 // respond ends the invocation id with payload.
 func (f functionRuntime) respond(t *testing.T, id, payload string) {
 	t.Helper()
-	resp, err := http.DefaultClient.Do(newRequest(t, http.MethodPost, f.api+id+"/response", payload))
+	f.answer(t, id+"/response", payload)
+}
+
+// fail ends the invocation id with the error of a function whose call to
+// understudy was refused.
+func (f functionRuntime) fail(t *testing.T, id string) {
+	t.Helper()
+	f.answer(t, id+"/error", `{"errorType":"ConnectionError","errorMessage":"connection refused"}`)
+}
+
+// answer posts body to path of the Runtime API's invocations.
+func (f functionRuntime) answer(t *testing.T, path, body string) {
+	t.Helper()
+	resp, err := http.DefaultClient.Do(newRequest(t, http.MethodPost, f.api+path, body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if body, err := io.ReadAll(resp.Body); resp.StatusCode != http.StatusAccepted || err != nil {
-		t.Fatalf("POST response = %d %s, %v; want 202", resp.StatusCode, body, err)
+	if got, err := io.ReadAll(resp.Body); resp.StatusCode != http.StatusAccepted || err != nil {
+		t.Fatalf("POST %s = %d %s, %v; want 202", path, resp.StatusCode, got, err)
+	}
+}
+
+// idleEnvironment leaves the function idle, which it creates, with one
+// environment that runs nothing, the first container daemon created.
+func idleEnvironment(t *testing.T, r *running, daemon *dockertest.Daemon) {
+	t.Helper()
+	createImageFunction(t, r, "idle")
+	startMachine(t, r.endpoint, "warm", `{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"`+functionTask+`idle","End":true}}}`)
+	idle := runtimeOf(t, daemon, 1)
+	idle.respond(t, idle.next(t), `"warm"`)
+	waitFor(t, r, "end of the execution of warm", func() bool {
+		status, _ := execution(t, r.endpoint, "warm")
+		return status == "SUCCEEDED"
+	})
+}
+
+// holdStop begins r's stop and returns once it is held after Lambda has
+// begun to refuse invocations and before it ends the running ones, by
+// holding the kill of idleEnvironment's environment. finish lets the stop
+// go on and waits for its end.
+func holdStop(t *testing.T, r *running, daemon *dockertest.Daemon) (finish func()) {
+	t.Helper()
+	held, release := daemon.HoldNext("POST /containers/{id}/kill")
+	stopped := make(chan error, 1)
+	go func() { stopped <- r.stop() }()
+	select {
+	case <-held:
+	case <-time.After(time.Minute):
+		t.Fatal("the stop killed no idle environment within a minute")
+	}
+	return func() {
+		t.Helper()
+		release()
+		if err := <-stopped; err != nil {
+			t.Fatalf("Serve = %v, want a clean shutdown", err)
+		}
 	}
 }
 
@@ -220,36 +279,17 @@ func TestStopLeavesALambdaTaskInFlight(t *testing.T) {
 func TestStopKeepsAFinishedFunctionsResult(t *testing.T) {
 	dir := t.TempDir()
 	r, daemon := persistedRun(t, dir)
-	createImageFunction(t, r, "idle")
+	idleEnvironment(t, r, daemon)
 	createImageFunction(t, r, "f")
-	startMachine(t, r.endpoint, "warm", `{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"`+functionTask+`idle","End":true}}}`)
-	idle := runtimeOf(t, daemon, 1)
-	idle.respond(t, idle.next(t), `"warm"`)
-	waitFor(t, r, "end of the execution of warm", func() bool {
-		status, _ := execution(t, r.endpoint, "warm")
-		return status == "SUCCEEDED"
-	})
 	startMachine(t, r.endpoint, "chain", `{"StartAt":"A","States":{"A":{"Type":"Task","Resource":"`+functionTask+`f","Next":"B"},`+
 		`"B":{"Type":"Task","Resource":"`+functionTask+`f","End":true}}}`)
 	first := runtimeOf(t, daemon, 2)
 	id := first.next(t)
 
-	// Holding the kill of the idle environment holds the stop after Lambda
-	// has begun to refuse invocations and before it ends the running ones.
-	held, release := daemon.HoldNext("POST /containers/{id}/kill")
-	stopped := make(chan error, 1)
-	go func() { stopped <- r.stop() }()
-	select {
-	case <-held:
-	case <-time.After(time.Minute):
-		t.Fatal("the stop killed no idle environment within a minute")
-	}
+	finish := holdStop(t, r, daemon)
 	first.respond(t, id, `"A's result"`)
-	waitFor(t, r, "invoke timer of the second task", func() bool { return invokeTimers(r.srv.Journal(), ":chain:x/") == 2 })
-	release()
-	if err := <-stopped; err != nil {
-		t.Fatalf("Serve = %v, want a clean shutdown", err)
-	}
+	waitFor(t, r, "invoke timer of the second task", func() bool { return timersFired(r.srv.Journal(), "sfn.invoke", ":chain:x/") == 2 })
+	finish()
 	if n := len(daemon.Created()); n != 2 {
 		t.Errorf("the run created %d containers, want 2: none for the second task, whose invocation the stop holds back", n)
 	}
@@ -277,13 +317,13 @@ func TestStopKeepsAFinishedFunctionsResult(t *testing.T) {
 	}
 }
 
-// invokeTimers counts the Step Functions invoke timers whose id contains
-// task that j saw fire.
-func invokeTimers(j *journal.Journal, task string) int {
+// timersFired counts the timers of kind whose id contains id that j saw
+// fire.
+func timersFired(j *journal.Journal, kind clock.TimerKind, id string) int {
 	n := 0
 	page := j.Query(journal.Filter{Kind: journal.KindTimerFired, Limit: 1000})
 	for i := range page.Events {
-		if fired, ok := page.Events[i].Detail.(journal.TimerFired); ok && fired.Key.Kind == "sfn.invoke" && strings.Contains(fired.Key.ID, task) {
+		if fired, ok := page.Events[i].Detail.(journal.TimerFired); ok && fired.Key.Kind == kind && strings.Contains(fired.Key.ID, id) {
 			n++
 		}
 	}

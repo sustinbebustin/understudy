@@ -14,6 +14,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
 	"github.com/sustinbebustin/understudy/internal/aws"
+	"github.com/sustinbebustin/understudy/internal/awserr"
 	"github.com/sustinbebustin/understudy/internal/fault"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/kernel/kerneltest"
@@ -422,6 +423,117 @@ func TestADrainRemovesAnEnvironmentStartedWhileItWaits(t *testing.T) {
 		if n, live := len(h.started()), h.launcher.Live(); n != 1 || len(live) != 0 {
 			h.Errorf("%d containers started and %q are left after the drain, want one and none", n, live)
 		}
+	})
+}
+
+// holdColdStart stops the next cold start where it makes the runtime's image
+// present: after its slot is leased and before its environment enters the
+// pool (Execution.lease). held closes once it is there; release lets it go
+// on.
+func (h *logsHarness) holdColdStart() (held <-chan struct{}, release func()) {
+	entered, gate := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	h.images.setDuring(func() {
+		once.Do(func() { close(entered) })
+		<-gate
+	})
+	return entered, func() { close(gate) }
+}
+
+// coldStartHeld fails the test unless a cold start waits where holdColdStart
+// stops it, with no container started yet.
+func (h *logsHarness) coldStartHeld(held <-chan struct{}) {
+	h.Helper()
+	synctest.Wait()
+	select {
+	case <-held:
+	default:
+		h.Fatal("no cold start asked for its image, want the invocation held after its slot's lease")
+	}
+	if n := len(h.started()); n != 0 {
+		h.Fatalf("%d containers started, want the invocation held ahead of the pool", n)
+	}
+}
+
+// drainedAfter drains every scope and rearms the pollers, once the
+// invocation running has ended, and fails the test if the drain went on
+// waiting after that or left a container: an environment the drain misses
+// keeps its output open, and the drain then waits ten seconds for its end.
+func (h *logsHarness) drainedAfter(running <-chan *awserr.Error, drained <-chan error) {
+	h.Helper()
+	h.wait(running)
+	ended := time.Now()
+	if err := <-drained; err != nil {
+		h.Fatal(err)
+	}
+	h.x.RearmPollers()
+	if waited := time.Since(ended); waited != 0 {
+		h.Errorf("the drain waited %s after its last invocation ended, want it to wait for no output of an environment it left running", waited)
+	}
+	if n, live := len(h.started()), h.launcher.Live(); n != 1 || len(live) != 0 {
+		h.Errorf("%d containers started and %q are left after the drain, want one and none", n, live)
+	}
+}
+
+// An invocation that leased its slot before a drain may still be preparing
+// its code and image when the drain removes the idle environments, and puts
+// its own into the pool only after that. That one goes before the drain
+// returns as well: "From the moment it is called no invocation of scope
+// starts ... whose environments are removed on release" (Execution.Drain),
+// and a reset "is faster than a restart" (docs/guide/snapshots.md).
+func TestADrainRemovesAnEnvironmentLeasedBeforeItAndStartedDuringIt(t *testing.T) {
+	runWithLogs(t, pooltest.Echo, func(h *logsHarness) {
+		h.createFunction("fn")
+		held, release := h.holdColdStart()
+		running := h.invokeInBackground(invokeInput("fn", `{}`))
+		h.coldStartHeld(held)
+		drained := make(chan error, 1)
+		go func() { drained <- h.x.Drain(h.Context(), kernel.ResetScope{}) }()
+		// The drain has removed what was idle and waits for the invocation.
+		synctest.Wait()
+		release()
+		h.drainedAfter(running, drained)
+	})
+}
+
+// A drain removes every environment of its scope, also one no generation
+// owns any more: that of an invocation whose function was deleted while it
+// prepared its code, which DeleteFunction could not see either.
+func TestADrainRemovesAnEnvironmentItsFunctionsDeletionMissed(t *testing.T) {
+	runWithLogs(t, pooltest.Echo, func(h *logsHarness) {
+		h.createFunction("fn")
+		held, release := h.holdColdStart()
+		running := h.invokeInBackground(invokeInput("fn", `{}`))
+		h.coldStartHeld(held)
+		h.deleteFunction()
+		release()
+		drained := make(chan error, 1)
+		go func() { drained <- h.x.Drain(h.Context(), kernel.ResetScope{}) }()
+		h.drainedAfter(running, drained)
+	})
+}
+
+// A drain that gives up waiting cannot reach the environment of an
+// invocation that is still preparing its code then. That one stays, idle
+// and owned by no generation, and the next drain of its scope removes it
+// without waiting for its output.
+func TestADrainRemovesAnEnvironmentAnEarlierDrainGaveUpOn(t *testing.T) {
+	runWithLogs(t, pooltest.Echo, func(h *logsHarness) {
+		h.createFunction("fn")
+		held, release := h.holdColdStart()
+		running := h.invokeInBackground(invokeInput("fn", `{}`))
+		h.coldStartHeld(held)
+		ctx, cancel := context.WithTimeout(h.Context(), time.Second)
+		defer cancel()
+		if err := h.x.Drain(ctx, kernel.ResetScope{}); !errors.Is(err, context.DeadlineExceeded) {
+			h.Fatalf("a drain given a second while an invocation is held = %v, want it to give up waiting", err)
+		}
+		release()
+		// The invocation ends and leaves its environment idle.
+		synctest.Wait()
+		drained := make(chan error, 1)
+		go func() { drained <- h.x.Drain(h.Context(), kernel.ResetScope{}) }()
+		h.drainedAfter(running, drained)
 	})
 }
 

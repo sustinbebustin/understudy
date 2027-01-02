@@ -855,6 +855,39 @@ func TestDrainByFunctionSparesOthers(t *testing.T) {
 	}
 }
 
+// A drain by scope takes every function, version and generation of the
+// accounts and Regions it accepts, a leased environment on release, and
+// leaves the other scopes' environments warm.
+func TestDrainByScopeSparesOtherScopes(t *testing.T) {
+	h := newHarness(t, pool.Options{}, pooltest.Echo)
+	elsewhere := fnSpec("f", 1)
+	elsewhere.Function.Region = aws.DefaultRegion()
+	here := fnSpec("f", 1).Function.Region
+	published := fnSpec("g", 2)
+	published.Function.Version = "1"
+	idle := acquire(t, h.pool, fnSpec("f", 1))
+	other := acquire(t, h.pool, published)
+	busy := acquire(t, h.pool, fnSpec("g", 3))
+	spared := acquire(t, h.pool, elsewhere)
+	h.invoke(t, idle, "x")
+	h.invoke(t, other, "x")
+	h.invoke(t, spared, "x")
+	inScope := pool.InScope(func(s aws.Scope) bool { return s.Region == here })
+	if err := h.pool.Drain(context.Background(), inScope, pool.Reset); err != nil {
+		t.Fatal(err)
+	}
+	if !isGone(idle.State()) || !isGone(other.State()) {
+		t.Errorf("the scope's idle environments = %#v and %#v, want both Gone", idle.State(), other.State())
+	}
+	if _, ok := spared.State().(pool.Idle); !ok {
+		t.Errorf("another Region's environment = %#v, want Idle", spared.State())
+	}
+	h.invoke(t, busy, "x")
+	if !isGone(busy.State()) || h.pool.Len() != 1 {
+		t.Errorf("the scope's leased environment after release = %#v, Len %d; want it drained and one environment left", busy.State(), h.pool.Len())
+	}
+}
+
 func TestDrainByFunctionVersionSparesOtherVersions(t *testing.T) {
 	h := newHarness(t, pool.Options{}, pooltest.Echo)
 	published := fnSpec("f", 1)

@@ -122,12 +122,13 @@ func checkStreamChange(spec *dynamodbapi.StreamSpecification) *awserr.Error {
 // updateTable applies an UpdateTable. Local holds the table's schema and
 // throughput, the shim the members it owns: an update of only those is
 // answered here with Local's description, which Local would refuse; any
-// other update is forwarded as the client sent it, and the shim's members
-// it carries are recorded once Local accepts it. A table Local holds that
-// the shim does not record is adopted first (recorded), so an update of
-// only the shim's members succeeds on it too. Either answer says UPDATING,
-// as AWS's does while the update runs, where Local's says ACTIVE;
-// DescribeTable then reports Local's ACTIVE, which the waiters accept.
+// other update is forwarded, as the client sent it but for the one case of
+// forwardUpdate, and the shim's members it carries are recorded once Local
+// accepts it. A table Local holds that the shim does not record is adopted
+// first (recorded), so an update of only the shim's members succeeds on it
+// too. Either answer says UPDATING, as AWS's does while the update runs,
+// where Local's says ACTIVE; DescribeTable then reports Local's ACTIVE,
+// which the waiters accept.
 func (s *Service) updateTable(ctx context.Context, c *kernel.Call, in *dynamodbapi.UpdateTableInput, w kernel.Wire) (kernel.RawResponse, *awserr.Error) {
 	name := tableName(in.TableName)
 	a := tableAnswer(in.TableName)
@@ -177,7 +178,7 @@ func (s *Service) updateTable(ctx context.Context, c *kernel.Call, in *dynamodba
 		a.shim.under = "TableDescription"
 		resp, err = s.describeLocally(ctx, c, in.TableName, a)
 	} else {
-		resp, err = s.forward(ctx, c, in, w, a, []string{in.TableName})
+		resp, err = s.forwardUpdate(ctx, c, current.Billing, in, w, a)
 	}
 	if err != nil || resp.Status != http.StatusOK {
 		return resp, err
@@ -199,6 +200,99 @@ func (s *Service) updateTable(ctx context.Context, c *kernel.Call, in *dynamodba
 		return struct{}{}, nil
 	})
 	return resp, err
+}
+
+// forwardUpdate forwards in, an UpdateTable of a table billed as current
+// says, as the client sent it, but for one case: an update that takes an
+// on-demand table back to PROVISIONED goes without the index updates that
+// repeat the capacity Local still stores for the index. Local keeps an
+// index's capacity while the table is on-demand and refuses the whole
+// request, "The requested throughput value equals the current value", when
+// it is given again; left out, the index comes back at that capacity. AWS
+// describes the capacity as 0 meanwhile, so there such an update repeats
+// nothing (dynamodb-local.md 6.2).
+//
+// This is the one exception to ADR 0014's byte-exact passthrough: the
+// request is encoded anew (Synthesized) without those updates. With none to
+// leave out the client's bytes go as they came. WarmThroughput and
+// OnDemandThroughput in an update left out are members Local ignores beside
+// a capacity; the caller records in, the request the client made.
+func (s *Service) forwardUpdate(ctx context.Context, c *kernel.Call, current Billing, in *dynamodbapi.UpdateTableInput, w kernel.Wire, a answer) (kernel.RawResponse, *awserr.Error) {
+	tables := []string{in.TableName}
+	_, onDemand := current.(OnDemand)
+	if !onDemand || in.BillingMode == nil || *in.BillingMode != dynamodbapi.BillingModeProvisioned || len(in.GlobalSecondaryIndexUpdates) == 0 {
+		return s.forward(ctx, c, in, w, a, tables)
+	}
+	stored, err := s.storedIndexCapacity(ctx, c, in.TableName)
+	if err != nil {
+		return kernel.RawResponse{}, err
+	}
+	kept := withoutRepeats(in.GlobalSecondaryIndexUpdates, stored)
+	if len(kept) == len(in.GlobalSecondaryIndexUpdates) {
+		return s.forward(ctx, c, in, w, a, tables)
+	}
+	changed := *in
+	changed.GlobalSecondaryIndexUpdates = kept
+	return s.forward(ctx, c, &changed, kernel.Synthesized{}, a, tables)
+}
+
+// indexCapacity is a global secondary index's provisioned capacity.
+type indexCapacity struct{ reads, writes int64 }
+
+// storedIndexCapacity is the capacity Local's own description gives each
+// index of table, whatever the table's billing mode; none when Local
+// refuses to describe the table, whose update it then refuses itself.
+func (s *Service) storedIndexCapacity(ctx context.Context, c *kernel.Call, table string) (map[string]indexCapacity, *awserr.Error) {
+	resp, err := s.describeRaw(ctx, c, table)
+	if err != nil {
+		return nil, err
+	}
+	var out dynamodbapi.DescribeTableOutput
+	if derr := decodeAnswer(dynamodbapi.OpDescribeTableRaw.Descriptor(), resp, &out); derr != nil {
+		if _, refused := errors.AsType[*LocalError](derr); refused {
+			return nil, nil
+		}
+		return nil, awserr.Internalf(fmt.Errorf("asking DynamoDB Local which index capacity it stores for table %s: %w", table, derr))
+	}
+	if out.Table == nil {
+		return nil, nil
+	}
+	stored := map[string]indexCapacity{}
+	for _, index := range out.Table.GlobalSecondaryIndexes {
+		pt := index.ProvisionedThroughput
+		if index.IndexName != nil && pt != nil && pt.ReadCapacityUnits != nil && pt.WriteCapacityUnits != nil {
+			stored[*index.IndexName] = indexCapacity{reads: *pt.ReadCapacityUnits, writes: *pt.WriteCapacityUnits}
+		}
+	}
+	return stored, nil
+}
+
+// withoutRepeats is updates without each one that gives an index the
+// capacity stored has for it. An index that updates name more than once
+// keeps them all: Local refuses that request, as it should.
+func withoutRepeats(updates []dynamodbapi.GlobalSecondaryIndexUpdate, stored map[string]indexCapacity) []dynamodbapi.GlobalSecondaryIndexUpdate {
+	named := map[string]int{}
+	for _, u := range updates {
+		switch {
+		case u.Update != nil:
+			named[u.Update.IndexName]++
+		case u.Create != nil:
+			named[u.Create.IndexName]++
+		case u.Delete != nil:
+			named[u.Delete.IndexName]++
+		}
+	}
+	var kept []dynamodbapi.GlobalSecondaryIndexUpdate
+	for _, u := range updates {
+		if u.Update != nil && u.Update.ProvisionedThroughput != nil && named[u.Update.IndexName] == 1 {
+			asked := indexCapacity{reads: u.Update.ProvisionedThroughput.ReadCapacityUnits, writes: u.Update.ProvisionedThroughput.WriteCapacityUnits}
+			if have, ok := stored[u.Update.IndexName]; ok && have == asked {
+				continue
+			}
+		}
+		kept = append(kept, u)
+	}
+	return kept
 }
 
 // maximumsKept is current, the record of the table in updates, with the

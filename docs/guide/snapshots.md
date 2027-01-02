@@ -67,7 +67,7 @@ Build an expensive state once (a Terraform apply, a seeded dataset), save it, an
 understudy serve --load-snapshot fixtures/base.tar
 ```
 
-or load it between tests with `understudy snapshot load`. A client that is still writing when the load runs, overwriting or deleting the fixture's objects, does not fail the load. The load does not hold that client's requests back, though: one that arrives while the state is being replaced can be answered that its resource does not exist (`NoSuchBucket` for a `PutObject` to a bucket both states hold), and one that arrives after the load changes the loaded state. Stop what writes before the load when a test needs the fixture exactly.
+or load it between tests with `understudy snapshot load`. A client that is still writing when the load runs, overwriting or deleting the fixture's objects, does not fail the load. The load does not hold that client's requests back, though: one that arrives while the state is being replaced can be answered that its resource does not exist (`NoSuchBucket` for a `PutObject` to a bucket both states hold), and one that arrives after the load changes the loaded state. An item written to a DynamoDB table while the load replaces it can be in the table and not in its stream; writes after the load stream as usual. Stop what writes before the load when a test needs the fixture exactly.
 
 The archive format is version 0 until the first release. An archive whose service sections were written by a schema version this understudy does not read is refused with a message naming the versions, never loaded wrongly. DynamoDB, Lambda and SES also read the sections some earlier versions wrote, so their saved state survives an upgrade.
 
@@ -81,7 +81,15 @@ understudy serve --persist ./.understudy
 
 It writes a checkpoint every 30 seconds of wall time while state changes (`--persist-every`) and on a clean shutdown, so a crash loses at most that interval. Object bodies, stream records and the like are on disk before a checkpoint names them; when the disk refuses one, the log gets a warning and the checkpoint writes it again. If the disk refuses it once more the checkpoint fails, also with a warning, the last saved state stays, and the next checkpoint tries again. A change is anything a restart restores: resources, fault rules, the clock's mode or a frozen clock's time, a seeded id draw, or a journaled event, so any API call counts, read-only ones included. Emulator time passing on a running or scaled clock, and an advance of one, are not changes on their own: an idle server writes nothing, and such an advance is saved with the next change or at shutdown. On a restart, a running clock keeps its offset from wall time at the last checkpoint, so an `understudy clock advance` survives however long the server was stopped; a frozen clock holds its time, and a scaled one resumes from its saved time. `snapshot load` keeps the archive's time in every mode. The directory is locked while a server uses it. Under `--persist`, DynamoDB Local keeps its tables in the same directory. It writes them as they change rather than at checkpoints, so after a crash understudy and DynamoDB Local can disagree about a table created or deleted since the last one: a created table keeps its items but loses its tags, TTL setting and stream until you delete it and create it again, and a deleted one is gone though `understudy resources` still lists it.
 
-A stop ends the Lambda functions that are running. A Step Functions execution waiting on one is still `RUNNING` after the restart, with no failure in its history, and its function is invoked again from the start, so the function can do its work twice. A function that returned its result before the stop reached it is not invoked again. An SQS event source mapping has no such guard: a message whose function the stop ended has spent a receive, returns to the queue when its visibility timeout ends, and goes to the dead-letter queue if that was the last receive `maxReceiveCount` allows.
+A stop ends the Lambda functions that are running, and most work that waits on one has its function invoked again from the start after the restart, so the function can do its work twice:
+
+- A Step Functions execution is still `RUNNING`, with no failure in its history.
+- An asynchronous invocation is still queued, with no retry spent and nothing sent to its on-failure destination or dead-letter queue.
+- A batch of a Kinesis or DynamoDB stream mapping is read again from the mapping's checkpoint, and is not discarded.
+
+A function that fails while understudy stops counts as ended by the stop, because it may have failed on a call understudy no longer answered. A function that returned its result before the stop reached it is not invoked again.
+
+An SQS event source mapping receives nothing more once the stop begins, so a backlog stays in its queue. The batch it had already received is the exception: it has spent a receive, and SQS has no way to take one back. A message whose function the stop ended, or that was waiting for its batching window to close, returns to the queue when its visibility timeout ends, and goes to the dead-letter queue if that was the last receive `maxReceiveCount` allows. With a `maxReceiveCount` of 1, each stop can dead-letter such a batch though its function never failed.
 
 With persistence on, `--on-server` saves to and loads from the server's own `<dir>/snapshots/`, which avoids sending the archive over the connection:
 
@@ -130,7 +138,7 @@ aws sqs get-queue-attributes --queue-url http://127.0.0.1:4566/000000000000/work
 }
 ```
 
-A Lambda invocation still running when the reset arrives finishes first, and its log lines go with the state it ran in: `/aws/lambda/<function>` does not come back. `understudy reset --service lambda` keeps the log groups, those lines included.
+A Lambda invocation still running when the reset arrives finishes first, and its log lines go with the state it ran in: `/aws/lambda/<function>` does not come back. `understudy reset --service lambda` keeps the log groups, those lines included. A reset that covers Lambda removes the function containers of the accounts and regions it names before it answers, the one of an invocation it waited for included: `docker ps --filter label=understudy.dev/function` lists none of them afterwards.
 
 A reset or a snapshot load that arrives while understudy is still taking in the deliveries of an earlier call, such as a publish to a topic with hundreds of subscriptions, waits for the rest, so they are dropped with the others. The wait ends after 5 seconds, which takes clients that publish without a pause: the reset or load then goes on, the server logs `the state was replaced before the effects of earlier writes, such as deliveries, had run` with the count, and those deliveries can reach the new state.
 

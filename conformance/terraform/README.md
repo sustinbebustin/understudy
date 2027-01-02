@@ -2,9 +2,9 @@
 
 Checks that the Terraform AWS provider can manage the resources of every service under [Layout](#layout) against understudy as it would against AWS. For each service the suite runs:
 
-1. `apply` of the initial configuration, then `check-create` for the services that have one: for `apigatewayv2` and `apigateway`, requests to its routes or methods through the path fallback; for `ecr`, an invocation of the function whose `image_uri` is built from `repository_url`; for `ec2`, the function's `VpcId` from Lambda and an apply of `unsupported/ec2.tf`, which must fail with the 501's message;
+1. `apply` of the initial configuration, then `check-create` for the services that have one: for `apigatewayv2` and `apigateway`, requests to its routes or methods through the path fallback; for `dynamodb`, a table with indexes taken to the other billing mode and back, with a plan after each apply that must report no changes; for `ecr`, an invocation of the function whose `image_uri` is built from `repository_url`; for `ec2`, the function's `VpcId` from Lambda and an apply of `unsupported/ec2.tf`, which must fail with the 501's message;
 2. `plan -detailed-exitcode`, which must report no changes (read fidelity);
-3. `apply` of an update that changes several attributes of every resource, then, for the same services, `check-update`;
+3. `apply` of an update that changes several attributes of every resource, then `check-update` for the same services;
 4. `plan -detailed-exitcode` again, which must report no changes;
 5. `destroy`;
 6. a check that the Terraform state is empty and that understudy holds nothing in the service's account. The only exceptions are the ones AWS also keeps after a delete: customer managed KMS keys in `PendingDeletion`, AWS managed keys, and a deleted table's stream, which AWS deletes 24 hours after its table (`dynamodb-streams.md` 5.4). The VPC and subnets `run.sh` declares under `ec2.vpcs` are not Terraform's and stay too.

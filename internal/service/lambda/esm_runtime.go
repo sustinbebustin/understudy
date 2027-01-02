@@ -90,6 +90,13 @@ import (
 //     drain refuses. The drain does not wait for a step already under way:
 //     what that one receives after the hold began is refused, and returns
 //     to the queue with its visibility timeout.
+//   - Once understudy is stopping no step starts either, and a step under
+//     way makes no further receive, since Lambda is about to refuse
+//     invocations. A batch received before that has spent its receive: when
+//     the stop cuts its invocation short, or it still waits for its
+//     batching window, its messages return to the queue with their
+//     visibility timeout or go to the dead-letter queue, as SQS has no
+//     operation that takes a receive back (ADR 0023).
 //   - After a reset or load, RearmPollers reconciles the pollers. A poller
 //     whose mapping's cell was replaced gives back what it held without
 //     invoking it, since those messages belong to the state before; a
@@ -443,12 +450,14 @@ func (p *pollers) arm(pl *poller, at clock.Instant) {
 // the supervisor start when the mapping wants one. Nor does a poller whose
 // function a drain holds: what it received could not be invoked, and
 // RearmPollers asks every poller for a step after it has ended the hold,
-// so a request dropped here is made again.
+// so a request dropped here is made again. Nor does any poller once
+// understudy is stopping, for the same reason; the next start's pollers
+// step at once.
 func (p *pollers) onPoll(c *kernel.Call, key clock.TimerKey, _ clock.Instant) {
 	p.mu.Lock()
 	pl := p.byID[key.ID]
 	p.mu.Unlock()
-	if pl == nil || p.x.running.holds(pl.scope) {
+	if pl == nil || p.x.k.Stopping() || p.x.running.holds(pl.scope) {
 		return
 	}
 	pl.mu.Lock()

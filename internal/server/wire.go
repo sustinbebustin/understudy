@@ -1175,8 +1175,13 @@ func (e *UnbuiltServiceError) Error() string {
 }
 
 // drainTimeout bounds how long closing waits for the Lambda environments
-// and DynamoDB Local to go.
-const drainTimeout = 30 * time.Second
+// and DynamoDB Local to go. It is 10 s longer than an unanswered create
+// outlives its start (launcher.CreateTimeout, ddblocal.CreateTimeout): those
+// 10 s, as long as the last sweep gets, are for the idle environments that
+// go first and for the removal by name of what the create may have made.
+// That removal's own timeout of 30 s does not fit: a daemon that has
+// answered neither call by then is left to the sweep.
+const drainTimeout = 40 * time.Second
 
 // removeOwnTimeout bounds the last sweep of this instance's containers
 // after the drain.

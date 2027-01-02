@@ -116,6 +116,8 @@ type Manager struct {
 	cfg       Config
 	log       *slog.Logger
 	transport *http.Transport
+	// createTimeout is CreateTimeout; a test shortens it.
+	createTimeout time.Duration
 
 	mu    sync.Mutex
 	state state
@@ -198,8 +200,9 @@ func New(cfg Config) (*Manager, error) {
 			IdleConnTimeout:     90 * time.Second,
 			DisableCompression:  true,
 		},
-		state:    stopped{},
-		launched: none,
+		createTimeout: CreateTimeout,
+		state:         stopped{},
+		launched:      none,
 	}, nil
 }
 
@@ -249,7 +252,8 @@ func (m *Manager) Start(ctx context.Context) error {
 
 // Stop removes the container and closes idle connections to it. A start in
 // progress is cancelled and its container removed, once a create in flight
-// has answered. Stopping a stopped Manager does nothing.
+// has answered or CreateTimeout has passed. Stopping a stopped Manager does
+// nothing.
 func (m *Manager) Stop(ctx context.Context) error {
 	removed := make(chan struct{})
 	defer close(removed)
@@ -372,11 +376,7 @@ func (m *Manager) run(ctx context.Context) (running, error) {
 	if err := ctx.Err(); err != nil {
 		return running{}, err
 	}
-	// The create is not cancelled with ctx: a create the daemon has received
-	// may land after its client gives up, even after a removal by name found
-	// nothing, and would then outlive understudy. Its answer names what to
-	// remove.
-	createCtx, cancelCreate := context.WithTimeout(context.WithoutCancel(ctx), createTimeout)
+	createCtx, cancelCreate := createContext(ctx, m.createTimeout)
 	created, err := m.cfg.Docker.ContainerCreate(createCtx, m.name(), cfg, host, netCfg)
 	unanswered := createCtx.Err() != nil
 	cancelCreate()
@@ -528,9 +528,30 @@ func (m *Manager) answers(ctx context.Context, client *http.Client, endpoint *ur
 // removeTimeout bounds a removal that outlives a cancelled start.
 const removeTimeout = 30 * time.Second
 
-// createTimeout bounds a create, which runs until the daemon answers even
-// when the start is cancelled.
-const createTimeout = 30 * time.Second
+// CreateTimeout is how long a create waits for the daemon's answer once the
+// start is cancelled. Until then the create has no bound of its own. A
+// shutdown cancels a start in progress, so the server gives Stop longer
+// than this.
+const CreateTimeout = 30 * time.Second
+
+// createContext is the context of the create of a start under ctx: it ends
+// timeout after ctx does, or when cancelled. It does not end with ctx,
+// because a create the daemon has received may land after its client gives
+// up, even after a removal by name found nothing, and would then outlive
+// understudy. Its answer names what to remove.
+func createContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	out, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		grace, done := context.WithTimeout(out, timeout)
+		defer done()
+		<-grace.Done()
+		cancel()
+	})
+	return out, func() {
+		stop()
+		cancel()
+	}
+}
 
 // remove force-removes a container with its anonymous volumes; one already
 // gone is not an error.

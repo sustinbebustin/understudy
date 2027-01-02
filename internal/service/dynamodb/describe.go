@@ -32,8 +32,9 @@ const (
 // timestamps (creation, the switch to PAY_PER_REQUEST, the table class
 // update and each throughput increase and decrease) when the shim records
 // the table. It leaves out the on-demand maximums that are not set
-// (maximumsPatched), and then what AWS's answer to the operation leaves out
-// (answerOf.shape).
+// (maximumsPatched), describes an on-demand table's indexes without capacity
+// (noIndexCapacity), and then leaves out what AWS's answer to the operation
+// leaves out (answerOf.shape).
 type shimmed struct {
 	// table is the shim's record; nil for a table Local holds that the shim
 	// never saw created, which is given WarmThroughput only.
@@ -272,11 +273,17 @@ func lastOnDemandPatched(billing document.Map, b Billing) document.Map {
 // IndexStatus, and keeps only the on-demand maximums that are set
 // (maximumsPatched). An index of a table the shim records (t not nil) also
 // gets the emulator clock's throughput instants.
+//
+// On an on-demand table every index's ProvisionedThroughput is
+// noIndexCapacity instead. Local's own BillingModeSummary says which tables
+// those are, so one the shim does not record is described alike.
 func patchIndexes(desc document.Map, t *Table, status dynamodbapi.IndexStatus) {
 	indexes, ok := member(desc, "GlobalSecondaryIndexes").(document.List)
 	if !ok {
 		return
 	}
+	billing, reported := member(desc, "BillingModeSummary").(document.Map)
+	onDemand := reported && member(billing, "BillingMode") == document.String(dynamodbapi.BillingModePayPerRequest)
 	for i, x := range indexes {
 		index, ok := x.(document.Map)
 		if !ok {
@@ -302,15 +309,54 @@ func patchIndexes(desc document.Map, t *Table, status dynamodbapi.IndexStatus) {
 		}
 		index = setMember(index, "WarmThroughput", warmDescription(warm, indexStatus))
 		index = maximumsPatched(index)
-		if t != nil {
-			var p *Throughput
-			if have, ok := t.IndexThroughput[name]; ok {
-				p = &have
-			}
-			index = throughputPatched(index, p)
+		if onDemand {
+			index = setMember(index, "ProvisionedThroughput", noIndexCapacity())
+		} else if t != nil {
+			index = throughputPatched(index, t.indexThroughput(name))
 		}
 		indexes[i] = index
 	}
+}
+
+// indexThroughput is what the shim records of the index name's throughput,
+// nil when it saw no change.
+func (t Table) indexThroughput(name string) *Throughput {
+	if have, ok := t.IndexThroughput[name]; ok {
+		return &have
+	}
+	return nil
+}
+
+// noIndexCapacity is the ProvisionedThroughput AWS describes for an index of
+// an on-demand table. Local answers the capacity the index had before the
+// table went on-demand, and no member for an index that never had one;
+// Terraform plans a change to an index that reads back with its old capacity
+// (dynamodb-local.md 6.2; switch
+// dynamodb.on-demand-index.provisioned-throughput).
+func noIndexCapacity() document.Map {
+	return document.Map{
+		{Key: "NumberOfDecreasesToday", Value: document.Number("0")},
+		{Key: "ReadCapacityUnits", Value: document.Number("0")},
+		{Key: "WriteCapacityUnits", Value: document.Number("0")},
+	}
+}
+
+// onDemandIndexCapacity is switch
+// dynamodb.on-demand-index.provisioned-throughput: how a description shows
+// the capacity of an on-demand table's index (noIndexCapacity). Outputs saved
+// from AWS show it for a settled table that was on-demand from the start
+// only (dynamodb-local.md 6.2).
+func onDemandIndexCapacity() fidelity.Entry {
+	return fidelity.Switch[string]{
+		Name:   "dynamodb.on-demand-index.provisioned-throughput",
+		Value:  "zero",
+		Label:  evidence.Inferred,
+		Ref:    "docs/research/dynamodb-local.md#62-index-capacity-across-a-billing-mode-switch",
+		Record: "DDB-GSI-01",
+		Ops:    []string{"dynamodb.CreateTable", "dynamodb.DeleteTable", "dynamodb.DescribeTable", "dynamodb.UpdateTable"},
+		Settles: fidelity.NoScenario{Reason: "unrecorded: DDB-GSI-01 waits in the recording queue (dynamodb-local.md 6.2); " +
+			"the API reference gives an on-demand index a capacity of 0, and DescribeTable outputs saved from AWS show it, but none is of a table that was provisioned before, or of another operation"},
+	}.Entry()
 }
 
 // noMaximum is how a request asks for no on-demand maximum, and how Local

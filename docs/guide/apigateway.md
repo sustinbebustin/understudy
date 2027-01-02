@@ -36,6 +36,18 @@ aws apigatewayv2 create-api --name hello --protocol-type HTTP --description 'dem
 
 `get-api`, `get-apis` (by id ascending, inferred from one recorded page; the CLI pages through it, so `--page-size` and `--max-items` work), `update-api`, `delete-api` and `delete-cors-configuration` work, and so do `tag-resource`, `untag-resource` and `get-tags` on an API's or a stage's ARN, `arn:aws:apigateway:us-east-1::/apis/<api-id>[/stages/<stage-name>]`. `--ip-address-type` is stored and changes nothing.
 
+`update-api` with an empty `--description` or `--api-version` (the CLI's name for `version`) removes the member, and `update-api`, `get-api` and `get-apis` then leave it out. Terraform sends both empty when the arguments are removed from an `aws_apigatewayv2_api`. That AWS takes the call and clears them is inferred from the provider's acceptance tests, not recorded ([Differences from AWS](differences.md#api-gateway-http-apis)). `create-api` refuses an empty `--api-version`:
+
+```sh
+aws apigatewayv2 create-api --name hello --protocol-type HTTP --description 'demo API' --api-version v1
+# "ApiId": "odv99kgbfc", "Description": "demo API", "Version": "v1", ...
+aws apigatewayv2 update-api --api-id odv99kgbfc --description '' --api-version ''
+aws apigatewayv2 get-api --api-id odv99kgbfc --query '[Description,Version]'
+# [null, null]
+aws apigatewayv2 create-api --name bad --protocol-type HTTP --api-version ''
+# An error occurred (BadRequestException) when calling the CreateApi operation: version must be 1 to 64 characters long, not 0
+```
+
 With `--auto-deploy` the stage serves every change to the API's routes and integrations by the time the call that made it returns; `create-stage` answers the deployment it made (`"LastDeploymentStatusMessage": "Successfully deployed stage with deployment ID '8axhjs'"`).
 
 API Gateway may invoke the function only if its resource policy says so, as on AWS. Until then a request answers `500 {"message":"Internal Server Error"}` and the function does not run, whatever `iam.enforce` says:
@@ -364,6 +376,18 @@ aws lambda add-permission --function-name pets --statement-id apigateway --actio
 ```
 
 The function gets the REST proxy event (payload format 1.0) and answers in the REST proxy format: `statusCode` and `body`, with `Content-Type: application/json` unless it sets one. As on AWS, API Gateway may invoke the function only if its resource policy says so: before `add-permission` a request answers `500 {"message": "Internal server error"}` and the function does not run, whatever `iam.enforce` says.
+
+When Lambda refuses the invocation, for example because the function's reserved concurrency is used up, the answer is the same 500. When the function ran and failed, or returned something that is not a proxy response, it is `502 {"message": "Internal server error"}`. A request whose event would be over Lambda's 6 MB also answers that 502, although the function does not run; what AWS answers is unrecorded. Reserved concurrency 0 switches the function off:
+
+```sh
+aws lambda put-function-concurrency --function-name pets --reserved-concurrent-executions 0
+curl -i http://leb10wzbif.execute-api.us-east-1.localhost:4566/dev/pets/rex
+# HTTP/1.1 500 Internal Server Error
+# X-Amzn-Errortype: InternalServerErrorException
+#
+# {"message": "Internal server error"}
+aws lambda delete-function-concurrency --function-name pets
+```
 
 ### Calling a REST API
 

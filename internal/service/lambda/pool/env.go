@@ -3,6 +3,7 @@ package pool
 import (
 	"context"
 
+	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/launcher"
 	"github.com/sustinbebustin/understudy/internal/service/lambda/runtimeapi"
 )
@@ -15,6 +16,9 @@ type Env struct {
 	key       Key
 	endpoint  Endpoint
 	container launcher.Container
+	// scope is where the environment's function lives, which key names only
+	// as the text of an ARN.
+	scope aws.Scope
 	// logStream is the AWS_LAMBDA_LOG_STREAM_NAME the container was
 	// started with.
 	logStream string

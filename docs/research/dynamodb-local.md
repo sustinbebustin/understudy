@@ -160,7 +160,7 @@ Control plane:
 | `DeleteTable` | 200, returned `TableDescription.TableStatus` is `ACTIVE` (AWS returns DELETING); a later `DescribeTable` returns ResourceNotFound |
 | `DeleteTable`/`DescribeTable`/`DescribeTimeToLive` on missing table | 400 `com.amazonaws.dynamodb.v20120810#ResourceNotFoundException`, message "Cannot do operations on a non-existent table" (AWS message is "Requested resource not found") |
 | `UpdateTable` with only `SSESpecification`, `TableClass` or `WarmThroughput` | 400 `ValidationException` "Nothing to update" |
-| `UpdateTable` with `DeletionProtectionEnabled`, `StreamSpecification`, `BillingMode`+`ProvisionedThroughput` | works |
+| `UpdateTable` with `DeletionProtectionEnabled`, `StreamSpecification`, `BillingMode`+`ProvisionedThroughput` | works; for a table with indexes see 6.2 |
 | `DeleteTable` while deletion protection is on | 400 `ValidationException` "Resource cannot be deleted as it is currently protected against deletion. Disable deletion protection first." |
 | `DescribeLimits` | 200: `AccountMaxReadCapacityUnits 80000`, `AccountMaxWriteCapacityUnits 80000`, `TableMaxReadCapacityUnits 40000`, `TableMaxWriteCapacityUnits 40000` |
 | `DescribeContinuousBackups`, `UpdateContinuousBackups` | 400 `UnknownOperationException` "An unknown operation was requested." |
@@ -294,6 +294,69 @@ rec DDB-ODT-01/99-delete aws dynamodb delete-table --table-name "$T"
 
 In `notes.md`, write for each step's table and indexes whether `OnDemandThroughput` is present and which members it has. Step 03 settles the switch for an index that never had a maximum, 06 and 08 for one removed by itself and with the other, 11 and 13 for the table, 17 and 18 for a -1 sent in `CreateTable`, a refusal of 17 included. 16 says whether the table keeps 5/6 when an index is added. A -1 in any answer is a finding against `maximumsPatched` in `internal/service/dynamodb/describe.go`; a changed maximum in 06 confirms that Local's ignored index update is a deviation. Teardown: steps 98 and 99.
 
+### 6.2 Index capacity across a billing mode switch
+
+**On AWS an index of an on-demand table is described with a capacity of 0.** "For a table or global secondary index that uses on-demand capacity mode (`PAY_PER_REQUEST`), this value is 0, because on-demand mode does not use provisioned throughput" ([ProvisionedThroughputDescription](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_ProvisionedThroughputDescription.html), on both units; read 2026-12-30). Three `describe-table` outputs saved from AWS in public repositories show the member whole on every index, `{"NumberOfDecreasesToday":0,"ReadCapacityUnits":0,"WriteCapacityUnits":0}`: [robm26/ddbviz](https://github.com/robm26/ddbviz) `app/demos/DemoTable07.json` (three indexes), [AakarGupta-coder/FinSight-finance-analytics](https://github.com/AakarGupta-coder/FinSight-finance-analytics) `docs/evidence/06_aws_console/aws_dynamodb_table.json` and [vt-digital-libraries-platform/mint](https://github.com/vt-digital-libraries-platform/mint) `docs/table_schema.json`. All three tables are `ACTIVE` and were on-demand from the start.
+
+No output of a table that was `PROVISIONED` before was found, nor of `CreateTable`, `UpdateTable` or `DeleteTable`. For those the zero rests on the sentence above and on the Terraform provider's `TestAccDynamoDBTable_BillingModeGSI_provisionedToPayPerRequest` (v6.68.0, [table_test.go L3753](https://github.com/hashicorp/terraform-provider-aws/blob/v6.68.0/internal/service/dynamodb/table_test.go#L3753)), which switches a table with an index and then needs an empty plan; passes against AWS are posted in [#47867](https://github.com/hashicorp/terraform-provider-aws/pull/47867) and [#49032](https://github.com/hashicorp/terraform-provider-aws/pull/49032). What an index reads while the table is still `UPDATING`, which AWS says "can take several minutes" and serves at the old throughput, is unknown.
+
+**That AWS takes the old capacity back is inferred.** The described capacity is 0 meanwhile, so an update to the old one repeats nothing. The provider sends every index whose described capacity differs from the configuration, "Must update all indexes when switching BillingMode from PAY_PER_REQUEST to PROVISIONED" ([table.go L1299](https://github.com/hashicorp/terraform-provider-aws/blob/v6.68.0/internal/service/dynamodb/table.go#L1299)); its test of that way, `..._BillingModeGSI_payPerRequestToProvisioned` (L3711), starts on-demand, so its index had no capacity before.
+
+**What AWS answers when that switch does not name an index is unknown.** The API reference says two things of the switch: "initial provisioned capacity values must be set", which reads as a refusal, and that they "are estimated based on the consumed read and write capacity of your table and global secondary indexes over the past 30 minutes", which reads as a default ([UpdateTable](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_UpdateTable.html), `BillingMode`; read 2026-12-30). No public output or error text of such a request was found; step 10 of the recipe sends one.
+
+What Local 3.3.1 does (observed 2026-12-30):
+
+| Request | Local |
+|---|---|
+| a switch to `PAY_PER_REQUEST` | the table reads 0/0; each index keeps the `ReadCapacityUnits` and `WriteCapacityUnits` it had, without `NumberOfDecreasesToday` |
+| an index created on an on-demand table | described without `ProvisionedThroughput` |
+| back to `PROVISIONED`, an index update equal to the stored capacity in both units | 400 `com.amazon.coral.validate#ValidationException` "The requested throughput value equals the current value", with nothing changed, also beside an update that differs or one with `WarmThroughput` |
+| the same with one unit different | 200 |
+| back to `PROVISIONED` without naming an index | 200, and the index has its stored capacity again; 500 `InternalFailure` when it was created on-demand and has none |
+| the same index named twice | 400 "Only one global secondary index update per index is allowed simultaneously." |
+| an index that does not exist | 400 "Invalid global secondary index name" |
+| an index's capacity on a table that stays on-demand | 500 `InternalFailure` |
+| an index update equal to the index's current capacity on a `PROVISIONED` table | the same 400 as above |
+| a `ProvisionedThroughput` equal to a `PROVISIONED` table's own, alone or beside an index update that differs | the same 400 as above |
+
+With Local's descriptions Terraform planned the indexes again after every apply that switched a table to on-demand, and its way back failed with the 400 unless every index changed capacity (observed). understudy therefore:
+
+- describes every index of an on-demand table with the whole zero member, in all four answers (switch `dynamodb.on-demand-index.provisioned-throughput`, inferred);
+- on an `UpdateTable` from on-demand to `PROVISIONED`, leaves out of the request it forwards each index update that repeats the capacity Local stores, which it reads from Local first. This is the one exception to byte-exact passthrough: such a request is encoded anew. Every other request, one with nothing to leave out included, goes as the client's bytes, and a repeat on a table that is already `PROVISIONED` is still refused by Local.
+
+The rows with a 500, and the index that silently comes back at its old capacity when a request leaves it out, are Local's and a coverage note.
+
+**DDB-GSI-01** records it. Cost under USD 0.01 (a few provisioned units for under an hour), about 40 minutes, most of it billing mode switches. AWS allows a table four switches to on-demand in 24 hours ([capacity modes](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-switching-capacity-modes.html)); the recipe makes two.
+
+```sh
+T=$P-gsi
+gsi() { printf '{"Update":{"IndexName":"%s","ProvisionedThroughput":{"ReadCapacityUnits":%d,"WriteCapacityUnits":%d}}}' "$1" "$2" "$3"; }
+ix() { printf '{"IndexName":"%s","KeySchema":[{"AttributeName":"%s","KeyType":"HASH"}],"Projection":{"ProjectionType":"KEYS_ONLY"},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}' "$1" "$2"; }
+settled() { while aws dynamodb describe-table --table-name "$T" --query 'Table.[TableStatus,GlobalSecondaryIndexes[].IndexStatus]' --output json | grep -Eq 'CREATING|UPDATING'; do sleep 10; done; }
+provisioned() { aws dynamodb update-table --table-name "$T" --billing-mode PROVISIONED --provisioned-throughput ReadCapacityUnits=1,WriteCapacityUnits=1 "$@"; }
+rec DDB-GSI-01/01-create aws dynamodb create-table --table-name "$T" --billing-mode PROVISIONED --provisioned-throughput ReadCapacityUnits=1,WriteCapacityUnits=1 --attribute-definitions AttributeName=id,AttributeType=S AttributeName=a,AttributeType=S AttributeName=b,AttributeType=S --key-schema AttributeName=id,KeyType=HASH --global-secondary-indexes "[$(ix ByA a),$(ix ByB b)]"
+settled
+rec DDB-GSI-01/02-describe aws dynamodb describe-table --table-name "$T"
+rec DDB-GSI-01/03-to-on-demand aws dynamodb update-table --table-name "$T" --billing-mode PAY_PER_REQUEST
+rec DDB-GSI-01/04-describe-updating aws dynamodb describe-table --table-name "$T"
+settled
+rec DDB-GSI-01/05-describe aws dynamodb describe-table --table-name "$T"
+rec DDB-GSI-01/06-back-same provisioned --global-secondary-index-updates "[$(gsi ByA 1 1),$(gsi ByB 1 1)]"
+settled
+rec DDB-GSI-01/07-describe aws dynamodb describe-table --table-name "$T"
+rec DDB-GSI-01/08-repeat-provisioned aws dynamodb update-table --table-name "$T" --global-secondary-index-updates "[$(gsi ByA 1 1)]"
+rec DDB-GSI-01/09-to-on-demand aws dynamodb update-table --table-name "$T" --billing-mode PAY_PER_REQUEST
+settled
+rec DDB-GSI-01/10-back-one-index-unnamed provisioned --global-secondary-index-updates "[$(gsi ByA 2 1)]"
+settled
+rec DDB-GSI-01/11-back-another provisioned --global-secondary-index-updates "[$(gsi ByA 2 1),$(gsi ByB 1 1)]"
+settled
+rec DDB-GSI-01/12-describe aws dynamodb describe-table --table-name "$T"
+rec DDB-GSI-01/99-delete aws dynamodb delete-table --table-name "$T"
+```
+
+In `notes.md`, write each index's `ProvisionedThroughput` in every answer. Step 05 settles the switch for a table that was provisioned, 03 the `UpdateTable` answer, 04 the time in between; a capacity other than 0 in 05 is a finding against `noIndexCapacity` in `internal/service/dynamodb/describe.go`. A 400 in 06 is a finding against `forwardUpdate` in `shims.go`. 08 says what AWS answers to a repeat on a provisioned table, 10 whether it refuses an unnamed index; when 10 succeeds, 11 repeats it and its answer says little. Teardown: step 99.
+
 ---
 
 ## 7. Terraform `aws_dynamodb_table` against raw Local
@@ -384,6 +447,7 @@ Decisions and constraints, ordered by impact. Each is a recommendation for the a
    - Table metadata store: tags (seeded from `CreateTable.Tags`), TTL spec, PITR spec, `TableClass` (+ `LastUpdateDateTime`), `SSESpecification`, table id (generate a UUID; Local omits `TableId`).
    - On every `CreateTable`, `DescribeTable`, `UpdateTable`, `DeleteTable` response inject `WarmThroughput {12000, 4000, ACTIVE}` (AWS itself sends it on DescribeTable and UpdateTable but not on CreateTable or DeleteTable; recorded 2026-10-14, `testdata/parity/dynamodb/R04/01-create-table.json`, `02-describe-table.json`, `x-billing-to-provisioned.json`, `99-delete-table.json`), `TableClassSummary`, `SSEDescription`, `TableId`; without `WarmThroughput` `terraform apply` hangs ~2.5 min and fails (section 7.2).
    - Handle `UpdateTable` containing only shim-owned fields locally and strip those fields before forwarding the remainder; if nothing remains, return the shimmed `DescribeTable`-shaped `TableDescription` instead of letting Local answer "Nothing to update".
+   - Describe an on-demand table's indexes with zero capacity, and leave a repeated index capacity out of the `UpdateTable` that takes the table back to `PROVISIONED` (section 6.2).
    - Return `TableStatus: DELETING` on `DeleteTable` to match AWS (Local returns ACTIVE; Terraform tolerates both).
    - Translate Local's `ResourceNotFoundException` text? Terraform only string-matches the message on delete, tolerating either; AWS text is "Requested resource not found" if fidelity tests compare messages.
 5. **Implement the full tag trio exactly.** `TagResource`, `UntagResource`, `ListTagsOfResource` with limits from the Smithy model (key 1-128, value 0-256, `NextToken` pagination), errors `ResourceNotFoundException`/`ResourceInUseException`/`LimitExceededException` per the model (AWS answers a 51st tag and an `aws:` key with `com.amazon.coral.validate#ValidationException` "Number of Tags exceed the current limit for the provided ResourceArn" and "Tag Key cannot be prefixed with aws:, Key: aws:x", and a missing table with `ResourceNotFoundException`; recorded 2026-10-14, `testdata/parity/dynamodb/R04/x-tag-51.json`, `x-tag-aws-prefix.json`, `x-tag-missing-table.json`), plus `Tags` on `CreateTable`. Terraform polls `ListTagsOfResource` twice in a row to confirm equality, so reads must be strongly consistent. Tag state belongs in the snapshot.

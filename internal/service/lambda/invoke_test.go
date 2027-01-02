@@ -979,6 +979,26 @@ func TestDrainHoldsOnlyItsScope(t *testing.T) {
 	})
 }
 
+// A drain of one account leaves the environments of the others warm.
+func TestDrainEndsOnlyTheEnvironmentsOfItsScope(t *testing.T) {
+	runExec(t, pooltest.Echo, func(h *execHarness) {
+		h.createFunction("fn")
+		h.invoke(invokeInput("fn", `{}`))
+		other, err := aws.ParseAccountID("111111111111")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.x.Drain(h.Context(), kernel.ResetScope{Accounts: []aws.AccountID{other}}); err != nil {
+			t.Fatal(err)
+		}
+		h.x.RearmPollers()
+		h.invoke(invokeInput("fn", `{}`))
+		if n, live := len(h.started()), h.launcher.Live(); n != 1 || len(live) != 1 {
+			t.Errorf("%d containers started and %d run after another account's drain, want the one environment kept warm", n, len(live))
+		}
+	})
+}
+
 // invokeInBackground runs Invoke as a client request on another goroutine;
 // wait reports its error on the test's.
 func (h *execHarness) invokeInBackground(in *lambdaapi.InvokeInput) <-chan *awserr.Error {

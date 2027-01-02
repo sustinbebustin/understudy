@@ -55,9 +55,16 @@ func TestCoverageMarks(t *testing.T) {
 		// as \', which JSON does not allow (APIGW2-01 steps 24, 25;
 		// apigateway-http.md 3.6).
 		tagsNote = `a tag key or value over its length limit is refused with AWS's recorded text as valid JSON, where AWS's body escapes its quotes as \' and is not JSON, so an AWS SDK reports AWS's whole body as the message`
+		// No recording sends an empty version or description
+		// (apigateway-http.md 2.4, 9.1); APIGW2-19 would (14.19). The
+		// model documents a version as 1 to 64 characters on CreateApi and
+		// UpdateApi alike, so the note names it as the ground of the
+		// create's refusal and says the refusal itself is unrecorded.
+		createVersionNote = "an empty version is refused: AWS's model documents the member as 1 to 64 characters, which no length trait enforces, and the refusal itself is unrecorded (inferred)"
+		emptyUpdateNote   = "an empty version or description clears the member, and the answer, GetApi and GetApis then leave it out (inferred from the Terraform provider's acceptance tests, which pass against AWS; unrecorded, APIGW2-19: whether AWS leaves the member out or answers \"\" is not known)"
 	)
 	want := map[string]registry.BindCoverage{
-		"CreateApi": partial(apiNote + "; " + tagsNote), "UpdateApi": partial(apiNote),
+		"CreateApi": partial(apiNote + "; " + createVersionNote + "; " + tagsNote), "UpdateApi": partial(apiNote + "; " + emptyUpdateNote),
 		"GetApi": partial(""), "GetApis": partial(getAPIsNote), "DeleteApi": partial(""), "DeleteCorsConfiguration": partial(""),
 		"CreateRoute": partial(routeNote), "UpdateRoute": partial(routeNote),
 		"GetRoute": partial(""), "GetRoutes": partial(""), "DeleteRoute": partial(""),
@@ -99,11 +106,13 @@ func TestCoverageMarks(t *testing.T) {
 
 func errOf[Out any](_ *Out, err *awserr.Error) *awserr.Error { return err }
 
-// The five switches name the behaviors a test pins, in a fixed order,
+// The six switches name the behaviors a test pins, in a fixed order,
 // each with its evidence label, a Ref into apigateway-http.md, the
 // recording cases that settle it and no parity scenario (the replayer
 // routes no API Gateway request), and Switches lists each constructor's
-// value.
+// value. The last is what UpdateApi does with an empty version or
+// description: a version of no characters is accepted and both are
+// cleared, inferred until APIGW2-19 is recorded (2.4, 14.19).
 func TestSwitches(t *testing.T) {
 	type sw struct {
 		value   string
@@ -123,6 +132,7 @@ func TestSwitches(t *testing.T) {
 			invoke, "apigatewayv2.CreateDeployment", "apigatewayv2.DeleteDeployment", "apigatewayv2.CreateStage", "apigatewayv2.UpdateStage",
 		}, evidence.Inferred}},
 		{"apigatewayv2.payload.unrecorded", sw{fmt.Sprintf("%v", apigatewayv2.PayloadSwitch().Value), []string{"APIGW2-07", "APIGW2-08", "APIGW2-09"}, []string{invoke}, evidence.AWSRecorded}},
+		{"apigatewayv2.api.empty-update", sw{"{0 true}", []string{"APIGW2-19"}, []string{"apigatewayv2.UpdateApi", "apigatewayv2.GetApi", "apigatewayv2.GetApis"}, evidence.Inferred}},
 	}
 	run(t, func(h *harness) {
 		got := h.svc.Switches()
