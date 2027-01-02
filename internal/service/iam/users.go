@@ -260,6 +260,9 @@ func (s *Service) listGroupsForUser(_ context.Context, c *kernel.Call, in *iamap
 	if err != nil {
 		return nil, err
 	}
+	if err := nonePage("groups-for-user", in.Marker, in.MaxItems); err != nil {
+		return nil, err
+	}
 	c.Touch(userARN(account, u.Path, u.Name))
 	return &iamapi.ListGroupsForUserOutput{}, nil
 }

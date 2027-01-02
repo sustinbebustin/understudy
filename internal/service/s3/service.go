@@ -424,6 +424,8 @@ func (s *Service) Switches() []fidelity.Entry {
 		publicACLAtCreate().Entry(),
 		tagLimits().Entry(),
 		lifecycleRuleLimits().Entry(),
+		lifecycleRuleWithoutID().Entry(),
+		lifecycleGeneratedRuleID().Entry(),
 	}, ssecSwitches(), objectLockSwitches(), []fidelity.Entry{
 		authz.RecordedSwitch("s3.denial.text", "the S3 variant of 4.2: a quoted resource on every denial of one, \", with policy ARN:\", Access Denied outside the owner's account",
 			"4.2", "IAM-ENF-12", authz.SessionUnreplayed, s.k.Bindings().AuthorizedOps(s3api.Service())),
@@ -635,3 +637,46 @@ func lifecycleRuleLimits() fidelity.Switch[string] {
 		},
 	}
 }
+
+// lifecycleRuleWithoutID is a lifecycle rule sent with no ID element:
+// accepted, since AWS documents the ID as optional and its SDKs say S3
+// generates the missing one (s3.md 4.2.8). No recording puts such a rule
+// with a Filter or Prefix. An empty <ID></ID> is refused with MalformedXML,
+// and what AWS answers to it is unrecorded too (checkLifecycleRule). S3-07
+// in the recording queue would settle both (s3.md 15.6).
+func lifecycleRuleWithoutID() fidelity.Switch[string] {
+	return fidelity.Switch[string]{
+		Name:    "s3.lifecycle.rule-without-id",
+		Value:   "accepted",
+		Label:   evidence.AWSDoc,
+		Ref:     "https://docs.aws.amazon.com/AmazonS3/latest/API/API_LifecycleRule.html",
+		Record:  lifecycleRuleIDRecord,
+		Ops:     []string{"s3.PutBucketLifecycleConfiguration"},
+		Settles: fidelity.NoScenario{Reason: lifecycleRuleIDUnrecorded},
+	}
+}
+
+// lifecycleGeneratedRuleID is the form of the ID a rule sent without one
+// is stored under (withRuleIDs): the base64 of a UUID's text, the form of
+// the Id S3 generated for a notification configuration
+// (testdata/parity/s3/IAM-ENF/21-config.json). For a lifecycle rule no
+// recording shows it; S3-07 would (s3.md 4.2.8, 15.6).
+func lifecycleGeneratedRuleID() fidelity.Switch[string] {
+	return fidelity.Switch[string]{
+		Name:    "s3.lifecycle.generated-rule-id",
+		Value:   "base64-uuid",
+		Label:   evidence.Inferred,
+		Ref:     "docs/research/s3.md#428-lifecycle-the-55-second-wait",
+		Record:  lifecycleRuleIDRecord,
+		Ops:     []string{"s3.PutBucketLifecycleConfiguration"},
+		Settles: fidelity.NoScenario{Reason: lifecycleRuleIDUnrecorded},
+	}
+}
+
+// The recording-queue item that puts lifecycle rules without an ID and with
+// an empty one and reads them back, and why no scenario settles the two
+// switches it would.
+const (
+	lifecycleRuleIDRecord     = "S3-07"
+	lifecycleRuleIDUnrecorded = "unrecorded: " + lifecycleRuleIDRecord + " waits in the recording queue (s3.md 15)"
+)

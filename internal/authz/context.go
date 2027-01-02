@@ -28,6 +28,10 @@ type ForwardAccess struct {
 	// (iam-enforcement-surfaces.md 9.2); "" when it is not known, which
 	// leaves kms:ViaService Unsupplied.
 	ViaService string
+	// For is the delivery whose source keys the call carries, when the
+	// caller is a service principal delivering (iam-enforcement-surfaces.md
+	// 8.1); nil for any other caller, whose calls carry none.
+	For *Delivery
 }
 
 // ExecutionRole is an internal call made as a function's execution role.
@@ -229,24 +233,33 @@ func setResourceAccount(c *policydoc.Context, key string, r Resource) {
 // viaKeys sets the keys of how the call reached its service (8.1, S-KEYS
 // #condition-keys-viaawsservice): a call a service makes as the caller has
 // aws:ViaAWSService true and a CalledVia chain understudy does not track
-// (IAM-EVAL-34); a delivery carries aws:SourceArn, and aws:SourceAccount when
-// the delivering service sends it (iam-enforcement-surfaces.md 8.1).
+// (IAM-EVAL-34); a delivery, and a call a service makes for one, carries the
+// delivery's source keys.
 func viaKeys(c *policydoc.Context, via Via) {
 	switch v := via.(type) {
 	case ForwardAccess:
+		if v.For != nil {
+			sourceKeys(c, *v.For)
+		}
 		c.Set("aws:ViaAWSService", "true")
 		c.Unsupplied("aws:CalledVia")
 		c.Unsupplied("aws:CalledViaFirst")
 		c.Unsupplied("aws:CalledViaLast")
 		return
 	case Delivery:
-		c.Set("aws:SourceArn", v.Source.String())
-		if !v.SourceAccount.IsZero() {
-			c.Set("aws:SourceAccount", v.SourceAccount.String())
-		}
+		sourceKeys(c, v)
 	case Direct, ExecutionRole, nil:
 	}
 	c.Set("aws:ViaAWSService", "false")
+}
+
+// sourceKeys sets d's aws:SourceArn, and aws:SourceAccount when the
+// delivering service sends it (iam-enforcement-surfaces.md 8.1).
+func sourceKeys(c *policydoc.Context, d Delivery) {
+	c.Set("aws:SourceArn", d.Source.String())
+	if !d.SourceAccount.IsZero() {
+		c.Set("aws:SourceAccount", d.SourceAccount.String())
+	}
 }
 
 // kmsKeys sets the KMS keys understudy knows for a kms action

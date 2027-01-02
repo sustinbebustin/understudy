@@ -37,6 +37,7 @@ export const viaLabels: Readonly<Record<string, string>> = {
   "cloudwatch-alarm": "CloudWatch alarm",
   "scheduler-target": "EventBridge Scheduler target",
   "ssm-parameter": "Parameter Store change event",
+  "lambda-role": "Lambda execution role",
 };
 
 export const mechanismLabels: Readonly<Record<string, string>> = {
@@ -107,6 +108,7 @@ export const idKindLabels: Readonly<Record<string, string>> = {
   "scheduler-flex-offset": "Scheduler flexible-window offset",
   "ec2-security-group-id": "EC2 security group id",
   "ec2-security-group-rule-id": "EC2 security group rule id",
+  "s3-lifecycle-rule-id": "S3 lifecycle rule ID",
 };
 
 // label returns table's label for name, or name when it has none.

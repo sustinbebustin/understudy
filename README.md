@@ -153,7 +153,7 @@ Counts are from [docs/coverage.md](docs/coverage.md), which lists every operatio
 | CloudWatch Logs | 118 | 9 | 0 | 9 | 100 |
 | Secrets Manager | 23 | 1 | 0 | 14 | 8 |
 | KMS | 54 | 5 | 2 | 20 | 27 |
-| IAM | 180 | 10 | 1 | 53 | 116 |
+| IAM | 180 | 10 | 1 | 59 | 110 |
 | STS | 11 | 1 | 0 | 3 | 7 |
 | EventBridge | 57 | 6 | 1 | 15 | 35 |
 | EventBridge Scheduler | 12 | 0 | 0 | 12 | 0 |
@@ -161,7 +161,7 @@ Counts are from [docs/coverage.md](docs/coverage.md), which lists every operatio
 | API Gateway (HTTP and REST APIs) | 227 | 0 | 2 | 68 | 157 |
 | SSM (Parameter Store) | 152 | 0 | 0 | 13 | 139 |
 | Step Functions | 37 | 7 | 0 | 9 | 21 |
-| SES (v1 and v2) | 187 | 21 | 9 | 14 | 143 |
+| SES (v1 and v2) | 187 | 20 | 9 | 15 | 143 |
 | ECR (repositories, no registry) | 58 | 1 | 8 | 6 | 43 |
 | EC2 (VPC lookups and security groups) | 807 | 0 | 10 | 7 | 790 |
 

@@ -4,8 +4,10 @@ import (
 	"context"
 	"net/http"
 	"reflect"
+	"slices"
 	"testing"
 
+	"github.com/sustinbebustin/understudy/internal/access"
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awserr"
 	"github.com/sustinbebustin/understudy/internal/clock"
@@ -130,6 +132,65 @@ func TestForwardedByNamesTheForwardingService(t *testing.T) {
 			k.Errorf("ForwardedBy of the AsCaller and AsService calls = %+v, want %+v", got, want)
 		}
 	})
+}
+
+// Only a forward-access call made while a service principal delivers names
+// that delivery: SQS calling KMS to store what SNS sent it carries SNS's
+// source keys (iam-enforcement-surfaces.md 8.1), and is recorded as SNS's
+// need of the key's policy; one made for a user, for a function's role or
+// for the platform carries none.
+func TestForwardedDeliveryNamesTheDelivery(t *testing.T) {
+	account, err := aws.ParseAccountID("111122223333")
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic := mustARN("arn:aws:sns:us-east-1:111122223333:topic")
+	delivery := kernel.AsService{Name: "guard.amazonaws.com", Source: topic, SourceAccount: account}
+	for name, tc := range map[string]struct {
+		caller kernel.PrincipalMode
+		want   kernel.AsService
+	}{
+		"delivery":       {delivery, delivery},
+		"caller":         {kernel.AsCaller{}, kernel.AsService{}},
+		"execution role": {kernel.AsExecutionRole{Role: mustARN("arn:aws:iam::111122223333:role/fn")}, kernel.AsService{}},
+		"platform":       {kernel.AsPlatform{Name: "guard.amazonaws.com"}, kernel.AsService{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGuard(guardDenial())
+			runGuard(t, g, nil, func(k *kerneltest.K) {
+				forward := kernel.Target{Scope: k.Scope, As: kernel.AsCaller{}, Via: ref.KMSForward}
+				bindGuard(k, g.probe, func(_ context.Context, c *kernel.Call, _ *guardInput) (*guardOutput, *awserr.Error) {
+					if got, ok := c.ForwardedDelivery(); got != tc.want || ok != (tc.want != kernel.AsService{}) {
+						k.Errorf("ForwardedDelivery = %+v, %t; want %+v", got, ok, tc.want)
+					}
+					return &guardOutput{}, nil
+				}, kernel.WithResources(touched))
+				bindGuard(k, g.run, func(ctx context.Context, c *kernel.Call, in *guardInput) (*guardOutput, *awserr.Error) {
+					if d, ok := c.ForwardedDelivery(); ok {
+						k.Errorf("the call that is delivered itself names the delivery %+v", d)
+					}
+					if c.Mode() == nil {
+						return kernel.Invoke(ctx, k.Kernel, c, g.run, kernel.Target{Scope: c.Scope(), As: tc.caller, Via: ref.SNSDelivery}, in)
+					}
+					return kernel.Invoke(ctx, k.Kernel, c, g.probe, forward, &guardInput{Touch: []aws.ARN{guardThing1}})
+				})
+				if _, err := k.Invoke(k.Context(), g.run, &guardInput{}); err != nil {
+					k.Fatalf("call = %s", err.Message)
+				}
+				needs := slices.DeleteFunc(k.Access.ResourceRequirements(access.Filter{}), func(r access.Requirement) bool { return r.Action != guardProbe })
+				var want []access.Requirement
+				if tc.want != (kernel.AsService{}) {
+					want = []access.Requirement{{
+						Target: guardThing1, Principal: access.ServicePrincipal{Name: "guard.amazonaws.com"},
+						Action: guardProbe, Source: topic, SourceAccount: account,
+					}}
+				}
+				if !slices.Equal(needs, want) {
+					k.Errorf("ResourceRequirements of the forwarded call = %+v, want %+v", needs, want)
+				}
+			})
+		})
+	}
 }
 
 // With authorization off, an AuthorizedAfterResolve call writes and returns

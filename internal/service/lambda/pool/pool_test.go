@@ -181,6 +181,35 @@ func TestWarmEnvironmentIsReused(t *testing.T) {
 	}
 }
 
+// Reserve leases the environment itself or nothing: a reserved one is not
+// reaped, and one that is leased or gone is refused.
+func TestReserveLeasesAnIdleEnvironmentAgain(t *testing.T) {
+	h := newHarness(t, pool.Options{}, pooltest.Echo)
+	e := acquire(t, h.pool, fnSpec("f", 1))
+	if e.Reserve() {
+		t.Error("Reserve took an environment that is leased")
+	}
+	h.invoke(t, e, "one")
+	h.wall.advance(pool.DefaultIdleTimeout)
+	if !e.Reserve() {
+		t.Fatalf("Reserve refused the environment in state %#v, want it leased", e.State())
+	}
+	if err := h.pool.Reap(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	h.invoke(t, e, "two")
+	h.wall.advance(pool.DefaultIdleTimeout)
+	if err := h.pool.Reap(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if e.Reserve() {
+		t.Errorf("Reserve took an environment in state %#v", e.State())
+	}
+	if n := len(h.launcher.Started()); n != 1 {
+		t.Errorf("containers started = %d, want 1", n)
+	}
+}
+
 func TestStartSlotNamesTheLogStreamAndRuntimeAPI(t *testing.T) {
 	h := newHarness(t, pool.Options{}, pooltest.Echo)
 	e := acquire(t, h.pool, fnSpec("f", 1))

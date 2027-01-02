@@ -7,8 +7,10 @@ import (
 	"github.com/sustinbebustin/understudy/internal/api/kmsapi"
 	"github.com/sustinbebustin/understudy/internal/aws"
 	"github.com/sustinbebustin/understudy/internal/awserr"
+	"github.com/sustinbebustin/understudy/internal/identity"
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/registry"
+	"github.com/sustinbebustin/understudy/internal/store"
 )
 
 // resolvedFirst is the coverage note of the operations that accept an
@@ -144,26 +146,48 @@ func keyResolved[In any](s *Service, resolve func(*kernel.Call, string) []aws.AR
 	}
 }
 
-// managedKeyGrants reports a call a service forwards for its caller on an
-// AWS managed key, whose policy grants the account's principals through the
-// service (managedKey.policy), so an identity policy need not
-// (iam-evaluation.md 4.3).
+// managedKeyGrants reports a call that a service forwards for its caller on
+// that service's own AWS managed key, whose policy grants the account's
+// principals through the service alone (managedKey.policy), so an identity
+// policy need not (iam-evaluation.md 4.3). The DescribeKey CloudWatch Logs
+// forwards on aws/s3 is not one: the key's policy leaves it to the caller's
+// identity policies. Nor is a call for another account's principal, which
+// the policy's kms:CallerAccount leaves out, or the call SQS forwards for a
+// delivery: the policy grants no service principal
+// (iam-enforcement-surfaces.md 7.1).
 func (s *Service) managedKeyGrants(c *kernel.Call, key aws.ARN) bool {
-	if _, forwarded := c.Mode().(kernel.AsCaller); !forwarded {
+	if _, delivery := c.ForwardedDelivery(); delivery {
 		return false
 	}
+	forwarder, forwarded := c.ForwardedBy()
 	id, isKey := strings.CutPrefix(key.Resource, "key/")
 	scope, serr := aws.ScopeOf(key)
-	if !isKey || serr != nil {
+	if !forwarded || !isKey || serr != nil {
 		return false
 	}
-	k, err := lookup(s, keyByID{in: scope, id: id})
-	if err != nil {
-		// A refused first use named the key but created none.
-		_, drawn := s.managed.policy(scope, id)
-		return drawn
+	if account, ok := identity.AccountOf(c.Principal()); !ok || account != scope.Account {
+		return false
 	}
-	return k.Manager == kmsapi.KeyManagerTypeAws
+	m, managed := s.managedKeyOf(scope, id)
+	return managed && m.service() == forwarder.SigningName
+}
+
+// managedKeyOf returns which AWS managed key the key id of scope is: one an
+// alias/aws/ alias names, or one a first use named and has not created, as
+// when it was refused.
+func (s *Service) managedKeyOf(scope aws.Scope, id string) (managedKey, bool) {
+	m, ok := store.View2(s.cells, scope, func(st *State) (managedKey, bool) {
+		for _, m := range managedKeys() {
+			if a, ok := st.Aliases[m.alias]; ok && a.KeyID == id {
+				return m, true
+			}
+		}
+		return managedKey{}, false
+	})
+	if ok {
+		return m, true
+	}
+	return s.managed.key(scope, id)
 }
 
 // sealedBy is the key a ciphertext blob names as its sealer; none for

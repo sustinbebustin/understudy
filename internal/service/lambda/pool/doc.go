@@ -29,10 +29,11 @@
 //     environment whose leaseholder gave up mid-invocation.
 //   - Acquire takes the Spec and derives the Key itself (NewKey), so a key
 //     can never disagree with the spec it starts. The key hashes every
-//     Spec field, credentials included, so the Lambda service must keep a
-//     generation's credentials stable for warm reuse. Release takes a
-//     context for the container removal it may do and returns removal
-//     errors. Acquire never returns a lease together with an error:
+//     Spec field, credentials included, and the Lambda service gives each
+//     environment credentials of its own, so it leases a warm one again
+//     with Env.Reserve, which never starts another in its place. Release
+//     takes a context for the container removal it may do and returns
+//     removal errors. Acquire never returns a lease together with an error:
 //     failing to remove environments drained on the way (an older
 //     generation, an evicted idle one) is logged. A removal ignores the
 //     context's cancellation, so an abandoned lease still frees its

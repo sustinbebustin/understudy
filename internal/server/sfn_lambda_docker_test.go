@@ -129,9 +129,16 @@ func waitForRun(t *testing.T, what string, cond func() bool) {
 // bootstrap.
 func executableZip(t *testing.T, body string) []byte {
 	t.Helper()
+	return packageOf(t, "bootstrap", body)
+}
+
+// packageOf is a deployment package holding body as the executable file
+// name.
+func packageOf(t *testing.T, name, body string) []byte {
+	t.Helper()
 	var pkg bytes.Buffer
 	zw := zip.NewWriter(&pkg)
-	fh := &zip.FileHeader{Name: "bootstrap", Method: zip.Deflate}
+	fh := &zip.FileHeader{Name: name, Method: zip.Deflate}
 	fh.SetMode(0o755)
 	f, err := zw.CreateHeader(fh)
 	if err == nil {

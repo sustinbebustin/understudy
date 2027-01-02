@@ -481,6 +481,33 @@ def handler(event, context):
     assert messages[0]["Body"] == "sent from inside a function"
 
 
+def test_sdk_calls_inside_a_function_carry_the_roles_unique_id(
+    lambda_: Any, iam: Any, sqs: Any, role_arn: str, make_function: Callable[..., dict[str, Any]], make_queue: Callable[..., str]
+) -> None:
+    # A role session's calls carry <role id>:<session name>
+    # (docs/research/iam-sts-kms.md 4.1). The session name Lambda uses is
+    # unrecorded, so only the role id is asserted.
+    queue = make_queue("conf-from-lambda-id")
+    code = """
+import boto3
+
+def handler(event, context):
+    boto3.client("sqs").send_message(QueueUrl=event["queue"], MessageBody="who sent this")
+    return boto3.client("sts").get_caller_identity()["UserId"]
+"""
+    role_id = iam.get_role(RoleName=role_arn.rpartition("/")[2])["Role"]["RoleId"]
+    assert re.fullmatch(r"AROA[A-Z0-9]{17}", role_id)
+    out, user_id = invoke_json(lambda_, make_function(code, Timeout=30)["FunctionName"], {"queue": queue})
+    assert "FunctionError" not in out, user_id
+    assert re.fullmatch(rf"{role_id}:[\w+=,.@-]+", user_id)
+    messages = eventually(
+        lambda: sqs.receive_message(QueueUrl=queue, WaitTimeSeconds=1, MessageSystemAttributeNames=["SenderId"]).get("Messages", []),
+        bool,
+        what="the message from the function",
+    )
+    assert messages[0]["Attributes"]["SenderId"] == user_id
+
+
 BATCH_HANDLER = """
 import json
 

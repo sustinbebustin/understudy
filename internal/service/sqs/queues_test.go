@@ -145,6 +145,9 @@ func TestSwitchesNameEveryUnrecordedChoice(t *testing.T) {
 			"sqs.sse-kms.denied-text": "KmsAccessDenied, KMS.AccessDeniedException;Sender, 400, KMS's message then (Service: AWSKMS; Status Code: <status>; Error Code: <code>; Request ID: <id>; Proxy: null)",
 			"sqs.sse-kms.key-error":   "KmsNotFound, KmsDisabled or KmsInvalidState, KMS's message then the AWSKMS suffix",
 			"sqs.sse-kms.data-key":    "generate-on-every-send",
+			// The KMS call a delivery needs carries the source keys of its
+			// sqs:SendMessage (iam-enforcement-surfaces.md 8.1).
+			"sqs.sse-kms.delivery-source-keys": "as-send-message",
 		}
 		if !maps.Equal(got, want) {
 			h.Errorf("switches = %v, want %v", got, want)

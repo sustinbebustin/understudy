@@ -14,8 +14,13 @@ import (
 // stateVersion is the version of the "ses" snapshot section. Version 2
 // added configuration sets and the set a message was sent with; version 3
 // added the paused account sending setting; version 4 added an identity's
-// default configuration set.
-const stateVersion = 4
+// default configuration set; version 5 added a domain's DKIM key lengths.
+const stateVersion = 5
+
+// stateVersionNoKeyLengths is the oldest version Import reads: version 5
+// without the key lengths, which a domain saved then answers the defaults
+// for, as it did.
+const stateVersionNoKeyLengths = 4
 
 // state is the SES state of one account and Region, the "ses" snapshot
 // section's data.
@@ -170,6 +175,13 @@ type identity struct {
 	// DkimSigningAttributes is what CreateEmailIdentity stored of its
 	// DkimSigningAttributes; it signs nothing (StoredOnly, ses.md 11.1).
 	DkimSigningAttributes *dkimSigning `json:"dkimSigningAttributes,omitempty"`
+	// DkimKeyLength is the key length CreateEmailIdentity was asked for,
+	// "" when it named none: that of the one key pair a domain ever has,
+	// since understudy generates no other.
+	DkimKeyLength sesv2api.DkimSigningKeyLength `json:"dkimKeyLength,omitempty"`
+	// DkimNextKeyLength is the last key length asked for, by the create or
+	// by PutEmailIdentityDkimSigningAttributes, "" when none was.
+	DkimNextKeyLength sesv2api.DkimSigningKeyLength `json:"dkimNextKeyLength,omitempty"`
 	// ConfigurationSet is the identity's default configuration set, "" when
 	// it has none (ses.md 8).
 	ConfigurationSet string `json:"configurationSet,omitempty"`
@@ -179,10 +191,10 @@ type identity struct {
 	Created clock.Instant `json:"created"`
 }
 
-// dkimSigning is the part of a stored DkimSigningAttributes GetEmailIdentity
-// reads back: whether a Bring Your Own DKIM selector was given, which makes
-// SigningAttributesOrigin EXTERNAL. The private key is never
-// kept.
+// dkimSigning is the Bring Your Own DKIM part of a stored
+// DkimSigningAttributes GetEmailIdentity reads back: whether a selector was
+// given, which makes SigningAttributesOrigin EXTERNAL. The private key is
+// never kept.
 type dkimSigning struct {
 	Selector string `json:"selector,omitempty"`
 }

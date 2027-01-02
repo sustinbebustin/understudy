@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sustinbebustin/understudy/internal/api/iamapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
 	"github.com/sustinbebustin/understudy/internal/aws"
@@ -75,7 +76,7 @@ func runAuthorizedURLs(t *testing.T, a kernel.Authorizer, fn func(h *urlHarness)
 			}
 			fn(&urlHarness{execHarness: h, edge: e})
 		})
-	}, kerneltest.Services(lambdaapi.Service(), logsapi.Service()), kerneltest.Authorizer(a))
+	}, kerneltest.Services(lambdaapi.Service(), iamapi.Service(), logsapi.Service()), kerneltest.Authorizer(a))
 }
 
 // A request to an AuthType NONE URL is anonymous, and only the function's

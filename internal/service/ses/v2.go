@@ -1,6 +1,7 @@
 package ses
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"fmt"
@@ -23,10 +24,19 @@ import (
 // The v2 coverage notes (ses.md 11.1).
 const (
 	createEmailIdentityCoverage = "email identities start PENDING with DKIM NOT_STARTED; domains get three random Easy DKIM tokens and stay PENDING; " +
-		"DkimSigningAttributes are stored, never used; verification as VerifyEmailIdentity; ConfigurationSetName must name an existing set and is the identity's default"
-	putIdentityConfigurationSetCoverage = "sets or clears the identity's default configuration set, which a send naming none records when the identity is verified"
-	putDkimSigningCoverage              = "stored; DKIM status never changes on its own"
-	getAccountCoverage                  = "ProductionAccessEnabled and SendQuota from understudy state; SendingEnabled from the account sending setting; " +
+		"the create's own answer has no DkimAttributes for an address and DKIM NOT_STARTED for an Easy DKIM domain, as recorded (SES-12, SES-13), " +
+		"and PENDING without a SigningHostedZone for a BYODKIM domain, as its read has (unrecorded); " +
+		"DkimSigningAttributes: the key length and whether a BYODKIM selector was given are stored and read back, nothing signs, " +
+		"and a DomainSigningAttributesOrigin in another Region (DEED) reads back AWS_SES; " +
+		"verification as VerifyEmailIdentity; ConfigurationSetName must name an existing set and is the identity's default"
+	getEmailIdentityCoverage = "MailFromAttributes always the default and Policies always empty, as recorded for a new identity (SES-13): " +
+		"the operations that set them are not implemented; SigningHostedZone from the AWS General Reference, recorded for us-east-2 only " +
+		"and absent for a BYODKIM or v1-created domain (unrecorded); CurrentSigningKeyLength is the length given at creation (inferred); " +
+		"VerificationInfo always empty, as recorded for a PENDING identity (what a verified or failed one holds is unrecorded)"
+	putDkimSigningCoverage = "stored; NextSigningKeyLength reads back, and no key is generated: DKIM status, tokens and CurrentSigningKeyLength never change on their own; " +
+		"the documented refusals, the same key length again and a second change within 24 hours, are not enforced (their error is unrecorded); " +
+		"an origin in another Region (DEED) reads back AWS_SES"
+	getAccountCoverage = "ProductionAccessEnabled and SendQuota from understudy state; SendingEnabled from the account sending setting; " +
 		"EnforcementStatus HEALTHY; DedicatedIpAutoWarmupEnabled true and SuppressedReasons BOUNCE and COMPLAINT, the recorded defaults (SES-15), " +
 		"which nothing changes; no VDM, pricing plan or account details"
 	v2TagsCoverage = "identity, template and configuration-set ARNs; an ARN with an empty account field names the caller's account, " +
@@ -50,7 +60,7 @@ func (v *V2) bindV2(b sesv2api.Binder) {
 		}),
 		v2ConditionKeys(),
 		identitiesNamed(func(in *sesv2api.CreateEmailIdentityInput) []string { return []string{in.EmailIdentity} }))
-	b.GetEmailIdentity(v.getEmailIdentity, registry.Full{},
+	b.GetEmailIdentity(v.getEmailIdentity, registry.Partial{Note: getEmailIdentityCoverage},
 		kernel.WithoutSecondaryActions(), v2ConditionKeys(),
 		identitiesNamed(func(in *sesv2api.GetEmailIdentityInput) []string { return []string{in.EmailIdentity} }))
 	b.PutEmailIdentityConfigurationSetAttributes(v.putEmailIdentityConfigurationSetAttributes, registry.Full{},
@@ -111,8 +121,9 @@ func errIdentityMissing(name string) *awserr.Error {
 // v2 (ses.md 5.4). An address starts as VerifyEmailIdentity
 // starts one, its verification email recorded under sesv2; a domain gets
 // three Easy DKIM tokens and a verification token. Both are Success at
-// once when ses.verifiedIdentities lists them. Tags and the BYODKIM
-// selector of DkimSigningAttributes are stored; nothing signs.
+// once when ses.verifiedIdentities lists them. Tags, and the BYODKIM
+// selector and key length of DkimSigningAttributes, are stored; nothing
+// signs.
 func (v *V2) createEmailIdentity(ctx context.Context, c *kernel.Call, in *sesv2api.CreateEmailIdentityInput) (*sesv2api.CreateEmailIdentityOutput, *awserr.Error) {
 	if err := checkCreateEmailIdentity(in); err != nil {
 		return nil, err
@@ -151,7 +162,7 @@ func (v *V2) createEmailIdentity(ctx context.Context, c *kernel.Call, in *sesv2a
 			out: &sesv2api.CreateEmailIdentityOutput{
 				IdentityType:             new(id.v2Type()),
 				VerifiedForSendingStatus: id.verified(),
-				DkimAttributes:           id.dkim(),
+				DkimAttributes:           id.createdDKIM(scope.Region),
 			},
 			released: released,
 		}, nil
@@ -182,7 +193,10 @@ func checkCreateEmailIdentity(in *sesv2api.CreateEmailIdentityInput) *awserr.Err
 
 // createDomain creates the domain identity in names through v2: a
 // verification token as VerifyDomainIdentity mints (ses.md 5.3), three
-// Easy DKIM tokens, and any BYODKIM selector stored.
+// Easy DKIM tokens, and any BYODKIM selector and key length stored. The
+// length is that of the pair the creation generates and of the next one
+// (the developer guide's "DKIM 2048 by default unless you specify 1024",
+// ses.md 5.4; that both read it is inferred, SES-32).
 func (s *Service) createDomain(st *state, v view, scope aws.Scope, in *sesv2api.CreateEmailIdentityInput, now clock.Instant, tx *kernel.Tx) *awserr.Error {
 	id, err := s.create(st, v, scope, sesapi.IdentityTypeDomain, in.EmailIdentity, now, tx)
 	if err != nil {
@@ -190,8 +204,14 @@ func (s *Service) createDomain(st *state, v view, scope aws.Scope, in *sesv2api.
 	}
 	id.DomainToken = base64.StdEncoding.EncodeToString(s.ids.Draw(ids.KindSESDomainToken, 32))
 	id.DkimTokens = s.dkimTokens()
-	if a := in.DkimSigningAttributes; a != nil && a.DomainSigningSelector != nil {
-		id.DkimSigningAttributes = &dkimSigning{Selector: *a.DomainSigningSelector}
+	if a := in.DkimSigningAttributes; a != nil {
+		if a.DomainSigningSelector != nil {
+			id.DkimSigningAttributes = &dkimSigning{Selector: *a.DomainSigningSelector}
+		}
+		if a.NextSigningKeyLength != nil {
+			id.DkimKeyLength = *a.NextSigningKeyLength
+			id.DkimNextKeyLength = *a.NextSigningKeyLength
+		}
 	}
 	return nil
 }
@@ -211,9 +231,12 @@ func (s *Service) dkimTokens() []string {
 	return out
 }
 
-// getEmailIdentity answers an identity per the ses.md 5.4 table. Members
-// whose raw form is unrecorded (MailFromAttributes, Policies,
-// VerificationInfo, SES-13) are absent; ConfigurationSetName is the
+// getEmailIdentity answers an identity per the ses.md 5.4 table.
+// MailFromAttributes is always the recorded default and Policies always
+// empty (SES-13), since the operations that set them are not implemented.
+// Members AWS sends as null are absent, so VerificationInfo, recorded with
+// four nulls for a PENDING identity, is sent empty; what it holds for a
+// verified or failed one is unrecorded (SES-33). ConfigurationSetName is the
 // identity's default set, absent when it has none.
 func (v *V2) getEmailIdentity(_ context.Context, c *kernel.Call, in *sesv2api.GetEmailIdentityInput) (*sesv2api.GetEmailIdentityOutput, *awserr.Error) {
 	var out *sesv2api.GetEmailIdentityOutput
@@ -227,9 +250,12 @@ func (v *V2) getEmailIdentity(_ context.Context, c *kernel.Call, in *sesv2api.Ge
 			IdentityType:             new(id.v2Type()),
 			FeedbackForwardingStatus: true,
 			VerifiedForSendingStatus: id.verified(),
-			DkimAttributes:           id.dkim(),
+			DkimAttributes:           id.dkim(c.Scope().Region),
+			MailFromAttributes:       &sesv2api.MailFromAttributes{BehaviorOnMxFailure: sesv2api.BehaviorOnMxFailureUseDefaultValue},
+			Policies:                 map[string]string{},
 			Tags:                     tagList(id.Tags),
 			VerificationStatus:       new(id.Status.v2()),
+			VerificationInfo:         &sesv2api.VerificationInfo{},
 		}
 		if id.ConfigurationSet != "" {
 			out.ConfigurationSetName = new(id.ConfigurationSet)
@@ -278,9 +304,12 @@ func (v *V2) putEmailIdentityConfigurationSetAttributes(_ context.Context, c *ke
 
 // putEmailIdentityDkimSigningAttributes stores the signing attributes as
 // CreateEmailIdentity does: a BYODKIM selector makes the origin EXTERNAL,
-// origin AWS_SES drops it. Nothing signs, and the DKIM status and tokens
-// answer as they were. DKIM on an address is refused, as CreateEmailIdentity
-// refuses it.
+// origin AWS_SES drops it. A key length given becomes the next one; none
+// given keeps the last (inferred). Nothing signs or generates a key, so the
+// DKIM status, tokens, current key length and key generation time answer as
+// they were, and the changes the developer guide refuses, the same length
+// again and a second within 24 hours, are accepted (ses.md 5.4, SES-32).
+// DKIM on an address is refused, as CreateEmailIdentity refuses it.
 func (v *V2) putEmailIdentityDkimSigningAttributes(_ context.Context, c *kernel.Call, in *sesv2api.PutEmailIdentityDkimSigningAttributesInput) (*sesv2api.PutEmailIdentityDkimSigningAttributesOutput, *awserr.Error) {
 	s := v.svc
 	vw := s.view(APIv2)
@@ -294,11 +323,18 @@ func (v *V2) putEmailIdentityDkimSigningAttributes(_ context.Context, c *kernel.
 			return nil, sesv2api.ErrBadRequestException(DkimOnAddressText)
 		}
 		id.DkimSigningAttributes = nil
-		if a := in.SigningAttributes; in.SigningAttributesOrigin == sesv2api.DkimSigningAttributesOriginExternal && a != nil && a.DomainSigningSelector != nil {
-			id.DkimSigningAttributes = &dkimSigning{Selector: *a.DomainSigningSelector}
+		if a := in.SigningAttributes; a != nil {
+			if in.SigningAttributesOrigin == sesv2api.DkimSigningAttributesOriginExternal && a.DomainSigningSelector != nil {
+				id.DkimSigningAttributes = &dkimSigning{Selector: *a.DomainSigningSelector}
+			}
+			if a.NextSigningKeyLength != nil {
+				id.DkimNextKeyLength = *a.NextSigningKeyLength
+			}
 		}
-		d := id.dkim()
-		return &sesv2api.PutEmailIdentityDkimSigningAttributesOutput{DkimStatus: d.Status, DkimTokens: d.Tokens}, nil
+		d := id.dkim(c.Scope().Region)
+		return &sesv2api.PutEmailIdentityDkimSigningAttributesOutput{
+			DkimStatus: d.Status, DkimTokens: d.Tokens, SigningHostedZone: d.SigningHostedZone,
+		}, nil
 	})
 }
 
@@ -619,27 +655,58 @@ func (id *identity) verified() bool {
 // the creation time as the key's; otherwise the address column,
 // NOT_STARTED with no tokens or current key and RSA_1024_BIT next. What AWS
 // answers for a domain v1 created is UNVERIFIED (SES-13); understudy
-// answers the address column. A stored BYODKIM selector makes the origin
-// EXTERNAL.
-func (id *identity) dkim() *sesv2api.DkimAttributes {
-	origin := sesv2api.DkimSigningAttributesOriginAwsSes
-	if id.DkimSigningAttributes != nil && id.DkimSigningAttributes.Selector != "" {
-		origin = sesv2api.DkimSigningAttributesOriginExternal
-	}
+// answers the address column. A key length asked for replaces the default,
+// and a stored BYODKIM selector makes the origin EXTERNAL. SigningHostedZone
+// is that of region for an Easy DKIM domain, the only kind recorded
+// (SES-32 would record the others).
+func (id *identity) dkim(region aws.Region) *sesv2api.DkimAttributes {
 	if len(id.DkimTokens) == 0 {
 		return &sesv2api.DkimAttributes{
 			Status:                  new(sesv2api.DkimStatusNotStarted),
-			NextSigningKeyLength:    new(sesv2api.DkimSigningKeyLengthRsa1024Bit),
-			SigningAttributesOrigin: &origin,
+			NextSigningKeyLength:    new(cmp.Or(id.DkimNextKeyLength, sesv2api.DkimSigningKeyLengthRsa1024Bit)),
+			SigningAttributesOrigin: new(id.dkimOrigin()),
 		}
 	}
-	return &sesv2api.DkimAttributes{
+	out := &sesv2api.DkimAttributes{
 		SigningEnabled:             true,
 		Status:                     new(sesv2api.DkimStatusPending),
 		Tokens:                     slices.Clone(id.DkimTokens),
-		SigningAttributesOrigin:    &origin,
-		NextSigningKeyLength:       new(sesv2api.DkimSigningKeyLengthRsa2048Bit),
-		CurrentSigningKeyLength:    new(sesv2api.DkimSigningKeyLengthRsa2048Bit),
+		SigningAttributesOrigin:    new(id.dkimOrigin()),
+		NextSigningKeyLength:       new(cmp.Or(id.DkimNextKeyLength, sesv2api.DkimSigningKeyLengthRsa2048Bit)),
+		CurrentSigningKeyLength:    new(cmp.Or(id.DkimKeyLength, sesv2api.DkimSigningKeyLengthRsa2048Bit)),
 		LastKeyGenerationTimestamp: new(id.Created.Wire()),
 	}
+	if id.easyDKIM() {
+		out.SigningHostedZone = new(dkimHostedZone(region))
+	}
+	return out
+}
+
+// createdDKIM is the DkimAttributes CreateEmailIdentity answers for id: none
+// for an address (SES-12), and an Easy DKIM domain NOT_STARTED, which every
+// later read answers PENDING (SES-13). What a BYODKIM create answers is
+// unrecorded; understudy answers what a read does.
+func (id *identity) createdDKIM(region aws.Region) *sesv2api.DkimAttributes {
+	if id.Kind != sesapi.IdentityTypeDomain {
+		return nil
+	}
+	out := id.dkim(region)
+	if id.easyDKIM() {
+		out.Status = new(sesv2api.DkimStatusNotStarted)
+	}
+	return out
+}
+
+// dkimOrigin is id's SigningAttributesOrigin.
+func (id *identity) dkimOrigin() sesv2api.DkimSigningAttributesOrigin {
+	if id.DkimSigningAttributes != nil && id.DkimSigningAttributes.Selector != "" {
+		return sesv2api.DkimSigningAttributesOriginExternal
+	}
+	return sesv2api.DkimSigningAttributesOriginAwsSes
+}
+
+// easyDKIM reports whether id is a domain that Easy DKIM signs for: it has
+// tokens and no BYODKIM selector.
+func (id *identity) easyDKIM() bool {
+	return len(id.DkimTokens) > 0 && id.dkimOrigin() == sesv2api.DkimSigningAttributesOriginAwsSes
 }

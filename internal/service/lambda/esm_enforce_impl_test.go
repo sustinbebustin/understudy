@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sustinbebustin/understudy/internal/api/iamapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
 	"github.com/sustinbebustin/understudy/internal/api/sqsapi"
@@ -63,7 +64,7 @@ func runGatedESM(t *testing.T, rec *recorder, gate *roleGate, fn func(h *execHar
 			h.x.StartPollers()
 			fn(h)
 		})
-	}, kerneltest.Services(lambdaapi.Service(), logsapi.Service(), sqsapi.Service()), kerneltest.Authorizer(gate))
+	}, kerneltest.Services(lambdaapi.Service(), iamapi.Service(), logsapi.Service(), sqsapi.Service()), kerneltest.Authorizer(gate))
 }
 
 // CreateEventSourceMapping reads the queue as the execution role, which

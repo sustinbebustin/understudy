@@ -65,9 +65,10 @@ type Target struct {
 type PrincipalMode interface{ isPrincipalMode() }
 
 // AsCaller is a forward-access call charged to the original principal: S3,
-// Secrets Manager, SSM Parameter Store, DynamoDB and CloudWatch Logs
+// Secrets Manager, SSM Parameter Store, SQS, DynamoDB and CloudWatch Logs
 // calling KMS, STS reading the role AssumeRole names, and Lambda reading a
-// package from S3.
+// package from S3. The original principal can be a service principal's
+// delivery (Call.ForwardedDelivery).
 type AsCaller struct{}
 
 // AsExecutionRole is a call made as an execution role: event source
@@ -200,29 +201,36 @@ func (k *Kernel) internalCall(parent *Call, id ref.OperationID, t Target) *Call 
 	if cause == (ref.Cause{}) {
 		cause = ref.Cause{Parent: parent.event, Trace: parent.cause.Trace}
 	}
-	var forwarder *registry.Service
+	var (
+		forwarder    *registry.Service
+		forwardedFor AsService
+	)
 	if _, forward := t.As.(AsCaller); forward && parent.op != nil {
 		forwarder = parent.op.Service
+		if d, ok := parent.mode.(AsService); ok {
+			forwardedFor = d
+		}
 	}
 	return &Call{
-		forwarder: forwarder,
-		k:         k,
-		id:        k.ids.RequestID().ForService(string(id.Service)),
-		scope:     t.Scope,
-		principal: resolvePrincipal(parent, t.As),
-		origin:    ref.Internal{Via: t.Via},
-		mode:      t.As,
-		op:        op,
-		opID:      id,
-		label:     id.String(),
-		cause:     cause,
-		links:     t.Links,
-		onLatency: t.OnLatency,
-		withdrawn: t.Withdrawn,
-		admitted:  at,
-		endpoint:  parent.endpoint,
-		trace:     parent.trace,
-		elapsed:   k.clock.Stopwatch(),
+		forwarder:    forwarder,
+		forwardedFor: forwardedFor,
+		k:            k,
+		id:           k.ids.RequestID().ForService(string(id.Service)),
+		scope:        t.Scope,
+		principal:    resolvePrincipal(parent, t.As),
+		origin:       ref.Internal{Via: t.Via},
+		mode:         t.As,
+		op:           op,
+		opID:         id,
+		label:        id.String(),
+		cause:        cause,
+		links:        t.Links,
+		onLatency:    t.OnLatency,
+		withdrawn:    t.Withdrawn,
+		admitted:     at,
+		endpoint:     parent.endpoint,
+		trace:        parent.trace,
+		elapsed:      k.clock.Stopwatch(),
 	}
 }
 

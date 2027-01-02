@@ -24,8 +24,10 @@ var kmsClient = awserr.SDKv1("AWSKMS") //nolint:gochecknoglobals // a constant v
 // kms:GenerateDataKey on the key is refused; KMS resolves an alias and
 // evaluates the key's policy itself. The encryption context is the queue's
 // ARN under aws:sqs:arn, as the SQS Developer Guide documents for key
-// policies. It runs before the send takes its cell, since an internal
-// call under a cell lock is a bug (ARCHITECTURE.md 8 rule 1).
+// policies. For a delivery the caller is the delivering service principal,
+// and the call carries the delivery's source keys (kmsDeliverySourceKeys).
+// It runs before the send takes its cell, since an internal call under a
+// cell lock is a bug (ARCHITECTURE.md 8 rule 1).
 //
 // Inferred: AWS reuses a data key for KmsDataKeyReusePeriodSeconds and
 // calls KMS only once that ends; understudy asks on every send, so a
@@ -106,5 +108,19 @@ func kmsDataKey() fidelity.Switch[string] {
 		Name: "sqs.sse-kms.data-key", Value: "generate-on-every-send",
 		Label: evidence.Inferred, Ref: refAttributes, Ops: sendOps(),
 		Settles: fidelity.NoScenario{Reason: "unrecorded: IAM-ENF-29 records a first send only"},
+	}
+}
+
+// kmsDeliverySourceKeys is the aws:SourceArn and aws:SourceAccount of the
+// KMS call a delivery into an SSE-KMS queue needs: those of its
+// sqs:SendMessage, which the kernel keeps for the call
+// (kernel.Call.ForwardedDelivery, iam-enforcement-surfaces.md 8.1).
+func kmsDeliverySourceKeys() fidelity.Switch[string] {
+	return fidelity.Switch[string]{
+		Name: "sqs.sse-kms.delivery-source-keys", Value: "as-send-message",
+		Label: evidence.Inferred, Ref: "docs/research/iam-enforcement-surfaces.md#8.1", Record: "IAM-ENF-43", Ops: []string{"sqs.SendMessage"},
+		Settles: fidelity.NoScenario{Reason: "unrecorded: for SNS, AWS documents a key policy on aws:SourceAccount and the AWS CDK writes one on aws:SourceArn, the topic's ARN; " +
+			"inferred for S3 (the bucket and its owner) and EventBridge (the rule and its account), which AWS only lists as supporting aws:SourceArn with an encrypted queue " +
+			"(iam-enforcement-surfaces.md 8.1)"},
 	}
 }

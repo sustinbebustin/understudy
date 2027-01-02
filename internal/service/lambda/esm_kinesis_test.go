@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sustinbebustin/understudy/internal/api/iamapi"
 	"github.com/sustinbebustin/understudy/internal/api/kinesisapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
@@ -195,7 +196,7 @@ func runKinesis(t *testing.T, fn func(h *kinesisHarness)) {
 		withExec(k, rec.handle, nil, func(h *execHarness) {
 			fn(&kinesisHarness{execHarness: h, stream: stream, rec: rec})
 		})
-	}, kerneltest.Services(lambdaapi.Service(), logsapi.Service(), kinesisapi.Service()))
+	}, kerneltest.Services(lambdaapi.Service(), iamapi.Service(), logsapi.Service(), kinesisapi.Service()))
 }
 
 func (h *kinesisHarness) kinesisInput(in lambdaapi.CreateEventSourceMappingInput) *lambdaapi.CreateEventSourceMappingInput {

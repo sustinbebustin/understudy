@@ -2,6 +2,7 @@ package ses
 
 import (
 	"log/slog"
+	"slices"
 	"sync/atomic"
 
 	"github.com/sustinbebustin/understudy/internal/api/sesapi"
@@ -94,15 +95,25 @@ func (*Service) Name() ref.ServiceID { return "ses" }
 // SchemaVersion returns the version of the "ses" section.
 func (*Service) SchemaVersion() int { return stateVersion }
 
+// OldestSchemaVersion returns the oldest version Import reads
+// (snapshot.OlderReader).
+func (*Service) OldestSchemaVersion() int { return stateVersionNoKeyLengths }
+
 // Export serializes every non-empty account and Region to one section.
 func (s *Service) Export() ([]store.Section, error) {
 	return s.cells.Export(store.ScopeKeys(), stateVersion)
 }
 
-// Import loads sections written by Export of this schema version. Records
-// made after it number past the loaded ones, so they still read after
-// them.
+// Import loads sections written by Export of this schema version or of
+// version 4, which reads as this one without key lengths. Records made
+// after it number past the loaded ones, so they still read after them.
 func (s *Service) Import(ss []store.Section) error {
+	ss = slices.Clone(ss)
+	for i := range ss {
+		if ss[i].Version == stateVersionNoKeyLengths {
+			ss[i].Version = stateVersion
+		}
+	}
 	if err := s.cells.Import(store.ScopeKeys(), stateVersion, ss); err != nil {
 		return err
 	}

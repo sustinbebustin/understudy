@@ -16,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sustinbebustin/understudy/internal/api/iamapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
 	"github.com/sustinbebustin/understudy/internal/aws"
@@ -42,8 +43,9 @@ import (
 const dockerEndpoint = "unix:///var/run/docker.sock"
 
 // execHarness is a kernel with the Lambda control plane, its Execution
-// over a pool of fake containers, and stub CloudWatch Logs handlers that
-// keep what function logs deliver.
+// over a pool of fake containers, a stub IAM that holds the execution
+// roles, and stub CloudWatch Logs handlers that keep what function logs
+// deliver.
 type execHarness struct {
 	*harness
 	x        *lambda.Execution
@@ -52,6 +54,7 @@ type execHarness struct {
 	images   *fakeImages
 	code     *codestore.Store
 	output   *fakeOutput
+	roles    *iamRoles
 	logs     *logSink
 }
 
@@ -88,7 +91,7 @@ func runExecOn(t *testing.T, handler pooltest.Handler, kopts []kerneltest.Option
 	t.Helper()
 	kerneltest.Run(t, func(k *kerneltest.K) {
 		withExec(k, handler, nil, fn, opts...)
-	}, append([]kerneltest.Option{kerneltest.Services(lambdaapi.Service(), logsapi.Service())}, kopts...)...)
+	}, append([]kerneltest.Option{kerneltest.Services(lambdaapi.Service(), iamapi.Service(), logsapi.Service())}, kopts...)...)
 }
 
 // linkTo forwards the kernel's Linker to the Execution, which is built
@@ -128,7 +131,7 @@ func runLinkedExec(t *testing.T, handler pooltest.Handler, fn func(h *execHarnes
 		if err != nil {
 			t.Fatal(err)
 		}
-		reg, err := registry.New(lambdaapi.Service(), logsapi.Service())
+		reg, err := registry.New(lambdaapi.Service(), iamapi.Service(), logsapi.Service())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -180,6 +183,7 @@ func withExec(k *kerneltest.K, handler pooltest.Handler, link *linkTo, fn func(h
 		images:   &fakeImages{},
 		code:     code,
 		output:   newFakeOutput(),
+		roles:    newIAMRoles(),
 		logs:     &logSink{},
 	}
 	cfg := execConfig{
@@ -211,6 +215,7 @@ func withExec(k *kerneltest.K, handler pooltest.Handler, link *linkTo, fn func(h
 	if link != nil {
 		link.set(h.x)
 	}
+	h.roles.stub(k.Kernel)
 	h.logs.stub(k.Kernel)
 	defer func() {
 		if err := h.x.Close(context.Background()); err != nil {
@@ -279,9 +284,17 @@ type fakeImages struct {
 	built map[string]string // tag -> image ID
 	refs  []string
 	pulls []string
+	// during, when set, runs inside every request, before it answers.
+	during func()
 }
 
 func (f *fakeImages) EnsureImage(_ context.Context, image string, arch launcher.Architecture, _ launcher.Acceptance, _ func(docker.Progress)) (launcher.Image, error) {
+	f.mu.Lock()
+	during := f.during
+	f.mu.Unlock()
+	if during != nil {
+		during()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.refs = append(f.refs, image)
@@ -308,6 +321,13 @@ func (f *fakeImages) pulled() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.pulls)
+}
+
+// setDuring makes fn run inside every later request.
+func (f *fakeImages) setDuring(fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.during = fn
 }
 
 // build makes tag a local build with image ID id.

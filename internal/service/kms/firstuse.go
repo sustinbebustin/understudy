@@ -56,17 +56,17 @@ func (d *managedIDs) of(m mintRef) string {
 	return id
 }
 
-// policy returns the policy the key id of scope will have, if id is one
-// drawn for an AWS managed key.
-func (d *managedIDs) policy(scope aws.Scope, id string) (string, bool) {
+// key returns the AWS managed key the key id of scope was drawn for, if it
+// was drawn for one.
+func (d *managedIDs) key(scope aws.Scope, id string) (managedKey, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, m := range managedKeys() {
 		if drawn, ok := d.drawn[managedAlias{in: scope, name: m.alias}]; ok && drawn == id {
-			return m.policy(scope), true
+			return m, true
 		}
 	}
-	return "", false
+	return managedKey{}, false
 }
 
 // forget drops the ids of the scopes covers accepts. A load may move the

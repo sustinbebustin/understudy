@@ -10,8 +10,8 @@ import (
 // recording settles yet; the cases recording R10 settles are in recorded
 // (vectors_test.go). want is the package default; when a fidelity switch
 // governs the case, sw is its name and alt is the outcome under the switch's
-// other value. A recording that disagrees changes the default here and in
-// the code.
+// other value, or want again for a switch with one value. A recording that
+// disagrees changes the default here and in the code.
 type residual struct {
 	record, sw, pattern, event string
 	want, alt                  outcome
@@ -81,6 +81,43 @@ var residuals = []residual{
 	{"C4", noSwitch, "%é%", "é", badSyntax, badSyntax},
 	{"C4", noSwitch, `%ERROR% %x%`, "ERROR x", match, match},
 	{"C4", noSwitch, `%A% %B% %C%`, "ABC", match, match},
+	// A repetition that leaves out its minimum counts from zero: "Either m
+	// or n can be omitted", says AWS's syntax page of {m, n} (rule N4; the
+	// corpus rows T56 to T60 are the term form). No recording shows it: AWS
+	// may read {,3} as text, as RE2 does, or refuse it.
+	{"C4", omittedMinimumSwitch, `{ $.a = %^x{,2}$% }`, `{"a":"xx"}`, match, match},
+	{"C4", omittedMinimumSwitch, `{ $.a = %^x{,2}$% }`, `{"a":"x{,2}"}`, noMatch, noMatch},
+	{"C4", omittedMinimumSwitch, `[a=%^x{,2}$%, b]`, "xxx y", noMatch, noMatch},
+	{"C4", omittedMinimumSwitch, `%^b[a]{,3}d$%`, "baaad", match, match},
+	{"C4", omittedMinimumSwitch, `%^b[[:]{,3}d$%`, "b:[d", match, match},
+	// A [ that ends a range opens no POSIX name: the class below is A to [
+	// and the letters of :alpha:, closed by the name's own ].
+	{"C4", omittedMinimumSwitch, `%^[A-[:alpha:]{,3}$%`, "aaa", match, match},
+	{"C4", omittedMinimumSwitch, `%^[A-[:alpha:]{,3}$%`, "a{,3}", noMatch, noMatch},
+	{"C4", noSwitch, `%^[A-[:alpha:]{0,3}$%`, "aaa", match, match},
+	// It is a repetition wherever {0,3} would be one, so with nothing to
+	// repeat it is refused as %{0,3}% is, and so is a count over 1000, the
+	// most RE2 repeats. AWS documents no limit for {m, n}.
+	{"C4", omittedMinimumSwitch, `%{,3}%`, "{,3}", badSyntax, badSyntax},
+	{"C4", noSwitch, `%{0,3}%`, "x", badSyntax, badSyntax},
+	{"C4", omittedMinimumSwitch, `%^a{,1000}$%`, "aaa", match, match},
+	{"C4", omittedMinimumSwitch, `%a{,1001}%`, "a{,1001}", badSyntax, badSyntax},
+	{"C4", noSwitch, `%a{0,1001}%`, "a", badSyntax, badSyntax},
+	// After a backslash and inside a character class it is the text it
+	// always was: a zero written in there would add 0 to the class.
+	{"C4", noSwitch, `%^ba\{,3}d$%`, "ba{,3}d", match, match},
+	{"C4", noSwitch, `%^ba\{,3}d$%`, "bd", noMatch, noMatch},
+	{"C4", noSwitch, `%^b[a{,3}]d$%`, "b,d", match, match},
+	{"C4", noSwitch, `%^b[a{,3}]d$%`, "b0d", noMatch, noMatch},
+	{"C4", noSwitch, `%^b[]{,3}]d$%`, "b0d", noMatch, noMatch},
+	{"C4", noSwitch, `%^b[[:alpha:]{,3}]d$%`, "b0d", noMatch, noMatch},
+	// AWS's reading of {,}, of an unclosed {,3 and of a count with a leading
+	// zero is unknown; they stay the text RE2 makes of them, as {2,03} does.
+	{"C4", noSwitch, `%^ba{,}d$%`, "ba{,}d", match, match},
+	{"C4", noSwitch, `%^ba{,}d$%`, "bd", noMatch, noMatch},
+	{"C4", noSwitch, `%^ba{,3d$%`, "ba{,3d", match, match},
+	{"C4", noSwitch, `%^ba{,03}d$%`, "ba{,03}d", match, match},
+	{"C4", noSwitch, `%^ba{2,03}d$%`, "ba{2,03}d", match, match},
 
 	// C5: JSON typing, missing fields, roots.
 	{"C5", noSwitch, `{ $.a = 1 }`, `{"a":"1"}`, noMatch, noMatch},
@@ -249,10 +286,12 @@ func TestSwitchesReportTheCurrentSettings(t *testing.T) {
 		{Options{}, []Switch{
 			{Name: "logs.filter.term-boundary", Value: "substring", Ref: "docs/research/logs-filter-patterns.md#5", Record: "R10/C1"},
 			{Name: "logs.filter.delimited-field-count", Value: "last-absorbs", Ref: "docs/research/logs-filter-patterns.md#3", Record: "R10/C6"},
+			{Name: "logs.filter.regex-omitted-minimum", Value: "zero", Ref: "docs/research/logs-filter-patterns.md#3", Record: "R10/C4"},
 		}},
 		{Options{TermBoundary: TermToken, FieldCount: FieldCountExact}, []Switch{
 			{Name: "logs.filter.term-boundary", Value: "token", Ref: "docs/research/logs-filter-patterns.md#5", Record: "R10/C1"},
 			{Name: "logs.filter.delimited-field-count", Value: "exact", Ref: "docs/research/logs-filter-patterns.md#3", Record: "R10/C6"},
+			{Name: "logs.filter.regex-omitted-minimum", Value: "zero", Ref: "docs/research/logs-filter-patterns.md#3", Record: "R10/C4"},
 		}},
 	} {
 		if got := c.o.Switches(); !slices.Equal(got, c.want) {

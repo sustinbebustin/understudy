@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sustinbebustin/understudy/internal/api/iamapi"
 	"github.com/sustinbebustin/understudy/internal/api/lambdaapi"
 	"github.com/sustinbebustin/understudy/internal/api/logsapi"
 	"github.com/sustinbebustin/understudy/internal/api/sqsapi"
@@ -42,7 +43,7 @@ func runESMWithQueues(t *testing.T, rec *recorder, fn func(h *execHarness, queue
 			h.x.StartPollers()
 			fn(h, queues)
 		})
-	}, kerneltest.Services(lambdaapi.Service(), logsapi.Service(), sqsapi.Service()))
+	}, kerneltest.Services(lambdaapi.Service(), iamapi.Service(), logsapi.Service(), sqsapi.Service()))
 }
 
 // snapshot is the Lambda and SQS state as a snapshot holds it.
