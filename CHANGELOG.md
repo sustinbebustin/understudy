@@ -4,6 +4,8 @@ Notable changes to understudy, in the form of [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-02
+
 ### Added
 
 - A Step Functions execution puts a `Step Functions Execution Status Change` event (source `aws.states`, the execution ARN in `resources`) on the default EventBridge bus of its account and Region when it starts and when it ends, as AWS does for Standard workflows, so a rule on `"status": ["FAILED"]` fires. It was accepted and nothing ever matched it. Every end is reported: a step, a timer, a Lambda task's answer, `StopExecution` and a deleted machine. The detail has every member AWS sends, with `null` for those without a value, and leaves out `input` or `output` beyond AWS's 248 KiB. It follows LocalStack's recording of AWS for `RUNNING` and `SUCCEEDED` and AWS's documentation for `FAILED`, `TIMED_OUT` and `ABORTED`; the `sfn.status-event` fidelity switches say which is which, and what is inferred ([differences](docs/guide/differences.md#step-functions)). A reset or a snapshot load drops the events that have not reached the bus. The journal names the mechanism `sfn-execution` and redacts the event's detail, which holds the execution's input, output, error and cause; rules and targets receive it in full, and a call that carries the event on, such as a rule's `SendMessage`, is journaled with it ([redaction is per member](docs/guide/journal.md#retention-and-privacy)). No event is sent for a redrive, which still answers 501.

@@ -25,7 +25,7 @@ func (r RuntimeImage) Ref() string { return r.Repository + "@" + r.Digest }
 
 // RuntimeImages is the pinned table of the runtimes understudy supports
 // (lambda-api.md 4.2): each tag's multi-architecture index digest as
-// public.ecr.aws served it on 2026-12-30. scripts/repin-runtime-images
+// public.ecr.aws served it on 2027-01-02. scripts/repin-runtime-images
 // rewrites the digests and that date when a release is prepared.
 func RuntimeImages() []RuntimeImage {
 	const repo = "public.ecr.aws/lambda/"
