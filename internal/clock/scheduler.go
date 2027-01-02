@@ -158,20 +158,27 @@ func (s *Scheduler) Snapshot() []Armed {
 // from one count to the other under one lock, so a caller that reads zero
 // has missed none. dropped is closed by the next change that can lower the
 // count: a fired timer's dispatch returning, a disarm, a re-arm or a clear.
-// Kernel settling waits on it; time passing only raises the count.
+// Kernel settling waits on it; time passing only raises the count. The count
+// reads the due timers and those next to them in the heap, not every armed
+// one.
 func (s *Scheduler) DueOrFiring(now Instant) (n int, dropped <-chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n = s.firing
-	for _, t := range s.heap {
-		if !now.Before(t.due) {
-			n++
-		}
-	}
+	n = s.firing + s.dueBelow(0, now)
 	if s.dropped == nil {
 		s.dropped = make(chan struct{})
 	}
 	return n, s.dropped
+}
+
+// dueBelow counts the timers due at or before now in the subtree of the heap
+// rooted at index i. No timer is due before its parent, so the subtree of
+// one that is not due holds none. The caller holds s.mu.
+func (s *Scheduler) dueBelow(i int, now Instant) int {
+	if i >= len(s.heap) || now.Before(s.heap[i].due) {
+		return 0
+	}
+	return 1 + s.dueBelow(2*i+1, now) + s.dueBelow(2*i+2, now)
 }
 
 // popDue removes and returns the first timer in (due, seq) order when it is

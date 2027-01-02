@@ -310,29 +310,31 @@ func (m message) body() string {
 	return "{" + strings.Join(members, ",") + "}"
 }
 
-// TestPropertyMatchesReference: a flat policy matches a message exactly when
-// the reference evaluator says it does, in the MessageAttributes scope over
-// typed attributes and in the MessageBody scope over the same values as a
-// JSON body (sns.md Implications 3). In MessageAttributes scope a message
-// without attributes, Binary ones included, never matches (sns/R09 T06,
-// H1-attr); in MessageBody scope {} can (H1-body).
+// checkReference: a flat policy matches a message exactly when the reference
+// evaluator says it does, in the MessageAttributes scope over typed
+// attributes and in the MessageBody scope over the same values as a JSON
+// body (sns.md Implications 3). In MessageAttributes scope a message without
+// attributes, Binary ones included, never matches (sns/R09 T06, H1-attr); in
+// MessageBody scope {} can (H1-body).
+func checkReference(t *rapid.T) {
+	p := policyGen().Draw(t, "policy")
+	m := messageGen().Draw(t, "message")
+	for _, scope := range []filterpolicy.Scope{filterpolicy.MessageAttributes, filterpolicy.MessageBody} {
+		want := p.matches(m.values) && (scope == filterpolicy.MessageBody || len(m.attrs) > 0)
+		compiled, err := filterpolicy.Compile(p.json(), scope)
+		if err != nil {
+			t.Fatalf("Compile(%s, %s): %q", p.json(), scope, err.Reason)
+		}
+		got, merr := compiled.Match(m.attrs, m.body())
+		if merr != nil || got != want {
+			t.Fatalf("%s scope %s against %+v (body %s): Match = %v, %v; reference %v", p.json(), scope, m.attrs, m.body(), got, merr, want)
+		}
+	}
+}
+
 func TestPropertyMatchesReference(t *testing.T) {
 	t.Parallel()
-	rapid.Check(t, func(t *rapid.T) {
-		p := policyGen().Draw(t, "policy")
-		m := messageGen().Draw(t, "message")
-		for _, scope := range []filterpolicy.Scope{filterpolicy.MessageAttributes, filterpolicy.MessageBody} {
-			want := p.matches(m.values) && (scope == filterpolicy.MessageBody || len(m.attrs) > 0)
-			compiled, err := filterpolicy.Compile(p.json(), scope)
-			if err != nil {
-				t.Fatalf("Compile(%s, %s): %q", p.json(), scope, err.Reason)
-			}
-			got, merr := compiled.Match(m.attrs, m.body())
-			if merr != nil || got != want {
-				t.Fatalf("%s scope %s against %+v (body %s): Match = %v, %v; reference %v", p.json(), scope, m.attrs, m.body(), got, merr, want)
-			}
-		}
-	})
+	rapid.Check(t, checkReference)
 }
 
 // mutate edits a policy text once: it drops, duplicates or inserts a byte

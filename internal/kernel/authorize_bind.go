@@ -188,6 +188,36 @@ func WithPrimaryAction[In any](choose func(c *Call, in *In) registry.IAMAction) 
 	return primaryOf[*In](choose)
 }
 
+// grantedOption is the option GrantedByResource returns. It fits every
+// input type.
+type grantedOption func(c *Call, resource aws.ARN) bool
+
+// recordsGrants is a binding configuration that can record a
+// GrantedByResource.
+type recordsGrants interface{ setGranted(grantedOption) }
+
+func (o grantedOption) apply(cfg any) bool {
+	c, ok := cfg.(recordsGrants)
+	if ok {
+		c.setGranted(o)
+	}
+	return ok
+}
+
+func (cfg *bindConfig) setGranted(o grantedOption) { cfg.erased.granted = o }
+
+// GrantedByResource names the resources whose own policy grants the call's
+// actions on them to every principal of the account, such as an AWS managed
+// KMS key used through its service (iam-evaluation.md 4.3), so the caller
+// needs no permission of its own. It decides nothing: step 8 evaluates the
+// call as usual. The access record keeps such a pair marked, and the policy
+// rendered from it leaves the pair out. granted runs once the call has
+// ended, about each resource an action was paired with. With several, the
+// last applies.
+func GrantedByResource(granted func(c *Call, resource aws.ARN) bool) BindOption {
+	return grantedOption(granted)
+}
+
 // primary returns the call's primary action: what the binding's
 // WithPrimaryAction chose for the input, else the first of the
 // operation's generated list; false for an internal operation or one

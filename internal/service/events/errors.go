@@ -239,7 +239,7 @@ func msgForeignRegionBus(scope aws.Scope, bus aws.ARN) string {
 // fail, or the parameters be ignored, silently.
 func msgUnsupportedTarget(scope aws.Scope, arn string) string {
 	return "understudy delivers EventBridge targets to Lambda functions, SQS queues and SNS topics in the rule's region (" + scope.Region.String() +
-		") and to event buses in any region, in an account it serves, and " + arn + " is none of them; the target was not added. " +
+		"), to Step Functions state machines in the rule's account and region and to event buses in any region, in an account it serves, and " + arn + " is none of them; the target was not added. " +
 		"Run 'understudy coverage --service eventbridge' for what is supported."
 }
 
@@ -257,10 +257,11 @@ func errCrossAccountInput() *awserr.Error {
 	return eventbridgeapi.ErrValidationException("Input, InputPath, and InputTransformer are not available with PutTarget if the target is an event bus of a different AWS account.")
 }
 
-// errBusTargetRole is AWS-recorded: an event bus target of the rule's
-// account without a RoleArn refuses the whole call, naming the target's Arn
-// (eventbridge-buses.md 6.2, EBB-08).
-func errBusTargetRole(targetARN string) *awserr.Error {
+// errTargetRole is AWS-recorded: an event bus target of the rule's account
+// (eventbridge-buses.md 6.2, EBB-08) or a state machine target
+// (stepfunctions-api.md 10.1, SFN-09) without a RoleArn refuses the whole
+// call, naming the target's Arn.
+func errTargetRole(targetARN string) *awserr.Error {
 	return eventbridgeapi.ErrValidationException("RoleArn is required for target " + targetARN + ".")
 }
 

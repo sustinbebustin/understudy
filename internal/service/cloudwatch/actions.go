@@ -100,7 +100,10 @@ func actionRuns(r alarmRef, a *Alarm, ch alarm.Change, transition string) []func
 // It is a write of its own after the outbox removed the delivery, as the
 // StateUpdate item is after the state write: a snapshot cut between the
 // two loses the item. A failed write is logged, not returned: the
-// delivery has ended either way.
+// delivery has ended either way. One refused because a reset or snapshot
+// load dropped the delivery's state (kernel.Call.Withdrawn) is no failure
+// and is not logged: the item goes with that state. A reset that names the
+// outbox without CloudWatch leaves the alarm, whose history then lacks it.
 func (s *Service) ActionEnded(ctx context.Context, c *kernel.Call, req delivery.Request, at clock.Instant, o delivery.Outcome) {
 	r, ok := parseAlarmARN(req.Source.String())
 	topic, isTopic := req.Target.(delivery.SNSTopic)
@@ -122,7 +125,7 @@ func (s *Service) ActionEnded(ctx context.Context, c *kernel.Call, req delivery.
 	}
 	summary, data := alarm.ActionHistory(topic.ARN.String(), req.AlarmAction.StateUpdated, outcome)
 	item := HistoryItem{At: at, Type: cloudwatchapi.HistoryItemTypeAction, Summary: summary, Data: data}
-	if err := s.appendHistory(c, r.scope, []historyEntry{{name: r.name, item: item}}, nil); err != nil {
+	if err := s.appendHistory(c, r.scope, []historyEntry{{name: r.name, item: item}}, nil); err != nil && !c.Withdrawn() {
 		s.k.Log().LogAttrs(ctx, slog.LevelError, "the history write of an alarm action's outcome failed; the action has ended, and its Action history item is lost",
 			slog.String("alarm", r.arn().String()), slog.String("topic", topic.ARN.String()), slog.String("error", err.Message))
 	}

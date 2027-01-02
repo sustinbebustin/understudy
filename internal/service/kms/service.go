@@ -20,6 +20,8 @@ type Service struct {
 	k     *kernel.Kernel
 	ids   *ids.Source
 	cells *store.Partitioned[aws.Scope, State]
+	// managed holds the ids of the AWS managed keys first uses named.
+	managed *managedIDs
 	// deletion is TimerKeyDeletion as registered with the kernel.
 	deletion kernel.HandledKind
 }
@@ -28,9 +30,10 @@ type Service struct {
 // deletion timer. Every other KMS operation stays unbound and answers 501.
 func New(d kernel.ServiceDeps, _ Options) *Service {
 	s := &Service{
-		k:     d.Kernel,
-		ids:   d.IDs,
-		cells: store.NewPartitioned(d.Kernel.Gate(), stateCodec(), newState),
+		k:       d.Kernel,
+		ids:     d.IDs,
+		cells:   store.NewPartitioned(d.Kernel.Gate(), stateCodec(), newState),
+		managed: newManagedIDs(d.IDs),
 	}
 	s.deletion = d.Kernel.Timers().Handle(TimerKeyDeletion, s.onDeletion)
 	b := kmsapi.NewBinder(d.Binder)
@@ -45,10 +48,11 @@ func New(d kernel.ServiceDeps, _ Options) *Service {
 }
 
 // Switches lists the service's fidelity switches: its own, its denial
-// status (iam-enforcement-surfaces.md 12.8) and how a key policy limits a
-// role (iam-evaluation.md 4.3), which governs the operations that store a
-// key policy, and the operations that answer a missing key or alias before
-// authorization (resolvedFirst, keyIDResolvedFirst).
+// status (iam-enforcement-surfaces.md 12.8) and what limits a key policy's
+// grant to a role and to "*" (iam-evaluation.md 4.3), which govern the
+// operations that store a key policy, and the operations that answer a
+// missing key or alias before authorization (resolvedFirst,
+// keyIDResolvedFirst).
 func (s *Service) Switches() []fidelity.Entry {
 	return append([]fidelity.Entry{
 		pendingCryptoError().Entry(), crossAccountManagementError().Entry(),

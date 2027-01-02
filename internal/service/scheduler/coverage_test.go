@@ -39,6 +39,8 @@ const createNote = targetsNote + "; Lambda, SQS, SNS and Step Functions targets 
 	"a parameter block other than SqsParameters on a target that does not take it is refused as SqsParameters on a Lambda target is, " +
 	"Step Functions and event bus targets refuse Input that is not JSON as Lambda targets do, with the decoder's line and column, " +
 	"a rate schedule whose StartDate has passed first fires at its first interval at or after the write instant, an at() fires at its seconds, a rate ignores its time zone, " +
+	"an at() at a local time that a fall back repeats fires at the first pass in a zone behind UTC and at the second in one ahead, " +
+	"a window that holds only the first pass of a cron's repeated time is refused as never firing, " +
 	"a qualified Lambda target's version or alias is passed as Invoke's Qualifier, " +
 	"a Step Functions version or alias ARN is passed to StartExecution as given, " +
 	"an event bus target in another Region or without EventBridgeParameters is refused with ValidationException, " +
@@ -88,11 +90,12 @@ func TestOperationCoverage(t *testing.T) {
 	})
 }
 
-// The six switches of scheduler.md 14.12, in order, with their values,
+// The seven switches of scheduler.md 14.12, in order, with their values,
 // labels, refs, records, operations and NoScenario settles: the five SCH
 // recorded on 2026-11-03 are aws-recorded with the recorded value as the
-// default, and scheduler.flexible-window.offset, which a recording only
-// bounds, stays inferred.
+// default, scheduler.flexible-window.offset, which a recording only
+// bounds, stays inferred, and so does scheduler.cron.repeated-time, which
+// AWS documents for a daily cron only and which waits for SCH-13.
 func TestSwitches(t *testing.T) {
 	createUpdate := []string{"scheduler.CreateSchedule", "scheduler.UpdateSchedule"}
 	all := make([]string, 0, len(schedulerapi.Service().Operations))
@@ -111,6 +114,7 @@ func TestSwitches(t *testing.T) {
 		{"scheduler.flexible-window.offset", "seeded-uniform", "docs/research/scheduler.md#56-precision-and-flexible-time-windows", "SCH-09", evidence.Inferred, createUpdate},
 		{"scheduler.retry.permanent-errors", "not-retried", "docs/research/scheduler.md#71-retrypolicy", "SCH-08", evidence.AWSRecorded, createUpdate},
 		{"scheduler.denial.status", "403", "docs/research/iam-enforcement-surfaces.md#123-error-identities-to-emit", "SCH-10", evidence.AWSRecorded, all},
+		{"scheduler.cron.repeated-time", "second-pass", "docs/research/scheduler.md#54-time-zones-and-daylight-saving-time", "SCH-13", evidence.Inferred, createUpdate},
 	}
 	run(t, func(h *harness) {
 		got := h.svc.Switches()
@@ -124,8 +128,12 @@ func TestSwitches(t *testing.T) {
 			if e.Name != w.name || e.Value != w.value || e.Ref != w.ref || e.Record != w.record || e.Label != w.label || !slices.Equal(ops, wops) {
 				h.Errorf("switch %d = %+v\nwant name %s, value %s, ref %s, record %s, label %s, ops %v", i, e, w.name, w.value, w.ref, w.record, w.label, wops)
 			}
-			if ns, ok := e.Settles.(fidelity.NoScenario); !ok || !strings.Contains(ns.Reason, "2026-11-03") {
-				h.Errorf("%s Settles = %#v, want NoScenario naming the 2026-11-03 recording", e.Name, e.Settles)
+			names := "2026-11-03" // the recording
+			if w.record == "SCH-13" {
+				names = w.record // the case still to be recorded
+			}
+			if ns, ok := e.Settles.(fidelity.NoScenario); !ok || !strings.Contains(ns.Reason, names) {
+				h.Errorf("%s Settles = %#v, want NoScenario naming %s", e.Name, e.Settles, names)
 			}
 		}
 	})

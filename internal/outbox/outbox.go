@@ -51,8 +51,10 @@ type Options struct {
 // ActionEnded is called once per delivery, from the attempt that ended it,
 // at the attempt's due instant, after the outbox has removed the entry: a
 // snapshot cut between the two loses the report, never repeats the
-// delivery. c is the attempt's call, for the reporter's own write; the
-// call must not block on the outbox.
+// delivery. c is the attempt's call, for the reporter's own write, which
+// the kernel refuses once a reset or snapshot load has dropped the state the
+// delivery belonged to (kernel.Call.Withdrawn). The report must not block on
+// the outbox.
 type AlarmReporter interface {
 	ActionEnded(ctx context.Context, c *kernel.Call, req delivery.Request, at clock.Instant, o delivery.Outcome)
 }
@@ -64,8 +66,8 @@ type AlarmReporter interface {
 // (attempt.countsAsFailed), with the topic and the emulator instant the
 // attempt ended, after the outbox has recorded its outcome: a snapshot cut
 // between the two loses the count, never repeats it. c is the attempt's
-// call, for the reporter's own write; the call must not block on the
-// outbox.
+// call, withdrawn by a reset or load as AlarmReporter's is; the report must
+// not block on the outbox.
 type NotificationReporter interface {
 	NotificationFailed(ctx context.Context, c *kernel.Call, topic aws.ARN, at clock.Instant)
 }
@@ -216,11 +218,11 @@ func (e *engine) enqueue(req delivery.Request, cause ref.Cause, accepted clock.I
 			if inLane {
 				head, busy = st.nextInLane(l)
 			}
-			st.Entries[entry.ID] = entry
+			st.put(entry)
 			switch {
 			case !busy:
 				sched.Arm(key, accepted)
-			case !head.Running && inLaneBefore(&entry, &head) < 0:
+			case !head.Running && placeOf(&entry).compare(placeOf(&head)) < 0:
 				sched.Disarm(e.attempt.Key(timerID(scope, head.ID)))
 				sched.Arm(key, accepted)
 			}
@@ -295,15 +297,14 @@ func checkRequest(req delivery.Request) (aws.Scope, *RequestError) {
 // the Scheduler mechanisms, which run as the schedule's execution role and
 // render each attempt's payload from the invocation (scheduler.md 14.4.2,
 // 14.4.4); a Scheduler delivery has no Lambda sender. An events-to-events
-// delivery may run as the event bus target's RoleArn
-// (iam-enforcement-surfaces.md 8.4) and has no invocation. Every other
-// mechanism has neither.
+// or events-to-states delivery may run as the target's RoleArn
+// (asTargetRole) and has no invocation. Every other mechanism has neither.
 func checkPrincipal(req delivery.Request) *RequestError {
 	m := req.Mechanism
 	if m.Via() != ref.SchedulerTarget {
 		switch {
-		case req.As != nil && m != delivery.EventsToEvents:
-			return &RequestError{Field: "As", Reason: "is set, but only the Scheduler mechanisms and events-to-events run as a principal they name, and this delivery is " + m.String()}
+		case req.As != nil && !asTargetRole(m):
+			return &RequestError{Field: "As", Reason: "is set, but only the Scheduler mechanisms, events-to-events and events-to-states run as a principal they name, and this delivery is " + m.String()}
 		case req.Invocation != nil:
 			return &RequestError{Field: "Invocation", Reason: "is set, but only the Scheduler mechanisms render their payload from a schedule invocation, and this delivery is " + m.String()}
 		}

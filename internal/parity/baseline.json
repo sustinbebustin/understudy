@@ -110,6 +110,14 @@
       ]
     },
     {
+      "scenario": "events/SFN-09",
+      "steps": [
+        {"step": "01-target-without-role", "fixture": "events/SFN-09/01-target-without-role.json", "operation": "eventbridge.PutTargets", "outcome": {"kind": "match"}},
+        {"step": "02-target", "fixture": "events/SFN-09/02-target.json", "operation": "eventbridge.PutTargets", "outcome": {"kind": "match"}},
+        {"step": "03-put-events", "fixture": "events/SFN-09/03-put-events.json", "operation": "eventbridge.PutEvents", "outcome": {"kind": "match"}}
+      ]
+    },
+    {
       "scenario": "iam/IAM-EVAL-35",
       "steps": [
         {"step": "02-assumed-role", "fixture": "iam/IAM-EVAL-35/02-assumed-role.json", "operation": "iam.CreatePolicy", "outcome": {"kind": "match"}},

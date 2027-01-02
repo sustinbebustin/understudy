@@ -27,7 +27,11 @@ const (
 //
 // It is a write of its own after the outbox recorded the attempt, as
 // ActionEnded is: a snapshot cut between the two loses the count. A failed
-// write is logged, not returned: the delivery has failed either way.
+// write is logged, not returned: the delivery has failed either way. One
+// refused because a reset or snapshot load dropped the delivery's state
+// (kernel.Call.Withdrawn) is no failure and is not logged: the count goes
+// with that state. A reset that names the outbox without CloudWatch leaves
+// the metric, which then lacks it.
 func (s *Service) NotificationFailed(ctx context.Context, c *kernel.Call, topic aws.ARN, at clock.Instant) {
 	scope, err := aws.ScopeOf(topic)
 	if err != nil {
@@ -45,7 +49,7 @@ func (s *Service) NotificationFailed(ctx context.Context, c *kernel.Call, topic 
 		st.addPoint(snsNamespace, failedNotificationsMetric, dims, point, now)
 		return struct{}{}, nil
 	})
-	if werr != nil {
+	if werr != nil && !c.Withdrawn() {
 		s.k.Log().LogAttrs(ctx, slog.LevelError, "the metric write of a failed SNS delivery failed; the delivery has failed, and it is not counted in "+failedNotificationsMetric,
 			slog.String("topic", topic.String()), slog.String("error", werr.Message))
 	}

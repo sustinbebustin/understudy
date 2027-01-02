@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"pgregory.net/rapid"
 
@@ -114,6 +115,122 @@ func TestInputOutputProcessingMore(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A ".$" field is evaluated however deeply it is nested, arrays included
+// (stepfunctions-asl.md 4.3): an object that is an array element is a
+// template object, an array in an array is read the same way, and a string
+// element stays a literal, since only a field name can carry the suffix. No
+// exchange is recorded. The sources are spec#payload-template ("however
+// deeply nested") and AWS's guide, aws-doc dg/connect-ecs as archived on
+// 2023-11-18: `"Command.$": "$.commands"` in the ContainerOverrides array
+// "passes the commands from the state input to the container", and its
+// task-token example has "Value.$": "$$.Task.Token" two arrays down.
+func TestTemplateFieldsInArrays(t *testing.T) {
+	t.Run("Pass Parameters", func(t *testing.T) {
+		tests := []struct{ name, parameters, input, want string }{
+			{
+				"a path in an array element, with a control outside the array",
+				`{"top.$":"$.foo","list":[{"Name":"FOO","Value.$":"$.foo"}]}`,
+				`{"foo":"bar"}`, `{"top":"bar","list":[{"Name":"FOO","Value":"bar"}]}`,
+			},
+			{
+				"the guide's shape: an array in an object in an array, a context path",
+				`{"Overrides":{"ContainerOverrides":[{"Name":"container-name","Environment":[{"Name":"STATE","Value.$":"$$.State.Name"}]}]}}`,
+				`{}`, `{"Overrides":{"ContainerOverrides":[{"Name":"container-name","Environment":[{"Name":"STATE","Value":"S"}]}]}}`,
+			},
+			{
+				"an array directly in an array",
+				`{"list":[[{"x.$":"$.foo"}],[[{"y.$":"$.foo"}]]]}`,
+				`{"foo":"bar"}`, `{"list":[[{"x":"bar"}],[[{"y":"bar"}]]]}`,
+			},
+			{
+				"an intrinsic call",
+				`{"list":[{"upper.$":"States.Format('<{}>', $.foo)"}]}`,
+				`{"foo":"bar"}`, `{"list":[{"upper":"<bar>"}]}`,
+			},
+			{
+				// Only an object's field is evaluated: CDK refuses a path as
+				// an array element, "they must be used in objects"
+				// (aws-cdk-lib aws-stepfunctions json-path.ts resolveArray).
+				"string elements and plain members stay literal",
+				`{"list":["$.foo","$$.State.Name","States.UUID()",1,null,true,{"plain":"$.foo"},["$.foo",{"x.$":"$.foo"}],[],{}]}`,
+				`{"foo":"bar"}`, `{"list":["$.foo","$$.State.Name","States.UUID()",1,null,true,{"plain":"$.foo"},["$.foo",{"x":"bar"}],[],{}]}`,
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				d := newDriver(t, passMachine(`"Parameters":`+tt.parameters+`,`), rules())
+				d.start(tt.input)
+				o := d.runToEnd(10)
+				if s, ok := o.(asl.Succeeded); !ok || !equal(s.Output, decode(t, tt.want)) {
+					t.Fatalf("outcome = %#v, want output %s", o, tt.want)
+				}
+			})
+		}
+	})
+
+	// The payload of aws-samples/step-functions-workflows-collection
+	// parallel-agent-early-stopping, state "Generate Synthesis".
+	t.Run("Task Parameters and ResultSelector", func(t *testing.T) {
+		def := `{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke",
+			"Parameters":{"FunctionName":"` + functionArn + `","Payload":{"original_query.$":"$.query","agent_results":[{"result.$":"$.result","agent_id.$":"$.agent_id"}]}},
+			"ResultSelector":{"answers":[{"first.$":"$.Payload.agent_results[0].result"}]},"End":true}}}`
+		d := newDriver(t, def, rules())
+		d.answer = func(inv asl.InvokeLambda, at time.Time) asl.Event {
+			return asl.LambdaSucceeded{At: at, Task: inv.Task, Output: document.Map{{Key: "Payload", Value: inv.Payload}}}
+		}
+		d.start(`{"query":"q","result":"r1","agent_id":"a7"}`)
+		o := d.runToEnd(10)
+		payload := `{"original_query":"q","agent_results":[{"result":"r1","agent_id":"a7"}]}`
+		if got := d.invoked[0].Payload; !equal(got, decode(t, payload)) {
+			t.Errorf("the function received %s, want %s", encode(got), payload)
+		}
+		if got := detailJSON(t, d.event("TaskScheduled"), "parameters"); !equal(at(got, "Payload"), decode(t, payload)) {
+			t.Errorf("TaskScheduled parameters = %s, want Payload %s", encode(got), payload)
+		}
+		if s, ok := o.(asl.Succeeded); !ok || !equal(s.Output, decode(t, `{"answers":[{"first":"r1"}]}`)) {
+			t.Errorf("outcome = %#v, want the ResultSelector's array resolved", o)
+		}
+	})
+
+	t.Run("Parallel ResultSelector", func(t *testing.T) {
+		def := `{"StartAt":"P","States":{"P":{"Type":"Parallel","End":true,
+			"ResultSelector":{"in_list":[{"v.$":"$[0].r"}],"in_object":{"v.$":"$[0].r"}},
+			"Branches":[{"StartAt":"B","States":{"B":{"Type":"Pass","End":true}}}]}}}`
+		d := newDriver(t, def, rules())
+		d.start(`{"r":1}`)
+		o := d.runToEnd(50)
+		if s, ok := o.(asl.Succeeded); !ok || !equal(s.Output, decode(t, `{"in_list":[{"v":1}],"in_object":{"v":1}}`)) {
+			t.Fatalf("outcome = %#v, want both members resolved", o)
+		}
+	})
+
+	t.Run("Map ItemSelector", func(t *testing.T) {
+		def := `{"StartAt":"M","States":{"M":{"Type":"Map","End":true,
+			"ItemSelector":{"wrap":[{"v.$":"$$.Map.Item.Value","i.$":"$$.Map.Item.Index"}]},
+			"ItemProcessor":{"StartAt":"I","States":{"I":{"Type":"Pass","End":true}}}}}}`
+		d := newDriver(t, def, rules())
+		d.start(`["a","b"]`)
+		want := `[{"wrap":[{"v":"a","i":0}]},{"wrap":[{"v":"b","i":1}]}]`
+		o := d.runToEnd(100)
+		if s, ok := o.(asl.Succeeded); !ok || !equal(s.Output, decode(t, want)) {
+			t.Fatalf("outcome = %#v, want %s", o, want)
+		}
+	})
+}
+
+// TestASL21MissingPathInTemplateArray: a ".$" path in an array element that
+// selects nothing fails as the same field outside an array does
+// (stepfunctions-asl.md 4.6), naming the field as written. AWS's answer
+// inside an array is unrecorded.
+func TestASL21MissingPathInTemplateArray(t *testing.T) {
+	// inferred, ASL-21
+	d := newDriver(t, passMachine(`"Parameters":{"list":[{"v.$":"$.nope"}]},`), rules())
+	d.start(`{"a":1}`)
+	want := runtimePrefix("S", 2) + `The JSONPath '$.nope' specified for the field 'v.$' could not be found in the input '{"a":1}'`
+	failedWith(t, d.runToEnd(10), "States.Runtime", func(c string) bool { return c == want })
+	d.wantShape("ASL-21", "ExecutionStarted 1<-0", "PassStateEntered 2<-0", "ExecutionFailed 3<-2")
 }
 
 // An OutputPath through a missing member fails with the recorded "Missing

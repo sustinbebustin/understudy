@@ -10,6 +10,7 @@ Scope: what an implementer of Step Functions needs to run Step Functions state m
 |---|---|
 | [Spec] | The ASL specification. It describes "the interpreter" generically; where AWS documents or records something else, AWS wins (section 14). |
 | [D] | AWS documentation: Developer Guide pages `dg/<page>` = `https://docs.aws.amazon.com/step-functions/latest/dg/<page>.html`, API Reference pages `api/<page>` = `https://docs.aws.amazon.com/step-functions/latest/apireference/<page>.html`. |
+| [B] | A post on the AWS Compute Blog, cited by title and URL. AWS's words, but neither its reference documentation nor a recording. |
 | [S] | The Smithy model, cited by shape id (`com.amazonaws.sfn#StartExecutionInput`). |
 | [R] | Third-party-recorded: a LocalStack snapshot whose entry in the sibling `*.validation.json` carries a `last_validated_date`, i.e. it was recorded against real AWS. Cited as `localstack@8b9a79f v2/<file>:L<n>`, where `v2/` stands for `tests/aws/services/stepfunctions/v2/` and the line is in the `.snapshot.json`. Templates are cited as `localstack@8b9a79f templates/<file>` (`tests/aws/services/stepfunctions/templates/`). |
 | [R-nv] | A LocalStack snapshot entry without a validation date. A hint only. |
@@ -166,6 +167,14 @@ Pass uses `InputPath`, `Parameters` (or `Result`), `ResultPath`, `OutputPath`. C
 
 A payload template (`Parameters`, `ResultSelector`, `ItemSelector`, and JSONPath `Assign`) is a JSON object processed recursively; a field whose name ends in `.$` is renamed without the suffix and its value is a Path (`$...`, applied to the template's input), a context Path (`$$...`, applied to the context object), a variable reference (`$name...`), or an intrinsic function ([Spec] [spec#payload-template](https://states-language.net/spec.html#payload-template); [D] [dg/workflow-variables](https://docs.aws.amazon.com/step-functions/latest/dg/workflow-variables.html)). After renaming, field names must be unique ([Spec] same). Values without `.$` are copied literally even when they look like paths (`"not-evaluated": "$customerName"` stays a string, [D] [dg/transforming-data](https://docs.aws.amazon.com/step-functions/latest/dg/transforming-data.html)).
 
+"Recursively" goes through arrays: a `.$` field of an object that is an array element is evaluated, at any depth. No exchange records it (no recorded definition, LocalStack's or understudy's, has a `.$` key inside an array of a template); the sources are:
+
+- [Spec] "If any field within the Payload Template (however deeply nested) has a name ending with the characters ".$", its value is transformed according to the following rules and the field is renamed to strip the ".$" suffix" ([spec#payload-template](https://states-language.net/spec.html#payload-template)).
+- [D] `dg/connect-ecs` as archived on 2023-11-18 ([web.archive.org](https://web.archive.org/web/20231118134812/https://docs.aws.amazon.com/step-functions/latest/dg/connect-ecs.html); the live page now shows JSONata): `"Overrides": {"ContainerOverrides": [{"Name": "container-name", "Command.$": "$.commands"}]}`, followed by "The `"Command.$": "$.commands"` line in `ContainerOverrides` passes the commands from the state input to the container"; its task-token example has a context path two arrays down, `"ContainerOverrides":[{"Name":"container-name","Environment":[{"Name":"TASK_TOKEN_ENV_VARIABLE","Value.$":"$$.Task.Token"}]}]`.
+- [C] AWS CDK renders such templates (`aws-cdk` main, `packages/aws-cdk-lib/aws-stepfunctions/lib/private/json-path.ts`, `resolveArray`, retrieved 2026-12-24): an object in an array is rendered as a template object and an array in an array recursively, while a path as an array element is refused, `Cannot use JsonPath fields in an array, they must be used in objects`, because "there is no key to append a '.$' to". So a string element such as `"$.x"` is a literal.
+
+UNVERIFIED: the diagnostic (message and location) for a `.$` field inside an array whose value is no path or intrinsic call, and the cause when its path selects nothing (ASL-21). understudy gives those of the same field outside an array (3.5, 4.6), at the template's location.
+
 Key order of the produced object is not the template order in every recording:
 
 - template `{"FunctionName.$", "Payload": {"ThisContextObject.$", "ThisState.$"}}` produced `{"Payload": {"ThisContextObject", "ThisState"}, "FunctionName"}` (localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L10406-L10440 [R 2023-10-24]; template `templates/scenarios/statemachines/lambda_service_invoke_with_retry_extended_input.json5`);
@@ -185,16 +194,23 @@ Paths "follow JsonPath syntax" ([D] [dg/amazon-states-language-paths](https://do
 | Construct | Example | Evidence |
 |---|---|---|
 | bracket for non-shorthand names | `$.abc.['def ghi']`; escapes `$.store\.book`, `$.foo\@bar` | [D] paths page; [Spec] [spec#ref-paths](https://states-language.net/spec.html#ref-paths) |
-| quote escapes in brackets | `$['Test\\\"\"Name\"']` read the key `Test\""Name"` | localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L27682-L27703 [R 2025-02-02] |
+| backslash before `"` in a single-quoted bracket name | `$['Test\""Name"']`, as decoded from the definition's JSON (one backslash), read the key `Test\""Name"` (one backslash): the backslash is part of the name | localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L27667, templates/scenarios/statemachines/escape_sequences_jsonpath.json5 [R 2025-02-02] |
 | index, negative slice, union | `$.vals[0]`, `$.vals[-3:]` -> `[30,40,50]`, `$.a[0,1]` -> `[1,2]` | [Spec] [spec#payload-template](https://states-language.net/spec.html#payload-template), [spec#using-inputpath-parameters-resultselector-resultpath-and-outputpath](https://states-language.net/spec.html#using-inputpath-parameters-resultselector-resultpath-and-outputpath) |
 | slice | `$.a[0:2]` -> `[1,2]` | [D] [dg/input-output-inputpath-params](https://docs.aws.amazon.com/step-functions/latest/dg/input-output-inputpath-params.html) |
 | wildcard, flatten | `$[*][*]` | [D] paths page |
 | recursive descent | `$.order..product` | [D] [dg/workflow-variables](https://docs.aws.amazon.com/step-functions/latest/dg/workflow-variables.html) |
 | filter | `$.users[?(@.status == 0)]` -> `[{"year":1997,"status":0}]` | localstack@8b9a79f v2/base/test_base.snapshot.json:L1066 [R 2024-02-07] |
+| filter, bare word after `==` | `$..interests[?(@.category==home)]` gives the elements whose `category` is the string `"home"`, in order | [B] [Using JSONPath effectively in AWS Step Functions](https://aws.amazon.com/blogs/compute/using-jsonpath-effectively-in-aws-step-functions/) (2021-10-14): the `InputPath` of its deployed state machine, whose state with that path finished in the output the post shows, and a screenshot of the console's data flow simulator with the path's input and result. The value is the simulator's: that an execution selects the same is UNVERIFIED (ASL-19) |
 | index | `$.items[10]` of 11 items is `{"item_key": 10}` | same file L1360 [R 2024-08-16] |
 | wildcard or slice where the path is missing | `$[*]`, `$.items[*]`, `$.items[1:]`, `$.item.items[1:5].itemValue` on `{}` all give `[]`, no error | same file L1432-L2180 [R 2025-04-01] |
 
 A multi-value result is gathered into an array ([Spec] [spec#using-inputpath-parameters-resultselector-resultpath-and-outputpath](https://states-language.net/spec.html#using-inputpath-parameters-resultselector-resultpath-and-outputpath)). The recorded failure texts (`No results for path: $['x']`, `Missing property in path $['no']`) are those of the Java Jayway JsonPath library; inference only, but a strong hint for edge semantics such as definite versus indefinite paths. Creation accepts `..`, unions, negative indexes, `length()`, `&&` filters and `[*]` (ASL-19, recorded 2026-11-03); `$.a.length()` then fails at run time, unlike Jayway, with `States.Runtime` `The JSONPath '$.a.length()' specified for the field 'len.$' could not be found in the input '...'`. UNVERIFIED: what the other constructs return; the recording's `length()` failure ended the execution first (ASL-19).
+
+UNVERIFIED: a backslash before a single quote, a backslash or any other character in a bracket name, any backslash in a double-quoted name, and any in a filter's quoted string (ASL-19). The one recorded escape fits both "a backslash is never an escape in quotes" and "it escapes only the closing quote and itself". understudy keeps the recorded backslash and drops the others, taking the next character literally.
+
+AWS's sample repositories use the bare word too, reading its result as an array (aws-samples/step-functions-workflows-collection `textract-analyze-expense-tf`: `$.Labels[?(@.Name==Receipt)]`, then a Choice on `$.receipt[0].Confidence`; `parallel-translate`; aws-samples/aws-stepfunctions-examples `app-dataquality-using-lambda`), and two more forms without showing what they return: a path on the right (`parallel-agent-early-stopping`: `$.approaches[?(@.workerId == $.agent_id)].approach`) and several names in a bracket (`s3-glacier-multi-file-restore-sam`: `$.[*].['bucket', 'key']`). UNVERIFIED (ASL-19): that creation accepts these three forms; whether a bare word and a quoted string compare alike; a bare word after another operator, or holding more than letters and `_`; whether a path on the right is resolved, and against which root; what several names project. understudy runs the bare word after `==` and refuses the rest with `UNSUPPORTED_BY_UNDERSTUDY`.
+
+The same page bars "lexical operators, which are non-symbolic, such as `subsetof`" and "filtering by regular expression or by referencing another value in the JSON structure" from Reference Paths, which suggests that Paths have them ([D] [dg/amazon-states-language-paths](https://docs.aws.amazon.com/step-functions/latest/dg/amazon-states-language-paths.html); inference). UNVERIFIED (ASL-19): whether creation accepts, and what an execution returns for, a filter with a word operator (`in`, `subsetof`) or a regular expression (`=~`), one testing for a member (`[?(@.b)]`, `[?(!@.b)]`), one with the member on the right (`[?(1 == @.b)]`), one reading `@` through a wildcard, slice, union or `..`, and `=` for `==`. understudy refuses them with `UNSUPPORTED_BY_UNDERSTUDY`. Also UNVERIFIED (ASL-19): a space after a path, as in the `"$$.Execution.Name "` of aws-samples/aws-stepfunctions-examples `app-decompose-for-parallelism`, which understudy refuses as an invalid path.
 
 ### 4.6 Runtime path errors (all recorded)
 
@@ -355,6 +371,8 @@ On an error, retriers are scanned in order and the first whose `ErrorEquals` con
 
 For the k-th retry of one retrier (k = 1, 2, ...): `d_k = IntervalSeconds * BackoffRate^(k-1)`, capped at `MaxDelaySeconds` when set. With `JitterStrategy: FULL` the actual wait is random "between 0 and" `d_k` ([D] [dg/concepts-error-handling](https://docs.aws.amazon.com/step-functions/latest/dg/concepts-error-handling.html): Interval 2, Backoff 2 gives 0-2, 0-4, 0-8 s; Interval 3, Backoff 2, MaxDelay 5 gives 3, 5, 5 s). Retries count as state transitions ([D]). Recorded (ASL-10, 2026-11-03): each delay is floored to whole seconds (Interval 1, Backoff 1.5 waited 1, 1, 2, 3 s); `MaxDelaySeconds` caps as documented (2, 5, 5, 5 s); `FULL` delays were whole seconds within [0, cap] (4, 6, 11, 6, 24, 74 s against 4, 8, 16, 32, 64, 128); a retried Parallel writes no `ParallelStateFailed` between attempts, each attempt a new `ParallelStateStarted` pointing at the previous attempt's last event, and after the last `ParallelStateFailed` then `ExecutionFailed` with the branch's error. UNVERIFIED: `FULL`'s distribution, and whether the cap applies before or after jitter (one sample) (ASL-10). The recorded retry histories have masked timestamps (localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L13658 [R 2024-02-23]).
 
+`IntervalSeconds` 0, which AWS accepts (3.7, ASL-01), makes every `d_k` 0 by the formula, with or without `MaxDelaySeconds` and `FULL` jitter: the retries follow one another without a wait until `MaxAttempts`, which may be 99,999,999 (3.7), or the 25,000-event history limit (11.1) ends them. No AWS run of such a retrier is recorded. UNVERIFIED: that AWS waits nothing between zero-interval retries, and that it still does past retry 1,024, where `2.0^(k-1)` leaves the range of a double (ASL-22). An implementation in floating point must keep the zero there: `0 * +Inf` is NaN, not 0, and so is a `FULL` draw of 0 times an overflowed `d_k`.
+
 ### 8.4 Catch and error output
 
 A catcher has `ErrorEquals` and `Next` (required), `ResultPath` (JSONPath, default `$`), `Assign`, and `Output` (JSONata) ([Spec] [spec#fallback-states](https://states-language.net/spec.html#fallback-states); [L] `j2119:L52-L54`). Retriers run first; a catcher applies when they do not resolve the error ([Spec]). The error output is `{"Error": <name>, "Cause": <text>}`, `Error` first in every recording (localstack@8b9a79f v2/error_handling/test_states_errors.snapshot.json:L77 [R 2024-03-21]); `Cause` is documented as "usually" present ([D]). Without a cause the error output holds `"Cause":null`, `Error` first (a Fail state without `Cause`, ASL-13), except a `States.Timeout`, whose output holds `"Cause":""` (ASL-11; both recorded 2026-11-03).
@@ -386,11 +404,12 @@ A catcher has `ErrorEquals` and `Next` (required), `ResultPath` (JSONPath, defau
 - Result: array of iteration outputs in item order ([Spec] [spec#writing-results](https://states-language.net/spec.html#writing-results)).
 - `MaxConcurrency` 0 = unbounded, 1 = sequential in order ([Spec] [spec#map-state-concurrency](https://states-language.net/spec.html#map-state-concurrency)); Inline mode "supports up to 40 concurrent iterations" ([D]). `MaxConcurrencyPath` `0` and `1` succeed (localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L15714-L16026 [R 2024-06-19]).
 - Any iteration failure fails the Map and stops the others ([D]); `Retry` on the Map re-runs every iteration ([D]).
-- `Iterator` and `ItemProcessor` produce the same history (`test_map_state_legacy` and `test_map_state` in the same file, L4021 and L735 [R 2023-07]).
+- `Iterator` and `ItemProcessor` produce the same history (`test_map_state_legacy` and `test_map_state` in the same file, L4021 and L735 [R 2023-07]). `Iterator` takes `ProcessorConfig` too: with `{"Mode": "INLINE"}` it is accepted and runs inline, alone and with either `Parameters` or `ItemSelector` (`test_map_state_legacy_config_inline`, `_inline_parameters` and `_inline_item_selector` in the same file, L12066, L12623 and L12848 [R 2024-02-08]).
+- `ProcessorConfig` under `ItemProcessor` is optional and its `Mode` defaults to `INLINE` ([D] [dg/state-map-inline](https://docs.aws.amazon.com/step-functions/latest/dg/state-map-inline.html)). UNVERIFIED: the same default under `Iterator`, whose recordings all state `Mode` (ASL-23). UNVERIFIED: the message and location for a `Mode` that is neither `INLINE` nor `DISTRIBUTED`, under either field (ASL-23). understudy locates it at `.../ProcessorConfig/Mode`; the one recorded `Mode` diagnostic, Distributed Map in Express, leaves `ProcessorConfig` out (3.4).
 
 ### 9.3 Distributed Map
 
-`ProcessorConfig: {"Mode": "DISTRIBUTED", "ExecutionType": ...}` runs each item (or batch) as a child execution, writes `MapRunStarted`/`MapRunSucceeded`/`MapRunFailed` events and creates a Map Run resource (`DescribeMapRun`, `ListMapRuns`, `UpdateMapRun`); it adds `ItemReader` (S3 `getObject`, `listObjectsV2`, CSV/JSON/JSONL/Parquet/manifest, `MaxItems`), `ItemBatcher` (`MaxItemsPerBatch`, `MaxInputBytesPerBatch`, `BatchInput`), `ResultWriter` (S3 `putObject`, `WriterConfig`), failure tolerance and labels ([D] [dg/state-map-distributed](https://docs.aws.amazon.com/step-functions/latest/dg/state-map-distributed.html), [dg/input-output-itemreader](https://docs.aws.amazon.com/step-functions/latest/dg/input-output-itemreader.html), [dg/input-output-itembatcher](https://docs.aws.amazon.com/step-functions/latest/dg/input-output-itembatcher.html), [dg/input-output-resultwriter](https://docs.aws.amazon.com/step-functions/latest/dg/input-output-resultwriter.html)). Recorded `ItemReader` failures are `MapRunFailed {"error": "States.ItemReaderFailed", "cause": "CSV headers cannot contain duplicates."}` and similar (localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L9325, L9714, L14345 [R 2023-09-21, 2024-03-25]). Exceeding the tolerance gives `States.ExceedToleratedFailureThreshold`, `The specified tolerated failure threshold was exceeded` (localstack@8b9a79f v2/test_state/test_state_configuration.snapshot.json:L478 [R 2025-11-18], through `TestState`).
+`ProcessorConfig: {"Mode": "DISTRIBUTED", "ExecutionType": ...}` runs each item (or batch) as a child execution, writes `MapRunStarted`/`MapRunSucceeded`/`MapRunFailed` events and creates a Map Run resource (`DescribeMapRun`, `ListMapRuns`, `UpdateMapRun`); it adds `ItemReader` (S3 `getObject`, `listObjectsV2`, CSV/JSON/JSONL/Parquet/manifest, `MaxItems`), `ItemBatcher` (`MaxItemsPerBatch`, `MaxInputBytesPerBatch`, `BatchInput`), `ResultWriter` (S3 `putObject`, `WriterConfig`), failure tolerance and labels ([D] [dg/state-map-distributed](https://docs.aws.amazon.com/step-functions/latest/dg/state-map-distributed.html), [dg/input-output-itemreader](https://docs.aws.amazon.com/step-functions/latest/dg/input-output-itemreader.html), [dg/input-output-itembatcher](https://docs.aws.amazon.com/step-functions/latest/dg/input-output-itembatcher.html), [dg/input-output-resultwriter](https://docs.aws.amazon.com/step-functions/latest/dg/input-output-resultwriter.html)). Recorded `ItemReader` failures are `MapRunFailed {"error": "States.ItemReaderFailed", "cause": "CSV headers cannot contain duplicates."}` and similar (localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L9325, L9714, L14345 [R 2023-09-21, 2024-03-25]). Exceeding the tolerance gives `States.ExceedToleratedFailureThreshold`, `The specified tolerated failure threshold was exceeded` (localstack@8b9a79f v2/test_state/test_state_configuration.snapshot.json:L478 [R 2025-11-18], through `TestState`). The deprecated `Iterator` takes `{"Mode": "DISTRIBUTED", "ExecutionType": "STANDARD"}` as well and writes the same Map Run events (localstack@8b9a79f v2/scenarios/test_base_scenarios.snapshot.json:L12263, L12383, L12503 [R 2024-02-08]).
 
 ### 9.4 Tolerated failure fields outside Distributed mode
 
@@ -541,6 +560,7 @@ From terraform-provider-aws v6.68.0 sfn/state_machine.go:
 | `sfn.choice.missing-variable` | `States.Runtime` | aws-recorded (ASL-08, 2026-11-03) | 6.4 | ASL-08 | switch |
 | `sfn.choice.no-match` | `States.Runtime`, terminal | aws-recorded (ASL-08, 2026-11-03) | 6.4 | ASL-08 | switch |
 | `sfn.payload.key-order` | template order | differs from AWS: a hash-like order (ASL-02, 2026-11-03) | 4.3 | ASL-02 | coverage note (GetExecutionHistory, ASL-02) |
+| `sfn.payload.array-field-errors` | the diagnostic and the missing-path cause of the same `.$` field outside an array, at the template's location | inferred; that the field is evaluated is aws-doc | 4.3 | ASL-21 | coverage notes (CreateStateMachine, ValidateStateMachineDefinition, StartExecution, ASL-21) |
 | `sfn.history.concurrent-order` | branch or item index first, then step, for steps due at the same instant | aws-recorded for the runs of ASL-13 (2026-11-03) | 9.1, 11.2 | ASL-13 | coverage note (GetExecutionHistory, ASL-13) |
 | `sfn.intrinsic.format-container` | Java `Map.toString`/`List.toString`; decimals as Java's `Double.toString` | third-party-recorded; numbers aws-recorded (ASL-06, 2026-11-03) | 5.2 | ASL-06 | implemented as recorded |
 | `sfn.intrinsic.integer-rounding` | half up, `floor(x + 0.5)` | third-party-recorded | 5.3 | ASL-06 (other functions) | implemented as documented |
@@ -885,16 +905,49 @@ asl_validate ASL-18/06-sibling-branch '{"StartAt":"P","States":{"P":{"Type":"Par
 
 Expected: codes, messages and locations; whether 05 and 06 are definition errors or run-time errors. Teardown: none (validation creates nothing).
 
-**ASL-19. JSONPath dialect** (settles 4.5). USD 0.00, 5 minutes.
+**ASL-19. JSONPath dialect** (settles 4.5). Under USD 0.01, 15 minutes. Steps 00 and 01 are the 2026-11-03 run, whose one state held every path: `$.a.length()` failed at run time, `States.Runtime` (4.5), before any other value was written. So each path now has a machine of its own.
 
 ```sh
-asl_create ASL-19/00-create jp '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{
- "desc.$":"$..id","union.$":"$.a[0,2]","neg.$":"$.a[-1]","and.$":"$.o[?(@.x > 1 && @.y == 2)]","star.$":"$.o[*].x"},"End":true}}}'
-asl_run ASL-19/01 jp '{"a":[1,2,3],"o":[{"id":1,"x":1,"y":2},{"id":2,"x":2,"y":2}]}'
-asl_rm jp
+jp() {  # jp <step> <input> <path as the content of a JSON string>
+  asl_create "ASL-19/$1-create" "jp$1" '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{"v.$":"'"$3"'"},"End":true}}}'
+  asl_run "ASL-19/$1" "jp$1" "$2"
+  asl_rm "jp$1"
+}
+one='{"a":[1,2,3],"o":[{"id":1,"x":1,"y":2},{"id":2,"x":2,"y":2}]}'
+jp 02-descend  "$one" '$..id'
+jp 03-union    "$one" '$.a[0,2]'
+jp 04-negative "$one" '$.a[-1]'
+jp 05-and      "$one" '$.o[?(@.x > 1 && @.y == 2)]'
+jp 06-or       "$one" '$.o[?(@.x > 1 || @.y == 2)]'
+jp 07-star     "$one" '$.o[*].x'
+jp 08-script   "$one" '$.a[(@.length-1)]'
+jp 09-space    "$one" '$$.Execution.Name '
+# Backslashes in quotes. \u0027 is a single quote; the input holds both keys each path may name.
+esc='{"it\u0027s":1,"it\\\u0027s":2,"a\\b":3,"a\\\\b":4,"cd":5,"c\\d":6,"e\"f":7,"e\\\"f":8,"q":[{"b":"x\"y"},{"b":"x\\\"y"}]}'
+jp 10-esc-single "$esc" '$..[\u0027it\\\u0027s\u0027]'
+jp 11-esc-pair   "$esc" '$..[\u0027a\\\\b\u0027]'
+jp 12-esc-other  "$esc" '$..[\u0027c\\d\u0027]'
+jp 13-esc-double "$esc" '$..[\"e\\\"f\"]'
+jp 14-esc-filter "$esc" '$.q[?(@.b == \u0027x\\\"y\u0027)]'
+# Filters other than one comparison of a member with a literal, and several names in a bracket.
+lit='{"pick":"red","o":[{"id":1,"s":"red","t":"x"},{"id":2,"s":"blue","t":"blue"},{"id":3,"s":"us-east-1","t":"x"},{"id":4,"s":"$.pick","t":"x"},{"id":5,"s":"@.t"}]}'
+jp 15-word      "$lit" '$.o[?(@.s==red)].id'
+jp 16-quoted    "$lit" '$.o[?(@.s == \u0027red\u0027)].id'
+jp 17-word-ne   "$lit" '$.o[?(@.s != red)].id'
+jp 18-hyphen    "$lit" '$.o[?(@.s == us-east-1)].id'
+jp 19-path      "$lit" '$.o[?(@.s == $.pick)].id'
+jp 20-current   "$lit" '$.o[?(@.s == @.t)].id'
+jp 21-names     "$lit" '$.o[*].[\u0027id\u0027, \u0027s\u0027]'
+jp 22-exists    "$lit" '$.o[?(@.t)].id'
+jp 23-not       "$lit" '$.o[?(!@.t)].id'
+jp 24-regex     "$lit" '$.o[?(@.s =~ /R.D/i)].id'
+jp 25-in        "$lit" '$.o[?(@.s in [\u0027red\u0027,\u0027blue\u0027])].id'
+jp 26-left      "$lit" '$.o[?(\u0027red\u0027 == @.s)].id'
+jp 27-one-equal "$lit" '$.o[?(@.s = \u0027red\u0027)].id'
+jp 28-wild      "$lit" '$.o[?(@[*] == \u0027red\u0027)].id'
 ```
 
-Expected: whether creation accepts each construct (record the create error if not, then remove that key and retry), and each value. The 2026-11-03 run also had `"len.$":"$.a.length()"`: creation accepted it and the run failed on it, `States.Runtime` (4.5), before any other value was written; it is dropped here.
+Expected: whether creation accepts each path, and its value or run-time error. A refused creation is the step's answer: its `asl_run` then fails to start and records nothing. Teardown: `jp` removes each machine it creates.
 
 **ASL-20. Map sibling abort for Task and nested siblings** (settles the Map half of 9.1 beyond Wait siblings, and 9.2 "stops the others"). Under USD 0.01, 10 minutes. ASL-13 recorded only siblings waiting in a Wait; this case fails item 0 while item 1 waits on a pending Lambda call, item 2 on an activity no worker polls, item 3 inside a nested Parallel and item 4 inside a nested Map. It adds a function, its role and an inline policy on `$P-sfn`, all removed in its teardown.
 
@@ -933,6 +986,53 @@ aws iam delete-role --role-name "$P-asl20-fn"
 ```
 
 Expected, read from `01-history.http` per iteration index: the events each sibling gets after item 0's `FailStateEntered` (for item 1 a `TaskStateAborted` or nothing after `TaskStarted`, for item 2 the same after `ActivityScheduled`, for item 3 `ParallelStateAborted` and the inner `WaitStateAborted`, for item 4 `MapStateAborted` and its iterations' `MapIterationAborted` and `WaitStateAborted`), in what order, and which event each points at; and from `02-function-log`, whether the Lambda call still ran to `end` (9.1: running Lambda functions are not stopped). The answers mark the Map sibling line of 9.1 recorded for Task and nested siblings; until then understudy's abort of those siblings is inferred from the Wait case.
+
+**ASL-21. `.$` fields in objects inside arrays of a payload template** (settles 4.3 for arrays, `sfn.payload.array-field-errors`). USD 0.00, 5 minutes, no resources beyond the machines.
+
+```sh
+asl_validate ASL-21/01-invalid-in-array '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{"list":[{"Value.$":"not a path"}]},"End":true}}}'
+asl_validate ASL-21/02-invalid-nested '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{"list":[1,[{"x.$":"nope"}]]},"End":true}}}'
+asl_validate ASL-21/03-duplicate-in-array '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{"list":[{"a":1,"a.$":"$.b"}]},"End":true}}}'
+asl_validate ASL-21/04-string-element '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{"list":["not a path","States.Format("]},"End":true}}}'
+asl_create ASL-21/05-create tplarr '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{"top.$":"$.foo","list":[{"Name":"FOO","Value.$":"$.foo","ctx.$":"$$.State.Name","fn.$":"States.Format('"'"'<{}>'"'"', $.foo)"},"$.foo",["$.foo",{"x.$":"$.foo"}]]},"End":true}}}'
+asl_run ASL-21/06-run tplarr '{"foo":"bar"}'
+asl_create ASL-21/07-create-missing tplmiss '{"StartAt":"A","States":{"A":{"Type":"Pass","Parameters":{"list":[{"v.$":"$.nope"}]},"End":true}}}'
+asl_run ASL-21/08-missing tplmiss '{"a":1}'
+asl_rm tplarr tplmiss
+```
+
+Expected: `06-run-describe` output `{"top":"bar","list":[{"Name":"FOO","Value":"bar","ctx":"A","fn":"<bar>"},"$.foo",["$.foo",{"x":"bar"}]]}`, member order aside (4.3), which marks the array paragraph of 4.3 recorded; from `01` to `03` the code, message and location of each diagnostic, and from `04` whether a string element is left unchecked (`OK`); from `08-missing` the error name and the cause's text. A difference from understudy's reuse of the texts of 3.5 and 4.6 is a finding.
+
+**ASL-22. Zero-interval retries** (settles 8.3 for `IntervalSeconds` 0). About 2,100 state transitions: USD 0.00 after the monthly free tier, USD 0.05 if the free tier is used up; 10 minutes. ASL-01 recorded only that validation accepts `IntervalSeconds` 0; this case runs such a retrier past retry 1,024, where the default `BackoffRate` 2.0 raised to the retry count leaves the range of a double.
+
+```sh
+asl_create ASL-22/00-create zr "$(jq -nc '{StartAt:"P",States:{P:{Type:"Parallel",Branches:[{StartAt:"F",States:{F:{Type:"Fail",Error:"E1",Cause:"c"}}}],Retry:[{ErrorEquals:["E1"],IntervalSeconds:0,MaxAttempts:1030}],End:true}}}')"
+X=$(aws stepfunctions start-execution --state-machine-arn "$(asl_arn zr)" --query executionArn --output text)
+for _ in $(seq 1 150); do   # at most 5 minutes: a retry that never comes must not hold the session
+  [ "$(aws stepfunctions describe-execution --execution-arn "$X" --query status --output text)" = RUNNING ] || break
+  sleep 2
+done
+rec ASL-22/01-describe aws stepfunctions describe-execution --execution-arn "$X"
+rec ASL-22/02-history-first aws stepfunctions get-execution-history --execution-arn "$X" --max-results 20
+rec ASL-22/03-history-last aws stepfunctions get-execution-history --execution-arn "$X" --reverse-order --max-results 20
+aws stepfunctions stop-execution --execution-arn "$X" >/dev/null 2>&1   # only needed if it is still running
+asl_rm zr
+```
+
+Expected: `01-describe` is `FAILED` with error `E1`; in `02-history-first`, the time from each `FailStateEntered` to the next `ParallelStateStarted` is processing time only (ASL-10 measured 30-50 ms on top of each whole-second delay); in `03-history-last`, retries 1,025 to 1,030 ran with the same gap and the history ends with `ParallelStateFailed` and `ExecutionFailed` as events 2,065 and 2,066. If the execution is still `RUNNING` after the loop, AWS stopped retrying somewhere: note which retry the last `ParallelStateStarted` is and how long it has waited.
+
+**ASL-23. ProcessorConfig edges** (settles 9.2: an omitted `Mode` under `Iterator`, an unknown `Mode`). USD 0.00, 5 minutes.
+
+```sh
+pc() { jq -nc --arg f "$1" --argjson c "$2" '{StartAt:"M",States:{M:{Type:"Map",MaxConcurrency:1,($f):{ProcessorConfig:$c,StartAt:"I",States:{I:{Type:"Pass",End:true}}},End:true}}}'; }
+asl_validate ASL-23/01-iterator-bad-mode "$(pc Iterator '{"Mode":"BOGUS"}')"
+asl_validate ASL-23/02-item-processor-bad-mode "$(pc ItemProcessor '{"Mode":"BOGUS"}')"
+asl_create ASL-23/03-create-iterator-no-mode pcfg "$(pc Iterator '{}')"
+asl_run ASL-23/04 pcfg '["Hello","World"]'
+asl_rm pcfg
+```
+
+Expected: the message and location of 01 and 02, and whether the location names `ProcessorConfig`; whether 03 is accepted, and if so an inline history in 04 (`MapIterationStarted`, no `MapRunStarted`) with output `["Hello","World"]`.
 
 ### 16.3 Teardown for the session
 

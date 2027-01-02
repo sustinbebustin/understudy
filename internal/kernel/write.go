@@ -181,7 +181,9 @@ func (e *DeliverError) Unwrap() error { return e.Err }
 // cell's lock, with now read under the lock (the commit instant). A
 // cell that reset or snapshot load retired is resolved again, so a long poll
 // survives both. When fn returns an error the state must be unchanged
-// (validate first, mutate last) and no effect runs.
+// (validate first, mutate last) and no effect runs. A call its caller
+// withdrew (Target.Withdrawn, Call.WithdrawWhen) answers RequestAborted
+// without running fn.
 //
 // The call is marked as holding while fn runs: a nested Write, or an Invoke
 // made from fn, returns Internal naming the attempt and the holding call
@@ -266,6 +268,11 @@ func commit[S any](c *Call, cell *store.Cell[S], fn func(s *S, now clock.Instant
 	return store.Update(cell, func(s *S) (committed, bool) {
 		if cell.Retired() {
 			return committed{retired: true}, false
+		}
+		// Asked here, under the gate's shared side, a reset or snapshot load
+		// cannot land between the answer and the write (Target.Withdrawn).
+		if c.Withdrawn() {
+			return committed{err: withdrawal()}, false
 		}
 		tx := &Tx{k: k, now: k.clock.Now()}
 		if err := fn(s, tx.now, tx); err != nil {

@@ -14,7 +14,7 @@ import (
 func TestSchedulerEntryKeyRoundTrip(t *testing.T) {
 	c := codec()
 	plain := newState(aws.Scope{})
-	plain.Entries["d-1"] = schedulerEntry()
+	plain.put(schedulerEntry())
 	data, err := c.Marshal(&plain)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
@@ -27,7 +27,7 @@ func TestSchedulerEntryKeyRoundTrip(t *testing.T) {
 	st := newState(aws.Scope{})
 	e := schedulerEntry()
 	e.Request.Invocation.Key = &key
-	st.Entries["d-1"] = e
+	st.put(e)
 	data, err = c.Marshal(&st)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)

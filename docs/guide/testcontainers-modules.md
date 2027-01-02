@@ -224,6 +224,21 @@ Two more publish addresses do not work, and start does not refuse them up front:
 
 `0.0.0.0` with the token option works in all three.
 
+## SNS links
+
+understudy does not know the host port the module publishes it at. The `SigningCertURL` and `UnsubscribeURL` of a message the test publishes are on the endpoint the test used, and work. Those of a message another service publishes, such as an S3 notification or an EventBridge rule, are on `http://127.0.0.1:4566`, understudy's address inside its container, where the test process gets a refused connection. To follow one from the test, keep its path and query and put them on the module's endpoint:
+
+```python
+from urllib.parse import urlsplit
+
+
+def on_endpoint(link: str, endpoint: str) -> str:
+    base = urlsplit(endpoint)
+    return urlsplit(link)._replace(scheme=base.scheme, netloc=base.netloc).geturl()
+```
+
+[SNS HTTP delivery](sns-http.md) says which address each link is on.
+
 ## Terraform
 
 The endpoint the modules return is an IP address, such as `http://127.0.0.1:32848`. At an IP address the AWS provider needs this block:

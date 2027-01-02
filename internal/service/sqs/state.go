@@ -211,6 +211,9 @@ type Message struct {
 	VisibleAt clock.Instant `json:"visibleAt"`
 	// Receives is what the message's receives left; nil before the first.
 	Receives *Receives `json:"receives,omitempty"`
+	// pos is the message's position in its queue. Messages.admit sets it,
+	// on a push and on a load, so it is not persisted.
+	pos position
 }
 
 // FIFOMessage is what a message on a FIFO queue adds: its deduplication id

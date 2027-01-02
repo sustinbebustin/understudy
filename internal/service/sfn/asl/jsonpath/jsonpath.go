@@ -40,9 +40,10 @@ type SyntaxError struct {
 
 func (e *SyntaxError) Error() string { return "invalid JSONPath '" + e.Path + "': " + e.Reason }
 
-// UnsupportedError is a path using a construct understudy refuses: a
-// multi-clause filter or a filter script, a function inside a filter
-// included (ASL-19).
+// UnsupportedError is a path using a construct understudy refuses because
+// AWS's result is unrecorded (ASL-19): a filter script, several names in one
+// bracket, or a filter that is not one comparison of a member of "@" with a
+// literal, such as [?(@.a && @.b)], [?(@.a == $.b)] or [?(@.a in ['b'])].
 type UnsupportedError struct {
 	Path      string // as written
 	Construct string // the refused construct as written
@@ -73,6 +74,17 @@ func (e *MissingError) Error() string { return "Invalid path '" + e.Path + "' : 
 // *UnsupportedError naming the refused construct.
 func Parse(s string, k Kind) (Path, error) {
 	return parse(s, k)
+}
+
+// End returns the index of the "," or ")" that ends the path at s[start]
+// where the path is one of a list of arguments, or len(s) when none does. A
+// "," or ")" in the path's brackets, quoted text, function arguments or
+// filters does not end it, by the rules Parse reads those with. End does not
+// read the escapes of a shorthand name: an escaped "," or ")" there ends the
+// path, and an escaped quote or bracket opens text or a bracket as a bare
+// one does. The path itself may still not parse.
+func End(s string, start int) int {
+	return pathEnd(s, start)
 }
 
 // IsContext reports whether p is a "$$" path, which reads the context

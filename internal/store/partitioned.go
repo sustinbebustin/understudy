@@ -40,9 +40,9 @@ type BlobHolder interface {
 // services, aws.AccountID for IAM and STS, a bucket name for S3 buckets and a
 // single key for indexes.
 //
-// Export, Import and Reset do not take the gate: the snapshot cut, load and
-// reset call them while holding Gate.Exclusive, which is what makes the cut
-// consistent across every cell.
+// Export, Import, Each and Reset do not take the gate: the snapshot cut,
+// load and reset call them while holding Gate.Exclusive, which is what makes
+// the cut consistent across every cell.
 type Partitioned[K comparable, S any] struct {
 	gate  *Gate
 	codec Codec
@@ -122,6 +122,26 @@ func (p *Partitioned[K, S]) Keys(kc KeyCodec[K]) []K {
 	keys := slices.Collect(maps.Keys(p.cells))
 	p.mu.Unlock()
 	return sortedByEncoding(kc, keys)
+}
+
+// Each calls fn with the key and state of every cell, in no particular
+// order. Like Export, Import and Reset it takes no gate: it is how a
+// service's Import reads what it just loaded, since the load holds
+// Gate.Exclusive around it and a Read there would wait for itself. fn runs
+// under the cell's lock, must not mutate the state and must not keep any
+// of it.
+func (p *Partitioned[K, S]) Each(fn func(k K, s *S)) {
+	p.mu.Lock()
+	cells := maps.Clone(p.cells)
+	p.mu.Unlock()
+	visit := func(k K, c *Cell[S]) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		fn(k, &c.s)
+	}
+	for k, c := range cells {
+		visit(k, c)
+	}
 }
 
 // Delete drops and retires the cell for k. A later For starts again from

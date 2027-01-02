@@ -63,6 +63,7 @@ export const mechanisms = [
   "scheduler-to-events",
   "scheduler-to-sns",
   "scheduler-to-states",
+  "events-to-states",
 ] as const;
 
 export const idKinds = [

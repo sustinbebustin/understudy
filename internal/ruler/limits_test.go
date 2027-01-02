@@ -2,10 +2,11 @@ package ruler
 
 import (
 	"fmt"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sustinbebustin/understudy/internal/fuzzseed"
 )
 
 func values(prefix string, n int) string {
@@ -219,16 +220,6 @@ func TestEventBridgeOrCombinations(t *testing.T) {
 	}
 }
 
-// allocated returns the bytes f allocates. Tests that use it do not run in
-// parallel, so the count is f's alone.
-func allocated(f func()) uint64 {
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	f()
-	runtime.ReadMemStats(&after)
-	return after.TotalAlloc - before.TotalAlloc
-}
-
 // TestExpansionBudget: Lambda has no combination limit, so the engine stops
 // expanding "$or" after maxExpansion steps, and the work and memory stay
 // bounded; a pattern well inside the budget still compiles.
@@ -239,7 +230,7 @@ func TestExpansionBudget(t *testing.T) {
 	}
 	pattern := []byte(orArrays(sizes...))
 	var err *CompileError
-	bytes := allocated(func() { _, err = Compile(pattern, LambdaESM{}) })
+	bytes := fuzzseed.Allocated(func() { _, err = Compile(pattern, LambdaESM{}) })
 	if err == nil || err.Cause != (LimitExceeded{Limit: LimitCombinations}) || err.Detail != expansionDetail() {
 		t.Fatalf("2^20 branches = %#v, want the expansion budget", err)
 	}
@@ -264,7 +255,7 @@ func TestExpansionStopsAfterOverrun(t *testing.T) {
 	pattern := []byte("{" + strings.Join(parts, ",") + "}")
 	for _, profile := range []Profile{EventBridge{}, SNS{Scope: MessageBody}, LambdaESM{}} {
 		var err *CompileError
-		bytes := allocated(func() { _, err = Compile(pattern, profile) })
+		bytes := fuzzseed.Allocated(func() { _, err = Compile(pattern, profile) })
 		if err == nil || err.Cause != (LimitExceeded{Limit: LimitCombinations}) {
 			t.Fatalf("%T: 3^30 branches = %#v, want the combinations limit", profile, err)
 		}
@@ -299,7 +290,7 @@ func TestLimitsStopTheExpansion(t *testing.T) {
 	}
 	for _, tc := range tests {
 		var err *CompileError
-		bytes := allocated(func() { _, err = Compile([]byte(tc.pattern), tc.profile) })
+		bytes := fuzzseed.Allocated(func() { _, err = Compile([]byte(tc.pattern), tc.profile) })
 		if err == nil || err.Cause != (LimitExceeded{Limit: tc.limit}) {
 			t.Fatalf("%s: Compile = %#v, want limit %s", tc.name, err, tc.limit)
 		}
@@ -327,7 +318,7 @@ func TestLongEventBridgePatternIsBounded(t *testing.T) {
 	b.WriteString("}")
 	pattern := []byte(b.String())
 	var err *CompileError
-	bytes := allocated(func() { _, err = Compile(pattern, EventBridge{}) })
+	bytes := fuzzseed.Allocated(func() { _, err = Compile(pattern, EventBridge{}) })
 	if err != nil {
 		t.Fatalf("Compile rejected the %d-character pattern: %s", len(pattern), err.Detail)
 	}

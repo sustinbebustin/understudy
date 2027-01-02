@@ -471,6 +471,145 @@ func TestClientLeavingALatencyHoldJournalsTheHitsAlreadySpent(t *testing.T) {
 	})
 }
 
+// TestAWithdrawnCallLeavesItsLatencyHoldUnhandled: an internal call's
+// Target.Withdrawn is asked when a request-phase latency hold ends. A call
+// its caller withdrew meanwhile answers RequestAborted, in words that say
+// so, without reaching its handler, and the hit a rule behind the latency
+// spent is journaled, as for a client that left during the hold. A call
+// not withdrawn is handled.
+func TestAWithdrawnCallLeavesItsLatencyHoldUnhandled(t *testing.T) {
+	for _, withdrawn := range []bool{true, false} {
+		run(t, func(k *kerneltest.K) {
+			t := k.T
+			send := []ref.OperationID{sqsapi.OpSendMessage.Descriptor().ID}
+			latency, err := k.Faults.Add(fault.Rule{Match: fault.Match{Operations: send}, Phase: fault.Request, Action: fault.Latency{Wall: time.Hour}, Trigger: fault.Always{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []ref.RuleID{latency}
+			if withdrawn {
+				throttle, err := k.Faults.Add(fault.Rule{Match: fault.Match{Operations: send}, Phase: fault.Request, Action: fault.Throttle{}, Trigger: fault.NextN{N: 1}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = append(want, throttle)
+			}
+			handled := 0
+			k.Stub(sqsapi.OpSendMessage, func(context.Context, *kernel.Call, *sqsapi.SendMessageInput) (*sqsapi.SendMessageOutput, *awserr.Error) {
+				handled++
+				return &sqsapi.SendMessageOutput{}, nil
+			})
+			asked := 0
+			target := kernel.Target{
+				Scope: k.Scope, As: kernel.AsPlatform{Name: "sns.amazonaws.com"}, Via: ref.SNSDelivery,
+				Withdrawn: func() bool { asked++; return withdrawn },
+			}
+			parent := k.Call(sqsapi.OpListQueues.Descriptor())
+			_, ierr := kernel.Invoke(t.Context(), k.Kernel, parent, sqsapi.OpSendMessage, target, &sqsapi.SendMessageInput{QueueUrl: "u", MessageBody: "b"})
+			if asked != 1 {
+				t.Errorf("withdrawn=%t: Withdrawn was asked %d times, want once, when the hold ended", withdrawn, asked)
+			}
+			var hit []ref.RuleID
+			for _, e := range k.Journal.Query(journal.Filter{Kind: journal.KindFaultInjected}).Events {
+				if d, ok := e.Detail.(journal.FaultInjected); ok {
+					hit = append(hit, d.Rule)
+				}
+			}
+			if fmt.Sprint(hit) != fmt.Sprint(want) {
+				t.Errorf("withdrawn=%t: journaled fault hits %v, want %v", withdrawn, hit, want)
+			}
+			if !withdrawn {
+				if handled != 1 || ierr != nil {
+					t.Errorf("a call not withdrawn was handled %d times and answered %+v, want it handled once", handled, ierr)
+				}
+				return
+			}
+			if ierr == nil || ierr.ID != awserr.RequestAborted().ID || !strings.Contains(ierr.Message, "withdrew") {
+				t.Errorf("a withdrawn call answered %+v, want RequestAborted saying its caller withdrew it", ierr)
+			}
+			if handled != 0 {
+				t.Errorf("a withdrawn call reached its handler %d times, want 0", handled)
+			}
+		})
+	}
+}
+
+// TestAWithdrawnCallWritesNothing: Target.Withdrawn is asked again at each
+// Write the call makes, under the gate's shared side, so a reset or
+// snapshot load cannot land between the answer and the write. A call
+// withdrawn after its handler started, as by a reset during it, changes
+// nothing and answers RequestAborted; one not withdrawn writes.
+func TestAWithdrawnCallWritesNothing(t *testing.T) {
+	for _, withdraw := range []bool{true, false} {
+		run(t, func(k *kerneltest.K) {
+			t := k.T
+			counts := cells(k)
+			withdrawn := false
+			k.Stub(sqsapi.OpSendMessage, func(_ context.Context, c *kernel.Call, _ *sqsapi.SendMessageInput) (*sqsapi.SendMessageOutput, *awserr.Error) {
+				withdrawn = withdraw
+				if _, err := kernel.Write(c, counts, c.Scope(), func(n *int, _ clock.Instant, _ *kernel.Tx) (int, *awserr.Error) {
+					*n++
+					return *n, nil
+				}); err != nil {
+					return nil, err
+				}
+				return &sqsapi.SendMessageOutput{}, nil
+			})
+			target := kernel.Target{
+				Scope: k.Scope, As: kernel.AsPlatform{Name: "sns.amazonaws.com"}, Via: ref.SNSDelivery,
+				Withdrawn: func() bool { return withdrawn },
+			}
+			parent := k.Call(sqsapi.OpListQueues.Descriptor())
+			_, ierr := kernel.Invoke(t.Context(), k.Kernel, parent, sqsapi.OpSendMessage, target, &sqsapi.SendMessageInput{QueueUrl: "u", MessageBody: "b"})
+			written := store.View(counts, k.Scope, func(n *int) int { return *n })
+			if !withdraw {
+				if ierr != nil || written != 1 {
+					t.Errorf("a call not withdrawn answered %+v and wrote %d times, want one write", ierr, written)
+				}
+				return
+			}
+			if ierr == nil || ierr.ID != awserr.RequestAborted().ID || !strings.Contains(ierr.Message, "withdrew") {
+				t.Errorf("a call withdrawn before its write answered %+v, want RequestAborted saying its caller withdrew it", ierr)
+			}
+			if written != 0 {
+				t.Errorf("a call withdrawn before its write wrote %d times, want 0", written)
+			}
+		})
+	}
+}
+
+// TestWithdrawWhenRefusesTheWritesAfterIt: a call that is no internal
+// call's has no Target.Withdrawn; WithdrawWhen gives it the same question,
+// asked at each Write from then on and not before.
+func TestWithdrawWhenRefusesTheWritesAfterIt(t *testing.T) {
+	run(t, func(k *kerneltest.K) {
+		counts := cells(k)
+		c := k.Call(sqsapi.OpListQueues.Descriptor())
+		add := func() *awserr.Error {
+			_, err := kernel.Write(c, counts, k.Scope, func(n *int, _ clock.Instant, _ *kernel.Tx) (int, *awserr.Error) {
+				*n++
+				return *n, nil
+			})
+			return err
+		}
+		gone := false
+		if err := add(); err != nil || c.Withdrawn() {
+			k.Errorf("the first write = %+v, Withdrawn = %t, want a write of a call no one withdrew", err, c.Withdrawn())
+		}
+		c.WithdrawWhen(func() bool { return gone })
+		if err := add(); err != nil || c.Withdrawn() {
+			k.Errorf("the write before the withdrawal = %+v, Withdrawn = %t, want it to write", err, c.Withdrawn())
+		}
+		gone = true
+		if err := add(); err == nil || err.ID != awserr.RequestAborted().ID || !c.Withdrawn() {
+			k.Errorf("the write after the withdrawal = %+v, Withdrawn = %t, want RequestAborted", err, c.Withdrawn())
+		}
+		if n := store.View(counts, k.Scope, func(n *int) int { return *n }); n != 2 {
+			k.Errorf("%d writes, want the 2 before the withdrawal", n)
+		}
+	})
+}
+
 // TestTheCallEventKeepsTheTraceHeader: ADR 0007 journals the X-Amzn-Trace-Id
 // a request carried.
 func TestTheCallEventKeepsTheTraceHeader(t *testing.T) {
@@ -669,6 +808,39 @@ func TestATimerCallIsItsTimerFiredEvent(t *testing.T) {
 		}
 		if got.Cause() != (ref.Cause{Trace: got.Event()}) {
 			t.Errorf("cause = %+v, want the trace rooted at the TimerFired event %d", got.Cause(), got.Event())
+		}
+	})
+}
+
+// No client is behind a timer's call, so it and the calls it makes carry
+// understudy's own endpoint, which the URLs they mint are on; a client's
+// call and the calls it makes carry the endpoint the client addressed
+// (ARCHITECTURE.md 3.2).
+func TestCallsCarryTheEndpointTheirURLsAreOn(t *testing.T) {
+	run(t, func(k *kerneltest.K) {
+		t := k.T
+		var got []kernel.Endpoint
+		k.Stub(sqsapi.OpListQueues, func(_ context.Context, c *kernel.Call, _ *sqsapi.ListQueuesInput) (*sqsapi.ListQueuesOutput, *awserr.Error) {
+			got = append(got, c.Endpoint())
+			return &sqsapi.ListQueuesOutput{}, nil
+		})
+		listFrom := func(c *kernel.Call) {
+			target := kernel.Target{Scope: k.Scope, As: kernel.AsPlatform{Name: "sqs.amazonaws.com"}, Via: ref.Timer}
+			if _, err := kernel.Invoke(k.Context(), k.Kernel, c, sqsapi.OpListQueues, target, &sqsapi.ListQueuesInput{}); err != nil {
+				t.Errorf("Invoke = %v", err.AsError())
+			}
+		}
+		kind := k.Kernel.Timers().Handle(kindLater, func(c *kernel.Call, _ clock.TimerKey, _ clock.Instant) {
+			got = append(got, c.Endpoint())
+			listFrom(c)
+		})
+		armTimers(t, k, timer{kind: kind, id: "a", after: time.Minute})
+		if _, err := k.Clock.Advance(time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		listFrom(k.Call(sqsapi.OpSendMessage.Descriptor()))
+		if want := []kernel.Endpoint{kerneltest.OwnEndpoint(), kerneltest.OwnEndpoint(), k.Endpoint}; !slices.Equal(got, want) {
+			t.Errorf("endpoints of the timer's call, its internal call and a client's internal call = %v, want %v", got, want)
 		}
 	})
 }

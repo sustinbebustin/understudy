@@ -221,14 +221,11 @@ func (p *parser) templateObject(obj document.Map, at string) templateObject {
 	for _, e := range obj {
 		key := e.Key
 		var value template
-		switch m, isMap := e.Value.(document.Map); {
-		case strings.HasSuffix(key, ".$"):
-			key = strings.TrimSuffix(key, ".$")
+		if renamed, ok := strings.CutSuffix(key, ".$"); ok {
+			key = renamed
 			value = p.expression(e.Value, e.Key, at)
-		case isMap:
-			value = p.templateObject(m, at)
-		default:
-			value = templateLiteral{value: e.Value}
+		} else {
+			value = p.templateValue(e.Value, at)
 		}
 		if keys[key] {
 			// Field names must be unique after renaming (stepfunctions-asl.md
@@ -241,6 +238,38 @@ func (p *parser) templateObject(obj document.Map, at string) templateObject {
 		}
 	}
 	return out
+}
+
+// templateValue reads the value of a member without the ".$" suffix, or an
+// array element: an object is a template object and an array is read
+// element by element, so a ".$" field is found however deeply it is nested
+// (stepfunctions-asl.md 4.3); anything else is copied as written. An
+// object or array with no ".$" field at any depth is one literal, so a
+// check of what is written, such as invokeParameters', sees the whole value.
+func (p *parser) templateValue(v document.Value, at string) template {
+	switch v := v.(type) {
+	case document.Map:
+		obj := p.templateObject(v, at)
+		// A refused ".$" member is left out of obj, which stays an object.
+		if len(obj.members) != len(v) || slices.ContainsFunc(obj.members, func(m templateMember) bool { return !isLiteral(m.value) }) {
+			return obj
+		}
+	case document.List:
+		elements := make([]template, 0, len(v))
+		for _, e := range v {
+			elements = append(elements, p.templateValue(e, at))
+		}
+		if slices.ContainsFunc(elements, func(t template) bool { return !isLiteral(t) }) {
+			return templateList{elements: elements}
+		}
+	case document.Null, document.Bool, document.Number, document.String:
+	}
+	return templateLiteral{value: v}
+}
+
+func isLiteral(t template) bool {
+	_, ok := t.(templateLiteral)
+	return ok
 }
 
 // expression reads the value of a ".$" member: a Path, a "$$" path or an

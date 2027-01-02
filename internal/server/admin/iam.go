@@ -81,14 +81,16 @@ func (h *Handler) iamPolicy(w http.ResponseWriter, r *http.Request, _ []string) 
 }
 
 // noPolicy is GET /iam/policy's 404 for principal, whose calls, when
-// recorded is true, all need no permission: Policy leaves out
-// sts:GetCallerIdentity (iam-enforcement-surfaces.md 5.1, 12.6), which
-// /iam/usage still lists.
+// recorded is true, all need no permission in an identity policy: Policy
+// leaves out sts:GetCallerIdentity (iam-enforcement-surfaces.md 5.1, 12.6)
+// and a service's use, as the caller, of its AWS managed key, which the
+// key's own policy grants (iam-evaluation.md 4.3). /iam/usage still lists
+// both.
 func noPolicy(principal string, recorded bool) *admin.Error {
 	if recorded {
 		return &admin.Error{
 			Code:    admin.NotFound,
-			Message: "the calls recorded for " + principal + " need no permission (sts:GetCallerIdentity), so there is no policy to write",
+			Message: "the calls recorded for " + principal + " need no permission in an identity policy (sts:GetCallerIdentity, or a service's use of its AWS managed key, which the key's own policy allows), so there is no policy to write",
 			Hint:    "'understudy iam usage --principal " + principal + "' (GET " + admin.Prefix + "/iam/usage?principal=" + principal + ") lists them",
 		}
 	}

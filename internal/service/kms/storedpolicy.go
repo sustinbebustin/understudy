@@ -14,7 +14,9 @@ import (
 // 7.5): "Every KMS key must have exactly one key policy" (iam-evaluation.md
 // 4.1). CreateKey and PutKeyPolicy refuse a text policydoc refuses
 // (checkPolicy), so the policy is Parsed unless the stored state was edited.
-// It is false for a missing key, an alias ARN and any other KMS ARN.
+// An AWS managed key a first use named has its policy before it exists
+// (managedIDs). It is false for a missing key, an alias ARN and any other
+// KMS ARN.
 func (s *Service) StoredPolicy(target aws.ARN) (authz.StoredPolicy, bool) {
 	id, isKey := strings.CutPrefix(target.Resource, "key/")
 	scope, serr := aws.ScopeOf(target)
@@ -25,6 +27,9 @@ func (s *Service) StoredPolicy(target aws.ARN) (authz.StoredPolicy, bool) {
 		k, ok := st.Keys[id]
 		return k.Policy, ok
 	})
+	if !ok {
+		policy, ok = s.managed.policy(scope, id)
+	}
 	if !ok {
 		return authz.StoredPolicy{}, false
 	}

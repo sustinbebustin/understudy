@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -31,7 +32,9 @@ func benchJournal(b *testing.B, mode, state string, open Event, record func(*Jou
 	}
 	j := newTestJournal(b, o)
 	b.Cleanup(func() {
-		if err := j.Close(b.Context()); err != nil {
+		// b.Context is canceled before cleanups run, and Close gives up on
+		// the file's queued events once its context is.
+		if err := j.Close(context.WithoutCancel(b.Context())); err != nil {
 			b.Error(err)
 		}
 	})

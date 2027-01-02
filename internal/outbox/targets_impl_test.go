@@ -260,10 +260,10 @@ func TestLoadRefusesNewTargetsNoMechanismDeliversTo(t *testing.T) {
 	}
 	source := aws.ARN{Partition: "aws", Service: "sns", Region: "us-east-1", Account: "000000000000", Resource: "events"}
 	st := newState(aws.Scope{})
-	st.Entries["d-1"] = Entry{
+	st.put(Entry{
 		ID:      "d-1",
 		Request: delivery.Request{Source: source, Mechanism: delivery.SNSToSQS, Target: delivery.HTTPEndpoint{URL: *hook, Kind: delivery.HTTPNotification, Body: []byte("b")}, Policy: delivery.None{}},
-	}
+	})
 	data, err := c.Marshal(&st)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
@@ -489,7 +489,7 @@ func plant(k *kerneltest.K, o *Outbox, req delivery.Request) {
 	now := k.Clock.Now()
 	entry := Entry{ID: e.k.IDs().DeliveryID(), Request: req, NextAt: now, Accepted: now, Seq: e.seq.Add(1)}
 	store.Update(e.cells.For(scope), func(st *State) (struct{}, bool) {
-		st.Entries[entry.ID] = entry
+		st.put(entry)
 		e.k.Timers().Scheduler().Arm(e.attempt.Key(timerID(scope, entry.ID)), now)
 		return struct{}{}, true
 	})

@@ -27,7 +27,7 @@ func TestIAMPolicySaysWhenTheRecordedCallsNeedNoPermission(t *testing.T) {
 		t.Fatalf("IAMUsage = %+v, %v; want the one sts:GetCallerIdentity use", usage, err)
 	}
 	for principal, want := range map[string]string{
-		userU:                                   "the calls recorded for " + userU + " need no permission (sts:GetCallerIdentity), so there is no policy to write",
+		userU:                                   "the calls recorded for " + userU + " need no permission in an identity policy (sts:GetCallerIdentity, or a service's use of its AWS managed key, which the key's own policy allows), so there is no policy to write",
 		"arn:aws:iam::000000000000:user/nobody": "no call by arn:aws:iam::000000000000:user/nobody is recorded, so there is no policy to write",
 	} {
 		_, err := c.IAMPolicy(t.Context(), principal)

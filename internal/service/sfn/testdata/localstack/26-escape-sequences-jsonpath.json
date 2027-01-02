@@ -1,0 +1,26 @@
+{
+  "golden": 26,
+  "source": "localstack@8b9a79f tests/aws/services/stepfunctions/v2/scenarios/test_base_scenarios.snapshot.json:L27667",
+  "test": "test_escape_sequence_parsing[ESCAPE_SEQUENCES_JSONPATH]",
+  "validated": "2025-02-02",
+  "definitionSource": "localstack@8b9a79f tests/aws/services/stepfunctions/templates/scenarios/statemachines/escape_sequences_jsonpath.json5",
+  "definition": {
+    "StartAt": "JsonPathEscapeTest",
+    "States": {
+      "JsonPathEscapeTest": {
+        "Type": "Pass",
+        "Parameters": {
+          "value.$": "$['Test\\\"\"Name\"']"
+        },
+        "End": true
+      }
+    }
+  },
+  "input": {"Test\\\"\"Name\"": "Value\"\\"},
+  "history": [
+    {"executionStartedEventDetails": {"input": {"Test\\\"\"Name\"": "Value\"\\"}, "inputDetails": {"truncated": false}, "roleArn": "snf_role_arn"}, "id": 1, "previousEventId": 0, "timestamp": "timestamp", "type": "ExecutionStarted"},
+    {"id": 2, "previousEventId": 0, "stateEnteredEventDetails": {"input": {"Test\\\"\"Name\"": "Value\"\\"}, "inputDetails": {"truncated": false}, "name": "JsonPathEscapeTest"}, "timestamp": "timestamp", "type": "PassStateEntered"},
+    {"id": 3, "previousEventId": 2, "stateExitedEventDetails": {"name": "JsonPathEscapeTest", "output": {"value": "Value\"\\"}, "outputDetails": {"truncated": false}}, "timestamp": "timestamp", "type": "PassStateExited"},
+    {"executionSucceededEventDetails": {"output": {"value": "Value\"\\"}, "outputDetails": {"truncated": false}}, "id": 4, "previousEventId": 3, "timestamp": "timestamp", "type": "ExecutionSucceeded"}
+  ]
+}

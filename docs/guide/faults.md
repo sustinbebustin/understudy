@@ -114,7 +114,7 @@ understudy faults add --phase delivery --mechanism sns-to-sqs --drop --next 1
 |---|---|
 | `sns-to-sqs`, `sns-to-lambda`, `sns-to-http` | An SNS subscription's delivery |
 | `s3-to-sqs`, `s3-to-sns`, `s3-to-lambda` | An S3 event notification |
-| `events-to-lambda`, `events-to-sqs`, `events-to-sns`, `events-to-events` | An EventBridge rule's target; `events-to-events` is an event bus target |
+| `events-to-lambda`, `events-to-sqs`, `events-to-sns`, `events-to-events`, `events-to-states` | An EventBridge rule's target; `events-to-events` is an event bus target and `events-to-states` a Step Functions state machine |
 | `lambda-to-sqs`, `lambda-to-sns`, `lambda-to-lambda`, `lambda-to-events`, `lambda-to-s3` | An asynchronous invocation's record to a destination, or its event to the function's dead-letter queue or topic |
 | `esm-to-sqs`, `esm-to-sns` | A DynamoDB or Kinesis stream mapping's [on-failure record](streams.md) |
 | `cloudwatch-to-sns`, `cloudwatch-to-lambda` | A CloudWatch alarm's action |

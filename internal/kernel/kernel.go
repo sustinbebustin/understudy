@@ -111,6 +111,11 @@ type Options struct {
 	// Authorizer decides authorization at pipeline step 8 and in Authorize;
 	// nil turns authorization off (iam.enforce off).
 	Authorizer Authorizer
+	// Endpoint returns the address understudy itself serves at, which a call
+	// no client is behind carries as its Call.Endpoint. It is read as each
+	// timer fires, since the listener is bound after the kernel is built;
+	// nil leaves such a call's endpoint zero.
+	Endpoint func() Endpoint
 	// Log receives kernel diagnostics; nil discards them.
 	Log *slog.Logger
 	// Strict turns a zero-valued required timestamp in an output into an
@@ -146,8 +151,10 @@ type Kernel struct {
 	linker   Linker
 	// authorizer is nil when authorization is off.
 	authorizer Authorizer
-	log        *slog.Logger
-	strict     bool
+	// endpoint is Options.Endpoint, never nil.
+	endpoint func() Endpoint
+	log      *slog.Logger
+	strict   bool
 
 	bindings *Bindings
 	work     *tracker
@@ -185,6 +192,10 @@ func New(o Options) (*Kernel, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
+	endpoint := o.Endpoint
+	if endpoint == nil {
+		endpoint = func() Endpoint { return Endpoint{} }
+	}
 	k := &Kernel{
 		reg:        o.Registry,
 		clock:      o.Clock,
@@ -199,6 +210,7 @@ func New(o Options) (*Kernel, error) {
 		deliver:    o.Deliver,
 		linker:     o.Linker,
 		authorizer: o.Authorizer,
+		endpoint:   endpoint,
 		log:        log,
 		strict:     o.Strict,
 		bindings:   newBindings(o.Registry),

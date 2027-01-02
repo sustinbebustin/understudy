@@ -443,12 +443,13 @@ func (e *evaluated) serviceOrAnonymous() Decision {
 // principal form it names makes it (iam-evaluation.md 2.3). The session, the
 // user, or "*" allow alone: "*" with an aws:PrincipalArn condition always,
 // and with none for a role session too, under switch
-// iam.wildcard-principal.role-session "direct" (IAM-EVAL-19). The role allows
-// when the boundary and the session policies do; for a key policy too, under
-// switch kms.key-policy.role-boundary "limited" (IAM-EVAL-27). The account
-// sends the request on to the identity policies. In a key policy "*" reads as
-// the account (4.4, K-OVR). A trust policy and a key policy must allow at all
-// (2.2 step 3).
+// iam.wildcard-principal.role-session "direct" (IAM-EVAL-19), and in a key
+// policy too (4.3, SSM-22), neither a boundary nor a session policy limiting
+// it under switch kms.key-policy.wildcard-boundary "not-limited"
+// (IAM-EVAL-37). The role allows when the boundary and the session policies
+// do; for a key policy too, under switch kms.key-policy.role-boundary
+// "limited" (IAM-EVAL-27). The account sends the request on to the identity
+// policies. A trust policy and a key policy must allow at all (2.2 step 3).
 //
 // From another account the resource policy must allow by any form, and then
 // the identity policies, boundary and session policies must allow, with no
@@ -460,13 +461,10 @@ func (e *evaluated) iamPrincipal(account aws.AccountID, r Resource) Decision {
 		}
 		return e.identityPath()
 	}
-	_, isKey := e.resource.(KeyPolicy)
 	direct := e.resourceAllowsBy(func(m policydoc.Match) bool {
 		switch m.(type) {
-		case policydoc.MatchSession, policydoc.MatchUser:
+		case policydoc.MatchSession, policydoc.MatchUser, policydoc.MatchWildcard:
 			return true
-		case policydoc.MatchWildcard:
-			return !isKey
 		case policydoc.MatchNoPrincipal, policydoc.MatchRole, policydoc.MatchAccount,
 			policydoc.MatchService, policydoc.MatchNotPrincipal:
 		}

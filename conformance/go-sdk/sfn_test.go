@@ -183,6 +183,48 @@ func TestSFNStateMachineLifecycle(t *testing.T) {
 	wantMessage(t, err, "DescribeStateMachine after delete", "State Machine Does Not Exist: '"+machine+"'")
 }
 
+// Paths AWS is recorded or published evaluating (stepfunctions-asl.md 4.5):
+// each Pass state gives AWS's output for AWS's own path and input.
+func TestSFNJSONPath(t *testing.T) {
+	ctx := t.Context()
+	client := sfn.NewFromConfig(awsCfg)
+	role := statesRole(t)
+	tests := []struct{ name, fields, input, want string }{
+		{
+			// The path is $['Test\""Name"'] once decoded: its backslash is part
+			// of the key.
+			"backslash before a double quote", `"Parameters":{"value.$":"$['Test\\\"\"Name\"']"}`,
+			`{"Test\\\"\"Name\"":"Value\"\\"}`, `{"value":"Value\"\\"}`,
+		},
+		{
+			// The path, input and result of the data flow simulator screenshot in
+			// "Using JSONPath effectively in AWS Step Functions", AWS Compute Blog.
+			"filter with a bare word", `"InputPath":"$..interests[?(@.category==home)]"`,
+			`{"data":{"firstname":"Jane","lastname":"Doe","identity":{"email":"jdoe@example.com","ssn":"123-45-6789"},` +
+				`"address":{"street":"123 Main St","city":"Columbus","state":"OH","zip":"43219"},"interests":[` +
+				`{"category":"home","type":"own","yearBuilt":"2004","estimatedValue":"300000"},` +
+				`{"category":"auto","type":"car","yearBuilt":"2012","estimatedValue":"25000"},` +
+				`{"category":"boat","type":"snowmobile","yearBuilt":"2020","estimatedValue":"18000"},` +
+				`{"category":"auto","type":"motorcycle","yearBuilt":"2018","estimatedValue":"49000"},` +
+				`{"category":"auto","type":"RV","yearBuilt":"2015","estimatedValue":"120000"},` +
+				`{"category":"home","type":"business","yearBuilt":"2009","estimatedValue":"450000"}]}}`,
+			`[{"category":"home","type":"own","yearBuilt":"2004","estimatedValue":"300000"},{"category":"home","type":"business","yearBuilt":"2009","estimatedValue":"450000"}]`,
+		},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			machine := createMachine(t, client, name(t, fmt.Sprintf("sfn-path-%d", i)), `{"StartAt":"P","States":{"P":{"Type":"Pass",`+tt.fields+`,"End":true}}}`, role)
+			started, err := client.StartExecution(ctx, &sfn.StartExecutionInput{StateMachineArn: aws.String(machine), Input: aws.String(tt.input)})
+			ok(t, err, "StartExecution")
+			settleEmulator(t)
+			d := describeExecution(t, client, *started.ExecutionArn)
+			if d.Status != types.ExecutionStatusSucceeded || !sameJSON(t, aws.ToString(d.Output), tt.want) {
+				t.Errorf("execution = %s %s %s, want SUCCEEDED %s", d.Status, aws.ToString(d.Output), aws.ToString(d.Cause), tt.want)
+			}
+		})
+	}
+}
+
 // disableHostPrefix keeps StartSyncExecution on the configured endpoint:
 // the SDK otherwise sends it to sync-<host> (stepfunctions-api.md 3.3).
 func disableHostPrefix(stack *middleware.Stack) error {
@@ -192,8 +234,9 @@ func disableHostPrefix(stack *middleware.Stack) error {
 		}), middleware.Before)
 }
 
-// The refusals: a JSONata definition is InvalidDefinition with code
-// UNSUPPORTED_BY_UNDERSTUDY (stepfunctions-asl.md 10.4), an EXPRESS machine
+// The refusals: a JSONata definition (stepfunctions-asl.md 10.4) and a
+// JSONPath form whose value on AWS is unrecorded (4.5) are InvalidDefinition
+// with code UNSUPPORTED_BY_UNDERSTUDY, an EXPRESS machine
 // and StartSyncExecution answer 501 (stepfunctions-api.md 13.1, Item 7
 // minimum).
 func TestSFNRefusals(t *testing.T) {
@@ -201,14 +244,21 @@ func TestSFNRefusals(t *testing.T) {
 	client := sfn.NewFromConfig(awsCfg)
 	role := statesRole(t)
 
-	_, err := client.CreateStateMachine(ctx, &sfn.CreateStateMachineInput{
-		Name: aws.String(name(t, "sfn-jsonata")), RoleArn: aws.String(role),
-		Definition: aws.String(`{"QueryLanguage":"JSONata","StartAt":"P","States":{"P":{"Type":"Pass","End":true}}}`),
-	})
-	errAs[*types.InvalidDefinition](t, err, "CreateStateMachine JSONata")
-	wantMessageContains(t, err, "CreateStateMachine JSONata", "Invalid State Machine Definition: 'UNSUPPORTED_BY_UNDERSTUDY: ")
+	for what, definition := range map[string]string{
+		"JSONata":                        `{"QueryLanguage":"JSONata","StartAt":"P","States":{"P":{"Type":"Pass","End":true}}}`,
+		"a filter comparing with a path": `{"StartAt":"P","States":{"P":{"Type":"Pass","InputPath":"$.approaches[?(@.workerId == $.agent_id)].approach","End":true}}}`,
+		"a filter testing for a member":  `{"StartAt":"P","States":{"P":{"Type":"Pass","InputPath":"$.approaches[?(@.workerId)]","End":true}}}`,
+		"a filter with a word operator":  `{"StartAt":"P","States":{"P":{"Type":"Pass","InputPath":"$.approaches[?(@.workerId in ['a'])]","End":true}}}`,
+		"several names in a bracket":     `{"StartAt":"P","States":{"P":{"Type":"Pass","InputPath":"$.[*].['bucket', 'key']","End":true}}}`,
+	} {
+		_, err := client.CreateStateMachine(ctx, &sfn.CreateStateMachineInput{
+			Name: aws.String(name(t, "sfn-refused")), RoleArn: aws.String(role), Definition: aws.String(definition),
+		})
+		errAs[*types.InvalidDefinition](t, err, "CreateStateMachine with "+what)
+		wantMessageContains(t, err, "CreateStateMachine with "+what, "Invalid State Machine Definition: 'UNSUPPORTED_BY_UNDERSTUDY: ")
+	}
 
-	_, err = client.CreateStateMachine(ctx, &sfn.CreateStateMachineInput{
+	_, err := client.CreateStateMachine(ctx, &sfn.CreateStateMachineInput{
 		Name: aws.String(name(t, "sfn-express")), RoleArn: aws.String(role),
 		Definition: aws.String(routeMachine), Type: types.StateMachineTypeExpress,
 	})
@@ -221,6 +271,73 @@ func TestSFNRefusals(t *testing.T) {
 	})
 	apiErr(t, err, "StartSyncExecution", "NotImplemented")
 	wantStatus(t, err, "StartSyncExecution", 501)
+}
+
+// A ".$" field of an object inside an array of Parameters is evaluated,
+// two arrays down and for a context path too, and a string element stays as
+// written (stepfunctions-asl.md 4.3). The template has the shape of AWS's
+// guide: `"Command.$": "$.commands"` in the ContainerOverrides array
+// "passes the commands from the state input to the container", and the
+// task-token example puts a "$$" path in ContainerOverrides[].Environment[]
+// (aws-doc dg/connect-ecs as archived on 2023-11-18).
+func TestSFNTemplateFieldsInArrays(t *testing.T) {
+	client := sfn.NewFromConfig(awsCfg)
+	machine := createMachine(t, client, name(t, "sfn-template-arrays"), `{"StartAt":"Build","States":{"Build":{"Type":"Pass","Parameters":{
+		"Cluster.$":"$.cluster",
+		"Overrides":{"ContainerOverrides":[{"Name":"container-name","Command.$":"$.commands",
+			"Environment":[{"Name":"EXECUTION","Value.$":"$$.Execution.Name"},{"Name":"STATIC","Value":"$.cluster"}]}]},
+		"Tags":["$.cluster",[{"Key":"cluster","Value.$":"$.cluster"}]]},"End":true}}}`, statesRole(t))
+	started, err := client.StartExecution(t.Context(), &sfn.StartExecutionInput{
+		StateMachineArn: aws.String(machine), Name: aws.String("arrays"), Input: aws.String(`{"cluster":"c1","commands":["test command 1","test command 2"]}`),
+	})
+	ok(t, err, "StartExecution")
+	settleEmulator(t)
+	const want = `{"Cluster":"c1",
+		"Overrides":{"ContainerOverrides":[{"Name":"container-name","Command":["test command 1","test command 2"],
+			"Environment":[{"Name":"EXECUTION","Value":"arrays"},{"Name":"STATIC","Value":"$.cluster"}]}]},
+		"Tags":["$.cluster",[{"Key":"cluster","Value":"c1"}]]}`
+	if got := describeExecution(t, client, *started.ExecutionArn); got.Status != types.ExecutionStatusSucceeded || !sameJSON(t, aws.ToString(got.Output), want) {
+		t.Errorf("execution = %s, output %s\nwant SUCCEEDED with %s", got.Status, aws.ToString(got.Output), want)
+	}
+}
+
+// A retrier with IntervalSeconds 0, which AWS accepts (ASL-01, recorded
+// 2026-11-03; stepfunctions-asl.md 3.7), retries without a wait however
+// many retries came before: the delay formula gives 0 s for every retry
+// (8.3), and MaxAttempts may be as large as 99,999,999 (3.7). With 1,025
+// retries, the first count whose BackoffRate 2.0 power is past a float64,
+// the execution fails with the branch's error once they run out, each
+// attempt of the Parallel a new ParallelStateStarted (8.3, ASL-10). AWS
+// running that many retries is unrecorded (ASL-22).
+func TestSFNZeroIntervalRetry(t *testing.T) {
+	ctx := t.Context()
+	client := sfn.NewFromConfig(awsCfg)
+	const retries = 1025
+	definition := fmt.Sprintf(`{"StartAt":"P","States":{"P":{"Type":"Parallel",
+		"Branches":[{"StartAt":"F","States":{"F":{"Type":"Fail","Error":"X","Cause":"c"}}}],
+		"Retry":[{"ErrorEquals":["X"],"IntervalSeconds":0,"MaxAttempts":%d}],"End":true}}}`, retries)
+	machine := createMachine(t, client, name(t, "sfn-zero-interval"), definition, statesRole(t))
+	started, err := client.StartExecution(ctx, &sfn.StartExecutionInput{StateMachineArn: aws.String(machine)})
+	ok(t, err, "StartExecution")
+	settleEmulator(t)
+	d := describeExecution(t, client, *started.ExecutionArn)
+	if d.Status != types.ExecutionStatusFailed || aws.ToString(d.Error) != "X" || aws.ToString(d.Cause) != "c" {
+		t.Fatalf("execution = %s %q %q, want FAILED with the branch's error X and cause c once %d retries ran", d.Status, aws.ToString(d.Error), aws.ToString(d.Cause), retries)
+	}
+	attempts := 0
+	pages := sfn.NewGetExecutionHistoryPaginator(client, &sfn.GetExecutionHistoryInput{ExecutionArn: started.ExecutionArn, MaxResults: 1000})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		ok(t, err, "GetExecutionHistory")
+		for _, e := range page.Events {
+			if e.Type == types.HistoryEventTypeParallelStateStarted {
+				attempts++
+			}
+		}
+	}
+	if attempts != retries+1 {
+		t.Errorf("ParallelStateStarted events = %d, want the try and %d retries", attempts, retries)
+	}
 }
 
 // A Lambda task through lambda:invoke with Retry and Catch: the function

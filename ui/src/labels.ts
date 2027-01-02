@@ -64,6 +64,7 @@ export const mechanismLabels: Readonly<Record<string, string>> = {
   "scheduler-to-events": "Scheduler to EventBridge",
   "scheduler-to-sns": "Scheduler to SNS",
   "scheduler-to-states": "Scheduler to Step Functions",
+  "events-to-states": "EventBridge to Step Functions",
 };
 
 // ids.Kind: the generator streams (internal/ids/kind.go).

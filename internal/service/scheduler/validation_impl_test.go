@@ -103,6 +103,24 @@ func TestFutureFireCheck(t *testing.T) {
 	})
 }
 
+// A window that closes between the two passes of a repeated local time
+// holds no fire of a cron at that time, so the future-fire check refuses
+// it; one that reaches past the second pass is accepted. UNVERIFIED
+// (SCH-13): it follows from the documented second pass, and AWS's own
+// check on such a window is unknown (scheduler.md 5.5). Berlin's 02:30 on
+// 2026-10-25 is 00:30Z, then 01:30Z.
+func TestFutureFireCheckInARepeatedHour(t *testing.T) {
+	run(t, func(h *harness) {
+		in := schedule("night", "cron(30 2 * * ? *)", h.queueTarget("q", nil))
+		in.ScheduleExpressionTimezone = new("Europe/Berlin")
+		in.StartDate, in.EndDate = new(time.Date(2026, 10, 24, 20, 0, 0, 0, time.UTC)), new(time.Date(2026, 10, 25, 1, 0, 0, 0, time.UTC))
+		wantError(h, errOf(call(h, schedulerapi.OpCreateSchedule, in)), "ValidationException", 400,
+			"The schedule expression cron(30 2 * * ? *), with StartDate 2026-10-24T20:00 and EndDate 2026-10-25T01:00, is invalid because it will never schedule an invocation.")
+		in.EndDate = new(time.Date(2026, 10, 25, 1, 31, 0, 0, time.UTC))
+		h.create(in)
+	})
+}
+
 // Dates and window (SCH-03, SCH-04, recorded 2026-11-03; scheduler.md
 // 2.4, 5.5, 5.6): an EndDate not after StartDate, or not after the
 // request instant when no StartDate is sent, in either State, is "The

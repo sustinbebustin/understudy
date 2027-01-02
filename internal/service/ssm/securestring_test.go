@@ -2,6 +2,7 @@ package ssm_test
 
 import (
 	"encoding/base64"
+	"maps"
 	"strings"
 	"testing"
 
@@ -190,39 +191,37 @@ func TestKMSRefusalsAreInvalidKeyID(t *testing.T) {
 	})
 }
 
-// Who calls KMS (ssm-parameters.md 5.6):
-// for a customer managed key, kms:Encrypt on write and kms:Decrypt on a
-// read with decryption are forward-access calls recorded under the caller;
-// for the default key alias/aws/ssm the service principal calls, so nothing
-// is recorded under the caller.
-func TestKMSCallsAreRecordedOnlyForCustomerKeys(t *testing.T) {
+// Parameter Store calls KMS as the caller, kms:Encrypt on write and
+// kms:Decrypt on a read with decryption (ssm-parameters.md 5.6): a customer
+// managed key needs the caller's own permission, the default key
+// alias/aws/ssm grants it by its own policy.
+func TestKMSCallsNeedThePermissionOnlyForCustomerKeys(t *testing.T) {
 	root, perr := access.ParsePrincipal("arn:aws:iam::000000000000:root")
 	if perr != nil {
 		t.Fatal(perr)
 	}
-	callerKMS := func(h *harness) map[string]bool {
-		h.Helper()
-		actions := map[string]bool{}
-		for _, u := range h.Access.Usage(access.Filter{Principal: root, Service: "kms"}) {
-			if _, ok := u.Mode.(access.AsCaller); ok {
-				actions[u.Action.String()] = true
-			}
-		}
-		return actions
+	for _, tc := range []struct {
+		name    string
+		key     func(h *harness) *string
+		granted bool
+	}{
+		{"default key", func(*harness) *string { return nil }, true},
+		{"customer key", func(h *harness) *string { return new(h.createKey()) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run(t, func(h *harness) {
+				h.putSecure("/who/p", "v", tc.key(h))
+				h.mustGet("/who/p", true)
+				got := map[string]bool{}
+				for _, u := range h.Access.Usage(access.Filter{Principal: root, Service: "kms"}) {
+					if _, ok := u.Mode.(access.AsCaller); ok {
+						got[u.Action.String()] = u.GrantedByResource
+					}
+				}
+				if want := map[string]bool{"kms:Encrypt": tc.granted, "kms:Decrypt": tc.granted}; !maps.Equal(got, want) {
+					h.Errorf("kms uses under the caller, by whether the key grants them = %v, want %v", got, want)
+				}
+			})
+		})
 	}
-	run(t, func(h *harness) {
-		h.putSecure("/who/default", "v", nil)
-		h.mustGet("/who/default", true)
-		if got := callerKMS(h); len(got) != 0 {
-			h.Errorf("default-key SecureString recorded %v under the caller, want no kms action", got)
-		}
-	})
-	run(t, func(h *harness) {
-		key := h.createKey()
-		h.putSecure("/who/custom", "v", new(key))
-		h.mustGet("/who/custom", true)
-		if got := callerKMS(h); !got["kms:Encrypt"] || !got["kms:Decrypt"] {
-			h.Errorf("customer-key SecureString recorded %v under the caller, want kms:Encrypt and kms:Decrypt", got)
-		}
-	})
 }

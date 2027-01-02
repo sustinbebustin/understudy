@@ -197,6 +197,10 @@ func TestParseRefusalList(t *testing.T) {
 		{"InvocationType DryRun", task(`"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"FunctionName":"` + functionArn + `","InvocationType":"DryRun"}`), "/States/T", false},
 		{"multi-clause filter", pass(`"InputPath":"$.a[?(@.b == 1 && @.c == 2)]",`), "/States/P", false},
 		{"filter script", pass(`"Parameters":{"x.$":"$.a[(@.length-1)]"},`), "/States/P", false},
+		{"filter comparing with a path", pass(`"Parameters":{"x.$":"$.a[?(@.id == $.pick)].b"},`), "/States/P", false},
+		{"filter testing for a member", pass(`"InputPath":"$.a[?(@.b)]",`), "/States/P", false},
+		{"filter with a regular expression", pass(`"InputPath":"$.a[?(@.b =~ /r.*/)]",`), "/States/P", false},
+		{"several names in a bracket", pass(`"Parameters":{"x.$":"$.[*].['bucket', 'key']"},`), "/States/P", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -235,6 +239,30 @@ func TestParseAcceptsInvocationTypes(t *testing.T) {
 	qualified := `{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"` + functionArn + `:live","End":true}}}`
 	if d, diags := asl.Parse(qualified, allFeatures); d == nil {
 		t.Errorf("Parse refused a qualified function ARN: %+v", diags)
+	}
+}
+
+// A lambda:invoke InvocationType written with no ".$" field in it is
+// refused at create unless it is RequestResponse or Event, whatever its
+// JSON type: nothing in it is left to run time (SFN-13). The refusal and
+// its wording are understudy's.
+func TestParseRefusesLiteralInvocationTypes(t *testing.T) {
+	for _, written := range []string{
+		`"DryRun"`,
+		`5`,
+		`["Event"]`,
+		`{"a":1}`,
+		`[{"a":1}]`,
+		`[[{"a":1}],"Event"]`,
+		`{"a":[{"b":null}]}`,
+	} {
+		t.Run(written, func(t *testing.T) {
+			def := `{"StartAt":"T","States":{"T":{"Type":"Task","Resource":"arn:aws:states:::lambda:invoke","Parameters":{"FunctionName":"` +
+				functionArn + `","InvocationType":` + written + `},"End":true}}}`
+			wantRefused(t, def, allFeatures, asl.CodeUnsupported,
+				unsupportedPrefix+"lambda:invoke with InvocationType "+written+"; only RequestResponse and Event are. "+unsupportedSuffix,
+				"/States/T/Parameters")
+		})
 	}
 }
 

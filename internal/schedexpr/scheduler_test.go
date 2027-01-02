@@ -120,6 +120,43 @@ func TestParseSchedulerAt(t *testing.T) {
 	}
 }
 
+// An at() at a local time that a fall back repeats names its first pass in
+// a zone behind UTC and its second in one ahead. UNVERIFIED (SCH-13): this
+// is understudy's disclosed choice, AWS's is unknown (scheduler.md 5.1).
+// time.Date makes it and does not guarantee it, so a Go release that
+// chooses otherwise fails here.
+func TestAtInARepeatedHour(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		expr, zone string
+		want       time.Time
+	}{
+		{"at(2026-11-01T01:30:00)", "America/New_York", time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC)},
+		{"at(2026-11-01T01:30:00)", "America/Los_Angeles", time.Date(2026, 11, 1, 8, 30, 0, 0, time.UTC)},
+		{"at(2026-10-25T02:30:00)", "Europe/Berlin", time.Date(2026, 10, 25, 1, 30, 0, 0, time.UTC)},
+		{"at(2027-04-04T02:30:00)", "Australia/Sydney", time.Date(2027, 4, 3, 16, 30, 0, 0, time.UTC)},
+		// The zones next to UTC: the Azores are at -1 and 0, London at 1 and 0.
+		{"at(2026-10-25T00:30:00)", "Atlantic/Azores", time.Date(2026, 10, 25, 0, 30, 0, 0, time.UTC)},
+		{"at(2026-10-25T01:30:00)", "Europe/London", time.Date(2026, 10, 25, 1, 30, 0, 0, time.UTC)},
+	} {
+		ex, err := ParseScheduler(c.expr, AnyUnitAgreement)
+		if err != nil {
+			t.Fatalf("ParseScheduler(%s) = %v", c.expr, err)
+		}
+		at, ok := ex.(At)
+		if !ok {
+			t.Fatalf("ParseScheduler(%s) = %T, want At", c.expr, ex)
+		}
+		loc, lerr := time.LoadLocation(c.zone)
+		if lerr != nil {
+			t.Fatal(lerr)
+		}
+		if got := at.In(loc); !got.Equal(c.want) {
+			t.Errorf("%s in %s = %v, want %v", c.expr, c.zone, got.UTC(), c.want)
+		}
+	}
+}
+
 // Rate units: AnyUnitAgreement takes each of the six words the API
 // reference lists with any positive value, as the census uses them
 // (`rate(5 minute)`, `rate(1 minutes)`; scheduler.md 5.2, 12; aws-doc
@@ -198,48 +235,92 @@ func mustCron(t *testing.T, expr string) Cron {
 	return c
 }
 
-// Daylight saving time in America/Los_Angeles (aws-doc
+// Daylight saving time (aws-doc
 // https://docs.aws.amazon.com/scheduler/latest/UserGuide/schedule-types.html,
-// scheduler.md 5.4): "if a cron expression falls on a non-existent date
-// and time, your schedule invocation is skipped", and in a repeated hour
-// "your schedule runs only once and does not repeat its invocation". In
-// 2026 the clocks spring forward on 8 March at 02:00 PST and fall back on
-// 1 November at 02:00 PDT.
+// read 2026-12-24; scheduler.md 5.4): "if a cron expression falls on a
+// non-existent date and time, your schedule invocation is skipped", and
+// when 2:30 a.m. occurs twice EventBridge Scheduler "skips the first 2:30
+// a.m., before the shift, and runs the schedule only once, at the second
+// 2:30 a.m., after the shift". In 2026 Los Angeles springs forward on 8
+// March at 02:00 PST and falls back on 1 November at 02:00 PDT (09:00Z),
+// so 01:00-01:59 repeats; Berlin falls back on 25 October at 03:00 CEST
+// (01:00Z), so the guide's own 02:30 repeats.
 func TestNextInDaylightSavingTime(t *testing.T) {
+	t.Parallel()
+	utc := func(m time.Month, d, h, mi int) time.Time { return time.Date(2026, m, d, h, mi, 0, 0, time.UTC) }
+	for _, c := range []struct {
+		name, expr, zone string
+		after            time.Time
+		want             []time.Time // the fires that follow after, in order
+	}{
+		{
+			"a time in the spring gap is skipped that day", "cron(30 2 * * ? *)", "America/Los_Angeles",
+			utc(3, 7, 11, 0),
+			[]time.Time{utc(3, 9, 9, 30), utc(3, 10, 9, 30)},
+		},
+		{
+			"02:30 CET, the second, fires", "cron(30 2 * * ? *)", "Europe/Berlin",
+			utc(10, 24, 12, 0),
+			[]time.Time{utc(10, 25, 1, 30), utc(10, 26, 1, 30)},
+		},
+		{
+			"01:30 PST, the second, fires", "cron(30 1 * * ? *)", "America/Los_Angeles",
+			utc(10, 31, 12, 0),
+			[]time.Time{utc(11, 1, 9, 30), utc(11, 2, 9, 30)},
+		},
+		{
+			"planned at 01:45 PDT, the second 01:30 is still to come", "cron(30 1 * * ? *)", "America/Los_Angeles",
+			utc(11, 1, 8, 45),
+			[]time.Time{utc(11, 1, 9, 30), utc(11, 2, 9, 30)},
+		},
+		{
+			"planned at 01:00 PDT, where the first pass starts", "cron(0 1 * * ? *)", "America/Los_Angeles",
+			utc(11, 1, 8, 0),
+			[]time.Time{utc(11, 1, 9, 0), utc(11, 2, 9, 0)},
+		},
+		{
+			"planned at 01:45 PST, the second 01:30 has passed", "cron(30 1 * * ? *)", "America/Los_Angeles",
+			utc(11, 1, 9, 45),
+			[]time.Time{utc(11, 2, 9, 30)},
+		},
+		{
+			// Inferred: the guide's example is a daily cron.
+			"a sub-hourly cron is silent for the first pass", "cron(0/30 * * * ? *)", "America/Los_Angeles",
+			utc(11, 1, 7, 0),
+			[]time.Time{utc(11, 1, 7, 30), utc(11, 1, 9, 0), utc(11, 1, 9, 30), utc(11, 1, 10, 0)},
+		},
+		{
+			// "Daylight-savings time adjustments do not apply to schedules in
+			// universal coordinated time (UTC)" (aws-doc schedule-types).
+			"UTC has no adjustment", "cron(30 1 * * ? *)", "UTC",
+			utc(11, 1, 0, 0),
+			[]time.Time{utc(11, 1, 1, 30), utc(11, 2, 1, 30)},
+		},
+	} {
+		loc, err := time.LoadLocation(c.zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		after := c.after
+		for i, want := range c.want {
+			got, ok := NextIn(mustCron(t, c.expr), after, loc)
+			if !ok || !got.Equal(want) {
+				t.Errorf("%s: fire %d of %s in %s after %v = %v %v, want %v", c.name, i+1, c.expr, c.zone, after, got, ok, want)
+				break
+			}
+			after = got
+		}
+	}
+}
+
+// A cron that never fires again reports no fire.
+func TestNextInAfterTheLastFire(t *testing.T) {
 	t.Parallel()
 	la, err := time.LoadLocation("America/Los_Angeles")
 	if err != nil {
 		t.Fatal(err)
 	}
-	utc := func(y int, m time.Month, d, h, mi int) time.Time { return time.Date(y, m, d, h, mi, 0, 0, time.UTC) }
-
-	// 02:30 does not exist on 8 March: the next fire is 9 March 02:30 PDT.
-	spring := mustCron(t, "cron(30 2 * * ? *)")
-	got, ok := NextIn(spring, utc(2026, 3, 8, 8, 0), la) // 00:00 PST
-	if want := utc(2026, 3, 9, 9, 30); !ok || !got.Equal(want) {
-		t.Errorf("cron(30 2 * * ? *) after 8 March 00:00 PST = %v %v, want %v (skipped in the gap)", got, ok, want)
-	}
-
-	// 01:30 happens twice on 1 November: only the first, 01:30 PDT, fires.
-	fall := mustCron(t, "cron(30 1 * * ? *)")
-	first, ok := NextIn(fall, utc(2026, 11, 1, 7, 0), la) // 00:00 PDT
-	if want := utc(2026, 11, 1, 8, 30); !ok || !first.Equal(want) {
-		t.Fatalf("cron(30 1 * * ? *) after 1 November 00:00 PDT = %v %v, want %v", first, ok, want)
-	}
-	second, ok := NextIn(fall, first, la)
-	if want := utc(2026, 11, 2, 9, 30); !ok || !second.Equal(want) {
-		t.Errorf("cron(30 1 * * ? *) after %v = %v %v, want %v (the repeated 01:30 PST does not fire)", first, second, ok, want)
-	}
-
-	// UTC has no DST adjustment (aws-doc schedule-types).
-	daily := mustCron(t, "cron(30 1 * * ? *)")
-	if got, ok := NextIn(daily, utc(2026, 11, 1, 0, 0), time.UTC); !ok || !got.Equal(utc(2026, 11, 1, 1, 30)) {
-		t.Errorf("cron(30 1 * * ? *) in UTC = %v %v, want 01:30Z", got, ok)
-	}
-
-	// A cron that never fires again reports no fire.
-	past := mustCron(t, "cron(30 0 1 1 ? 2022)")
-	if got, ok := NextIn(past, utc(2023, 1, 1, 0, 0), la); ok {
+	if got, ok := NextIn(mustCron(t, "cron(30 0 1 1 ? 2022)"), time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC), la); ok {
 		t.Errorf("cron(30 0 1 1 ? 2022) after 2023 = %v, want none", got)
 	}
 }

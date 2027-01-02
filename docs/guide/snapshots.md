@@ -53,6 +53,8 @@ the archives are identical
 
 Loading replaces all state, stops running Lambda environments, and sets the clock to the snapshot's time, even if that is earlier. It leaves the journal as it is: the journal is history, not state (`docs/ARCHITECTURE.md` 10). DynamoDB tables are exported through DynamoDB Local when the snapshot is saved and re-created from the archive when it is loaded.
 
+Text a request stored that is not UTF-8, such as a Latin-1 byte in a parameter value, is saved with U+FFFD in place of each invalid byte. Of two entries of one map, such as two tags, whose keys become equal that way, one is kept. A running Step Functions execution goes on after the load with the replaced text.
+
 An archive is capped at 1 GiB, counted decompressed. A save that would pass the cap is refused with nothing saved, and a larger archive is refused on load, at start or under `--persist`. Raise the cap up to 4 GiB with `serve --snapshot-max-bytes` (`UNDERSTUDY_SNAPSHOT_MAX_BYTES`, file key `snapshotMaxBytes`).
 
 ## Snapshots as fixtures
@@ -105,6 +107,28 @@ understudy reset --clock --faults
 ```
 
 A reset drops state, all of it or for the services, accounts and regions named, and keeps the clock and fault rules unless `--clock` or `--faults` is given. It is faster than a restart: pulled images stay, and DynamoDB Local keeps running with its tables dropped.
+
+The deliveries understudy accepted and has not made yet, such as an SNS fan-out still on its way to its queues or a delivery waiting for a retry, are state too, held under the service name `outbox`. A reset of everything drops them and none is attempted afterwards, so a queue created after the reset under a name used before it receives nothing from before it. CloudWatch stores nothing about them after the reset either: no point of `AWS/SNS` `NumberOfNotificationsFailed` for a delivery that failed before it, and no `Action` history item of an alarm's notification. You do not need to settle first:
+
+```sh
+aws sns publish --topic-arn arn:aws:sns:us-east-1:000000000000:orders --message before-the-reset
+understudy reset
+aws sqs create-queue --queue-name work
+understudy settle
+aws sqs get-queue-attributes --queue-url http://127.0.0.1:4566/000000000000/work --attribute-names ApproximateNumberOfMessages
+```
+
+```json
+{
+    "Attributes": {
+        "ApproximateNumberOfMessages": "0"
+    }
+}
+```
+
+Two limits. A delivery to a queue, topic, event bus, bucket or state machine either took effect before the reset, and was dropped with the rest of the state, or does not happen; one a latency [fault rule](faults.md) is still holding does not happen. But work a delivery has already started outside understudy's state is not recalled: an HTTP POST to an `http` or `https` subscription that is on the wire when the reset arrives still reaches its endpoint, and nothing is retried or dead-lettered for it. And `--service` resets only the services named: `understudy reset --service sqs` leaves the deliveries pending into SQS, which are then attempted against the queues that exist when they fall due. Name `outbox` as well, `understudy reset --service sqs --service outbox`, to drop them; CloudWatch, which that does not name, keeps its alarms and metrics, but a delivery that ended just as the reset arrived can be missing its `NumberOfNotificationsFailed` point or `Action` history item, with nothing logged. `understudy resources --service outbox` lists what is pending.
+
+A snapshot load replaces state the same way: the deliveries pending before the load are not attempted after it, and those the archive holds are.
 
 ## Treat archives as secrets
 

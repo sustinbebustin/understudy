@@ -41,6 +41,13 @@ func expired(g *Group, ts int64, now clock.Instant) bool {
 // expire drops the group's events that have outlived its retention at now
 // and reports whether any were dropped. Each stream's events are in
 // timestamp order, so the expired ones are a prefix.
+//
+// Reslicing the prefix away leaves the dropped events, and their messages,
+// in the stream's array. Once the array holds as many of them as the
+// stream has events, the events move to a new array, which frees the
+// dropped ones without waiting for a put. That copies no more events than
+// were dropped since the array was made, so a sweep costs in proportion to
+// what it drops however little that is.
 func expire(g *Group, now clock.Instant) bool {
 	dropped := false
 	for _, name := range g.streamNames() {
@@ -55,6 +62,9 @@ func expire(g *Group, now clock.Instant) bool {
 			continue
 		}
 		st.Events = st.Events[n:]
+		if st.dead += n; st.dead >= len(st.Events) {
+			st.Events, st.dead = append(make([]Event, 0, withRoom(len(st.Events))), st.Events...), 0
+		}
 		g.Streams[name] = st
 		dropped = true
 	}

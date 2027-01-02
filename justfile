@@ -97,7 +97,7 @@ test-docker:
 # Compare internal/ruler with AWS's Java Event Ruler, pinned in
 # internal/ruler/testdata/rulerdiff/pom.xml. Needs Docker, or a JDK 21 with Maven.
 ruler-diff:
-    go test -tags rulerdiff -count=1 -run TestJavaRulerDifferential ./internal/ruler
+    go test -tags rulerdiff -count=1 -run '^TestJavaRuler' ./internal/ruler
 
 # Verify the vendored models and the AWS managed policy catalogue, then run
 # every go:generate directive.
@@ -184,6 +184,15 @@ coverage-check:
 # Check the binary size, startup time and memory budgets.
 budgets:
     go run ./internal/cmd/budgets
+
+# Run every benchmark for one iteration, without its largest sizes. The
+# figures mean nothing; the run fails when a benchmark's setup or the check of
+# its work does, which the compiler cannot see.
+bench-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mapfile -t pkgs < <(grep -rl --include='*_test.go' '^func Benchmark' internal | xargs -n1 dirname | sort -u | sed 's|^|./|')
+    {{gate}} go test -short -run '^$' -bench . -benchtime 1x -exec '{{test_exec}}' "${pkgs[@]}"
 
 # Build and start the binary and send one request per service. The test
 # builds the binary itself, which Go's test cache cannot see, so it always runs.

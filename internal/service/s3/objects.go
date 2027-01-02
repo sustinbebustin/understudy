@@ -18,6 +18,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/registry"
 	"github.com/sustinbebustin/understudy/internal/service/s3/notify"
+	"github.com/sustinbebustin/understudy/internal/serviceevent"
 )
 
 // bindObjects binds the object operations.
@@ -68,6 +69,23 @@ const nullVersion = "null"
 // the cell's mutex).
 type Objects struct {
 	Keys map[string][]Version `json:"keys,omitempty"`
+	// ordered holds the keys of Keys in byte order for the listings, which
+	// would otherwise sort the bucket's keys for every page. It is derived
+	// from Keys, so no snapshot holds it: nil means not built yet, which
+	// inOrder does at the first listing of a bucket read from a snapshot.
+	// Once built, add and remove keep it in step with Keys, changing it in
+	// place under the same rule as Keys.
+	ordered *orderedKeys
+}
+
+// inOrder returns the bucket's keys in byte order, live or not. It builds
+// the order when the bucket has none yet, so it runs only where Keys may be
+// read: under the cell's mutex.
+func (o *Objects) inOrder() *orderedKeys {
+	if o.ordered == nil {
+		o.ordered = orderKeys(slices.Collect(maps.Keys(o.Keys)))
+	}
+	return o.ordered
 }
 
 // Version is one version of a key: an object, or a delete marker when
@@ -218,7 +236,7 @@ func (o *Objects) version(key, id string) (Version, bool) {
 // previous null version, which it returns as released; versions with
 // minted ids accumulate (s3.md 8.1, 8.3).
 func (o *Objects) add(key string, v Version) (released *Version) {
-	chain := o.Keys[key]
+	chain, held := o.Keys[key]
 	if v.ID == nullVersion {
 		if i := slices.IndexFunc(chain, func(x Version) bool { return x.ID == nullVersion }); i >= 0 {
 			old := chain[i]
@@ -227,13 +245,18 @@ func (o *Objects) add(key string, v Version) (released *Version) {
 		}
 	}
 	if o.Keys == nil {
-		o.Keys = map[string][]Version{}
+		// A bucket's first key starts its order too, so a bucket filled in
+		// this process never sorts its keys.
+		o.Keys, o.ordered = map[string][]Version{}, &orderedKeys{}
 	}
 	at := slices.IndexFunc(chain, func(x Version) bool { return x.Seq < v.Seq })
 	if at < 0 {
 		at = len(chain)
 	}
 	o.Keys[key] = slices.Insert(slices.Clone(chain), at, v)
+	if !held && o.ordered != nil {
+		o.ordered.add(key)
+	}
 	return released
 }
 
@@ -246,10 +269,13 @@ func (o *Objects) remove(key, id string) (Version, bool) {
 	}
 	removed := chain[i]
 	rest := slices.Delete(slices.Clone(chain), i, i+1)
-	if len(rest) == 0 {
-		delete(o.Keys, key)
-	} else {
+	if len(rest) > 0 {
 		o.Keys[key] = rest
+		return removed, true
+	}
+	delete(o.Keys, key)
+	if o.ordered != nil {
+		o.ordered.remove(key)
 	}
 	return removed, true
 }
@@ -459,12 +485,14 @@ func errInvalidVersionID(id string) *awserr.Error {
 type objectWrite[R any] func(b *Bucket, w objectTx) (R, []blob.Ref, *awserr.Error)
 
 // objectTx is one attempt of a bucket write as an object change sees it:
-// the write's effects, its commit instant, and the call as the change's
-// event notifications echo it.
+// the write's effects, its commit instant, the call as the change's event
+// notifications echo it, and the EventBridge events the attempt raised,
+// which writeObjects queues once the attempt's change is in the state.
 type objectTx struct {
 	tx      *kernel.Tx
 	now     clock.Instant
 	request notify.Request
+	bus     *[]serviceevent.Event
 }
 
 // writeObjects runs fn on the bucket a names once the request is admitted,
@@ -475,6 +503,14 @@ type objectTx struct {
 // change stands and its released refs are still released here. A caller
 // that handed the change a blob reference keeps it only when landed is
 // false.
+//
+// The EventBridge events the change raised are queued under the bucket's
+// lock, so in commit order, and only by the attempt whose change landed.
+// Each is admitted at the commit instant, "The time the event occurred"
+// (s3.md 13.3), which an upload that took a while to arrive reaches long
+// after the call was admitted. They are flushed once the write is over
+// and, unless ctx ends first, are on the default bus before writeObjects
+// returns (serviceevent).
 func writeObjects[R any](ctx context.Context, s *Service, c *kernel.Call, a access, fn objectWrite[R]) (_ R, landed bool, _ *awserr.Error) {
 	var zero R
 	if _, ok := s.buckets.Lookup(a.name); !ok {
@@ -492,6 +528,7 @@ func writeObjects[R any](ctx context.Context, s *Service, c *kernel.Call, a acce
 	// the state exactly when fn returns nil, and runs fn once per attempt
 	// that reaches it.
 	var committed *result
+	var queued *serviceevent.Queued
 	_, err := kernel.Write(c, s.buckets, a.name, func(bc *BucketCell, now clock.Instant, tx *kernel.Tx) (result, *awserr.Error) {
 		if bc.Bucket == nil {
 			return result{}, s.vanished(tx, a.name)
@@ -501,15 +538,20 @@ func writeObjects[R any](ctx context.Context, s *Service, c *kernel.Call, a acce
 			return result{}, err
 		}
 		next := *bc.Bucket
-		r, released, err := fn(&next, objectTx{tx: tx, now: now, request: req})
+		var bus []serviceevent.Event
+		r, released, err := fn(&next, objectTx{tx: tx, now: now, request: req, bus: &bus})
 		if err != nil {
 			tx.Unchanged()
 			return result{}, a.regionOn(err, src, next.Home)
 		}
 		bc.Bucket = &next
+		for i := range bus {
+			queued = s.events.Push(c, now, bus[i])
+		}
 		committed = &result{r: r, released: released, home: next.Home.Region, ad: ad}
 		return *committed, nil
 	})
+	s.events.Flush(ctx, queued)
 	if committed == nil {
 		return zero, false, err
 	}
@@ -617,7 +659,8 @@ func (e *BodyRangeError) Error() string {
 // notifications: the object operations call it inside the bucket's
 // kernel.Write, after every check and after changing b.Objects, so the
 // notifications go out in the same commit as the change and never report
-// one that did not happen.
+// one that did not happen. Its EventBridge event is queued by that commit
+// and sent right after it (writeObjects).
 func (s *Service) commitObject(w objectTx, b *Bucket, ev event) {
 	s.notify(w, b, ev)
 }

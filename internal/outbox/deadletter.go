@@ -53,8 +53,8 @@ type endpointError struct{ reason string }
 // senderRefusal is a delivery its sender refused before calling the
 // target: a Scheduler invocation whose execution role could not be
 // assumed or whose role session may not decrypt with the schedule's key,
-// or an event bus target whose RoleArn could not be assumed
-// (invocation.go). code is the dead letter's ERROR_CODE and message the
+// or an event bus or state machine target whose RoleArn could not be
+// assumed (invocation.go). code is the dead letter's ERROR_CODE and message the
 // Authorizer's denial.
 type senderRefusal struct{ code, message string }
 
@@ -93,10 +93,10 @@ func (e ending) reason(f failure) string {
 // A dead letter its producer built (Request.DLQMessage, SNS to Lambda's
 // SQS envelope, sns.md 7.4) is sent as it is, its group and deduplication
 // ids to a FIFO dead-letter queue only. Otherwise the body is the payload
-// the target would have received. For SNS to SQS
-// that is what the subscription would have received: the envelope, or the
-// raw message with its attributes as SQS attributes (sns.md 7.4). A
-// function's event and a topic's message become the body. An HTTP
+// the target would have received. For SNS to SQS that is what the
+// subscription would have received: the envelope, or the raw message with
+// its attributes as SQS attributes (sns.md 7.4). A function's event, a
+// topic's message and a state machine's input become the body. An HTTP
 // endpoint's dead letter takes SQS's form too (sns.http.dlq-body as-sqs):
 // its body, with a raw notification's message attributes, which the POST
 // never carried, as SQS attributes; that form is UNVERIFIED, and
@@ -134,7 +134,7 @@ func deadLetterMessage(e *Entry, dlq aws.ARN, f failure, end ending) sqsMessage 
 	case delivery.HTTPEndpoint:
 		m.body, m.attributes = string(t.Body), t.DeadLetterAttributes
 	case delivery.StateMachine:
-		// Only SchedulerToStates delivers to one, and its dead letter is
+		// An events-to-states dead letter; a Scheduler one is
 		// schedulerDeadLetter's.
 		m.body = t.Input
 	}
@@ -190,8 +190,9 @@ func deadLetterOf(e *Entry, dlq aws.ARN, f failure, end ending) (sqsMessage, err
 //     data type or when the condition is absent: understudy sends every one
 //     as a String and leaves the condition out for a client-side error,
 //     since then no retry limit was reached. A delivery refused before its
-//     target call, an event bus target whose RoleArn could not be assumed,
-//     carries the refusal's code, FAILED_TO_ASSUME_ROLE. No EventBridge
+//     target call, an event bus or state machine target whose RoleArn could
+//     not be assumed, carries the refusal's code, FAILED_TO_ASSUME_ROLE. No
+//     EventBridge
 //     mechanism delivers to an HTTP endpoint yet; its failure, a 429
 //     included, is sent as ERROR_FROM_TARGET with its reason as the
 //     message. That code choice is UNVERIFIED: no research covers an
@@ -231,8 +232,8 @@ func eventBridgeAttributes(e *Entry, f failure, end ending) []delivery.MessageAt
 // AWSLambdaInternal for a function and AmazonSQS, reporting SQS's awsQuery
 // code, for a queue (aws-recorded, IAM-ENF-22; iam-enforcement-surfaces.md
 // 8.4). false for any other target: no recording shows the client
-// EventBridge calls a topic or event bus through, so their refusal's
-// message is the target's denial alone, UNVERIFIED.
+// EventBridge calls a topic, event bus or state machine through, so their
+// refusal's message is the target's denial alone, UNVERIFIED.
 func eventBridgeClient(t delivery.Target) (awserr.SDKClient, bool) {
 	switch t.(type) {
 	case delivery.LambdaFunction:
@@ -388,8 +389,9 @@ func truncateUTF8(s string, limit int) (string, bool) {
 // eventBridgeErrorCode maps a target error other than a refusal by the
 // target's policy (targetRefusal) onto EventBridge's dead-letter error
 // codes: THROTTLING for a throttling error or a 429, NO_RESOURCE for a
-// missing queue, function or topic, NO_PERMISSIONS for any other access
-// denial, and ERROR_FROM_TARGET for anything else the target answered. AWS
+// missing queue, function, topic or state machine, NO_PERMISSIONS for any
+// other access denial, and ERROR_FROM_TARGET for anything else the target
+// answered. SQS and Step Functions answer a missing resource with 400. AWS
 // lists the codes, not this mapping.
 func eventBridgeErrorCode(err *awserr.Error) string {
 	id := err.ID
@@ -397,7 +399,7 @@ func eventBridgeErrorCode(err *awserr.Error) string {
 	switch {
 	case id.Status == 429 || strings.Contains(name, "Throttl"):
 		return "THROTTLING"
-	case id.Status == 404 || name == "QueueDoesNotExist":
+	case id.Status == 404 || name == "QueueDoesNotExist" || name == "StateMachineDoesNotExist":
 		return "NO_RESOURCE"
 	case id.Status == 403 || strings.HasPrefix(name, "AccessDenied") || name == "AuthorizationErrorException":
 		return "NO_PERMISSIONS"

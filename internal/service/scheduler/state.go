@@ -87,10 +87,12 @@ func (e *StoredScheduleError) Error() string {
 }
 
 // load rebuilds every schedule's plan from its members, as its write
-// parsed them. Rate units are read under AnyUnitAgreement, which accepts
-// every expression either setting of scheduler.rate.unit-agreement did.
-// The codec is handed no scope, and a target in the schedule's Region was
-// checked by the write, so each target is parsed in its own ARN's scope.
+// parsed them, and moves a cron's run that an earlier build planned at the
+// first pass of a repeated local time (plan.atLastPass). Rate units are
+// read under AnyUnitAgreement, which accepts every expression either
+// setting of scheduler.rate.unit-agreement did. The codec is handed no
+// scope, and a target in the schedule's Region was checked by the write, so
+// each target is parsed in its own ARN's scope.
 func (s *State) load() error {
 	if s.Groups == nil {
 		s.Groups = map[string]scheduleGroup{}
@@ -114,7 +116,7 @@ func (s *State) load() error {
 			if sc.Run == nil {
 				return &StoredScheduleError{Group: group, Name: name, Reason: "it has no run"}
 			}
-			sc.Plan = p
+			sc.Plan, sc.Run = p, p.atLastPass(sc.Run)
 			g[name] = sc
 		}
 	}

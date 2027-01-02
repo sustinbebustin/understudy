@@ -60,6 +60,9 @@ type Call struct {
 	// onLatency is the internal call's Target.OnLatency; nil for every
 	// other call, and once called.
 	onLatency func()
+	// withdrawn is the internal call's Target.Withdrawn, or what
+	// WithdrawWhen set; nil for every other call.
+	withdrawn func() bool
 	admitted  clock.Instant
 	endpoint  Endpoint
 	trace     string
@@ -120,11 +123,11 @@ type roleAsk struct {
 	query     AuthzQuery
 }
 
-// Endpoint is the scheme and host a client addressed the emulator with, as
-// emulator-minted URLs echo it (ADR 0013).
+// Endpoint is a scheme and host the emulator is reached at, as
+// emulator-minted URLs carry it (ADR 0013).
 type Endpoint struct {
 	Scheme string // "http" or "https"
-	Host   string // the Host header as received, port included
+	Host   string // the request's Host header as received, or understudy's own listener address; with its port, if any
 }
 
 // String returns scheme://host.
@@ -202,13 +205,28 @@ func (c *Call) Cause() ref.Cause { return c.cause }
 // State deadlines use the commit instant Write passes instead.
 func (c *Call) Admitted() clock.Instant { return c.admitted }
 
-// Endpoint returns the scheme and host the client addressed; internal calls
-// inherit their parent's.
+// Endpoint returns the scheme and host the client addressed. An internal
+// call inherits its parent's, and a timer's call, which every delivery runs
+// under, has understudy's own (Options.Endpoint).
 func (c *Call) Endpoint() Endpoint { return c.endpoint }
 
 // Trace returns the X-Amzn-Trace-Id the request carried, or the parent
 // call's, so a delivery chain keeps one trace.
 func (c *Call) Trace() string { return c.trace }
+
+// WithdrawWhen makes every later Write of the call ask gone first, as a
+// Write of an internal call asks its Target.Withdrawn, under the same terms:
+// a Write that finds gone true answers RequestAborted and changes nothing.
+// It is for a timer callback that recorded its outcome in one Write and
+// describes it in another cell with a second: a reset or snapshot load
+// between the two drops what the second would describe. Only the goroutine
+// that runs the call may use it, between two Writes.
+func (c *Call) WithdrawWhen(gone func() bool) { c.withdrawn = gone }
+
+// Withdrawn reports whether the call's caller no longer wants it
+// (Target.Withdrawn, WithdrawWhen). A callee whose Write failed asks it to
+// tell a withdrawal, which is no fault, from a failure.
+func (c *Call) Withdrawn() bool { return c.withdrawn != nil && c.withdrawn() }
 
 // Header returns one of the unmodeled request headers the kernel keeps for
 // handlers (CallHeaders), and false when the request did not send it or the

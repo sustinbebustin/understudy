@@ -42,8 +42,8 @@ type Bucket struct {
 	Account aws.AccountID
 }
 
-// Request is the call that made the change, as the record and the test
-// event echo it.
+// Request is the call that made the change, as the record, the test event
+// and the EventBridge event echo it.
 type Request struct {
 	// ID and HostID are the x-amz-request-id and x-amz-id-2 the call
 	// answered with.
@@ -51,7 +51,12 @@ type Request struct {
 	HostID string
 	// Principal is userIdentity.principalId.
 	Principal string
-	// SourceIP is requestParameters.sourceIPAddress.
+	// Requester is the EventBridge event's requester: the caller's account
+	// id, or a service principal's name. It is empty for an anonymous
+	// caller, whose event carries no requester (s3.md 13.3, inferred).
+	Requester string
+	// SourceIP is requestParameters.sourceIPAddress and the EventBridge
+	// event's source-ip-address.
 	SourceIP string
 }
 
@@ -72,6 +77,9 @@ type Created struct {
 	Size      int64
 	ETag      string // without quotes
 	Sequencer Sequencer
+	// UploadID is the multipart upload a CreatedCompleteMultipartUpload
+	// completed, which only the EventBridge event carries (s3.md 13.3).
+	UploadID string
 }
 
 // Removed is an ObjectRemoved event. The record carries no size, and no
@@ -93,10 +101,12 @@ type Tagged struct {
 // RetainUntil are the version's retention after the change, which the
 // record's objectRetentionEventData carries. It has no event-hold members,
 // as event holds answer 501. Inferred: like a tagging record, the record
-// carries the eTag but no size or sequencer.
+// carries the eTag but no size or sequencer. The EventBridge event does
+// carry Sequencer, as its documented example shows (s3.md 13.3).
 type Retained struct {
 	Action      RetentionAction
 	ETag        string
+	Sequencer   Sequencer
 	Mode        s3api.ObjectLockRetentionMode
 	RetainUntil time.Time
 }

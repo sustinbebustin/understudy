@@ -153,6 +153,7 @@ func build(t *testing.T, cfg config) *K {
 	k, err := kernel.New(kernel.Options{
 		Registry: reg, Clock: clk, Timers: timers, IDs: src, Journal: j,
 		Faults: faults, Access: rec, Identity: idStore, Authorizer: cfg.authorizer, Deliver: cfg.deliver, Log: cfg.log, Strict: true,
+		Endpoint: OwnEndpoint,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -163,6 +164,13 @@ func build(t *testing.T, cfg config) *K {
 		Scope:    aws.Scope{Partition: aws.PartitionAWS(), Account: aws.DefaultAccount(), Region: aws.DefaultRegion()},
 		Endpoint: kernel.Endpoint{Scheme: "http", Host: "localhost:4566"},
 	}
+}
+
+// OwnEndpoint is the address the kernel under test serves at, which its
+// timer calls carry; it differs from K.Endpoint's default, so a test tells
+// the two apart.
+func OwnEndpoint() kernel.Endpoint {
+	return kernel.Endpoint{Scheme: "http", Host: "127.0.0.1:4566"}
 }
 
 // Deps returns the dependencies a service constructor takes, with the

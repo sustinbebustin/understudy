@@ -8,7 +8,7 @@
 //
 // Lock order is gate, then one cell, then leaf locks; Partitioned's map lock
 // is never held while a cell lock is taken. Update and Read take the gate's
-// shared side. Export, Import and Reset take no gate lock, because the
+// shared side. Export, Import, Each and Reset take no gate lock, because the
 // snapshot cut, load and reset call them while holding Gate.Exclusive.
 //
 // Section paths are relative to the owning service's directory: the key's

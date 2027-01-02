@@ -11,9 +11,11 @@
 // # Decisions the architecture and research leave open
 //
 //   - Links. SigningCertURL, UnsubscribeURL and a confirmation's
-//     SubscribeURL point at the host the publishing client addressed,
-//     under /_understudy/sns/ followed by the raw operation that serves
-//     them: SigningCert/<partition>/<region>/<account>/<file>.pem,
+//     SubscribeURL point at the endpoint of the call that sends the message
+//     (the host the client addressed, or understudy's own for a publish
+//     another service makes, kernel.Call.Endpoint), under /_understudy/sns/
+//     followed by the raw operation that serves them:
+//     SigningCert/<partition>/<region>/<account>/<file>.pem,
 //     UnsubscribeLink?Action=Unsubscribe&SubscriptionArn=<arn> and
 //     ConfirmSubscriptionLink?Action=ConfirmSubscription&TopicArn=<arn>&Token=<token>.
 //     The query keeps AWS's shape, so code that reads SubscriptionArn out
@@ -21,9 +23,9 @@
 //     says which account and region they act in. An http or https
 //     delivery's links are on the TLS listener, https://localhost:<port>,
 //     while one serves, so the AWS validators' https and .pem checks can
-//     pass (sns-http-delivery.md 5.6, 8.3), and else on the client's host,
-//     or on localhost at the client's port when that host is an AWS name,
-//     which an exposed listener or an S3 base domain can answer (8.8).
+//     pass (sns-http-delivery.md 5.6, 8.3), and else on that endpoint, or
+//     on localhost at its port when its host is an AWS name, which an
+//     exposed listener or an S3 base domain can answer (8.8).
 //   - Confirmation. An sqs or lambda endpoint is confirmed at Subscribe
 //     when its ARN's account is the topic owner's or the caller's; every
 //     other subscription is pending with a 288-hex-character token that

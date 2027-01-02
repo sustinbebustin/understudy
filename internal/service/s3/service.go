@@ -18,6 +18,7 @@ import (
 	"github.com/sustinbebustin/understudy/internal/kernel"
 	"github.com/sustinbebustin/understudy/internal/ref"
 	"github.com/sustinbebustin/understudy/internal/registry"
+	"github.com/sustinbebustin/understudy/internal/serviceevent"
 	"github.com/sustinbebustin/understudy/internal/store"
 )
 
@@ -34,6 +35,9 @@ type Service struct {
 	codec   store.Codec
 	index   *store.Partitioned[indexKey, Index]
 	buckets *store.Partitioned[string, BucketCell]
+	// events sends the object events of buckets with EventBridge enabled
+	// to the default bus, in commit order (busEvent).
+	events *serviceevent.Queue
 }
 
 // The service is the snapshot and reset view of its state.
@@ -57,6 +61,7 @@ func New(d kernel.ServiceDeps, o Options) *Service {
 		index:   store.NewPartitioned(d.Kernel.Gate(), codec, newIndex),
 		buckets: store.NewPartitioned(d.Kernel.Gate(), codec, newBucketCell),
 	}
+	s.events = serviceevent.New(d.Kernel, s.lostEvent)
 	b := s3api.NewBinder(d.Binder)
 	s.bindBuckets(b)
 	s.bindSubresources(b)
@@ -428,7 +433,7 @@ func (s *Service) Switches() []fidelity.Entry {
 			"ListObjectsV2 on a missing bucket answered NoSuchBucket, and GetObject on a missing key the s3:ListBucket denial",
 			"every other bucket operation on a missing bucket, HeadObject and GetObjectAttributes on a missing key, and NoSuchKey to a caller allowed s3:ListBucket but denied s3:GetObject",
 			s.k.Bindings().ResolvedFirstOps(s3api.Service())),
-	}, sseFromDefaultSwitches(), authz.SwitchesOf("s3", []string{"s3.GetBucketPolicy", "s3.PutBucketPolicy", "s3.DeleteBucketPolicy"}))
+	}, sseFromDefaultSwitches(), authz.SwitchesOf("s3", []string{"s3.GetBucketPolicy", "s3.PutBucketPolicy", "s3.DeleteBucketPolicy"}), eventBridgeSwitches())
 }
 
 // notificationDeliveryDenied is what becomes of a notification whose

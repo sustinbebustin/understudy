@@ -45,7 +45,7 @@ func (s *Service) bindKeys(b kmsapi.Binder) {
 			}
 			return []registry.IAMAction{{Prefix: "kms", Name: "TagResource"}}
 		}))
-	b.DescribeKey(s.describeKey, registry.Partial{Note: resolvedFirst + "; " + mintedOnAnyResource})
+	b.DescribeKey(s.describeKey, registry.Partial{Note: resolvedFirst + "; " + createdOnFirstUse})
 	b.ListKeys(s.listKeys, registry.Full{})
 	b.UpdateKeyDescription(s.updateKeyDescription, keyIDPartial())
 	b.EnableKey(s.enableKey, keyIDPartial())
@@ -173,7 +173,7 @@ func (s *Service) createKey(ctx context.Context, c *kernel.Call, in *kmsapi.Crea
 	}
 	scope := c.Scope()
 	k, err := kernel.Write(c, s.cells, scope, func(st *State, now clock.Instant, _ *kernel.Tx) (Key, *awserr.Error) {
-		k, err := s.newKey(scope, now, kmsapi.KeyManagerTypeCustomer, smithy.Deref(in.Description), policy)
+		k, err := newKey(scope, string(s.ids.KMSKeyID()), now, kmsapi.KeyManagerTypeCustomer, smithy.Deref(in.Description), policy)
 		if err != nil {
 			return Key{}, err
 		}
